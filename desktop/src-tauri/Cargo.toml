@@ -1,0 +1,23 @@
+[package]
+name = "anamnesis-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Anamnesis unified offline-first desktop & mobile client (Tauri v2 + Svelte 5)."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "anamnesis_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anamnesis-core = { path = "../../core" }
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+# Ultra-lightweight blocking HTTP server on 127.0.0.1:47291 for Firefox Extension & Godot sync
+tiny_http = "0.12"

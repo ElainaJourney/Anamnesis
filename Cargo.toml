@@ -1,0 +1,16 @@
+# Root Cargo workspace for the Anamnesis ecosystem.
+#
+# Why a workspace?
+#   - `core` (`anamnesis-core`) holds all platform-independent logic: SPEC v1.1
+#     course/quiz parsing, `world/loci/` Markdown + YAML parsing, `events.jsonl`
+#     retroactive streaks, and FSRS spaced-repetition scheduling.
+#   - `desktop/src-tauri` is the thin Tauri v2 shell that wraps the Svelte 5 UI
+#     and hosts the local companion bridge for the Firefox extension & Godot.
+#   - Future crates (`server/` for HexOS/TrueNAS Docker, `gdext/` for native
+#     Godot 4 Quest/Steam Frame GDExtension) will simply plug into `members`!
+[workspace]
+resolver = "2"
+members = [
+  "core",
+  "desktop/src-tauri",
+]

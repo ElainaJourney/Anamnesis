@@ -1,7 +1,7 @@
-# Open Learning Archive Specification (`v1.0`)
+# Open Learning Archive Specification (`v1.1`)
 
 ## 1. Core Principles
-* **Filesystem-as-Database:** Every course lives in a human-readable folder structure. Videos, PDFs, notes, and quizzes remain 100% usable outside the platform.
+* **Filesystem-as-Database:** Every course lives in a human-readable folder structure. Videos, PDFs, notes, images, and quizzes remain 100% usable outside the platform.
 * **Client-First, Server-Optional:** Clients can run locally against disk folders (storing progress in `IndexedDB`) and flush their event log to a self-hosted server (e.g., HexOS/TrueNAS) whenever connected.
 * **Content vs. State Separation:** Course folders are strictly read-only content. User progress, streaks, and FSRS memory states live in a separate append-only **Learning Event Log** (`events.jsonl`).
 * **Human-First Ethos:** Zero generative AI content or art in the core spec.
@@ -10,26 +10,40 @@
 ---
 
 ## 2. Filesystem Standard
-Numeric prefixes (`01_`, `02_`) guarantee ordering even if `course.json` is omitted.
+Numeric prefixes (`01_`, `02_`) guarantee ordering even if `course.json` is omitted. Each **webpage / lesson** gets its own folder nested inside its module, and any **linked/embedded external page or quiz form** (such as a Google Form) gets its own nested folder inside that lesson:
 
 ```text
 /courses/
-└── german-a2-mastery/                      # Course slug (folder name)
-    ├── course.json                         # Master manifest (syllabus, assets, external links)
-    ├── cover.jpg                           # Optional thumbnail
-    ├── 01_Noun_Gender/                     # Module 1
-    │   ├── 01_Why_Gender_Matters.md        # Lesson body text / instructor notes
-    │   ├── 01_Why_Gender_Matters.mp4       # Lesson video
-    │   ├── 01_Why_Gender_Matters.vtt       # Matching subtitles (same basename)
-    │   ├── 01_Why_Gender_Matters.quiz.json # Graded quiz (Google Forms or native)
-    │   ├── 02_Gender_Rules_Sheet.pdf       # Attached downloadable resource
-    │   └── 03_Vocab_Deck.deck.json         # Optional FSRS flashcard deck
-    └── 02_Accusative_Case/                 # Module 2
-        └── 01_Direct_Objects.md
+└── german-a2-mastery/                           # Course slug (folder name)
+    ├── course.json                              # Master manifest (syllabus, assets, external links)
+    ├── index.html                               # Optional lightweight offline course navigator (file://)
+    ├── assets/                                  # Persistent course-wide images (saved once per course)
+    │   ├── logo.png                             # Course player header / school logo
+    │   ├── cover.jpg                            # Course card / thumbnail image
+    │   └── banner.jpg                           # Optional course banner
+    ├── 01_Noun_Gender/                          # Module 1
+    │   ├── 01_Why_Gender_Matters/               # Lesson 1 folder (one folder per lesson/webpage)
+    │   │   ├── lesson.md                        # Lesson body text, instructor notes & transcript
+    │   │   ├── video.mp4                        # Lesson video
+    │   │   ├── video.vtt                        # Matching subtitles
+    │   │   ├── assets/                          # Lesson images & downloadable resources
+    │   │   │   ├── img_01.png
+    │   │   │   └── gender_rules_sheet.pdf
+    │   │   ├── quiz_01/                         # Nested folder for each linked/embedded form/quiz
+    │   │   │   ├── quiz.json                    # Graded quiz data (Google Forms or native)
+    │   │   │   └── quiz.html                    # Standalone playable offline quiz
+    │   │   └── vocab.deck.json                  # Optional FSRS flashcard deck
+    │   └── 02_Gender_Rules_Review/              # Lesson 2 folder
+    │       └── lesson.md
+    └── 02_Accusative_Case/                      # Module 2
+        └── 01_Direct_Objects/
+            └── lesson.md
 ```
 
 ### Auto-Discovery Rules
-* **Lesson Grouping:** Files sharing the same basename inside a module folder (e.g., `01_Why_Gender_Matters.mp4`, `.vtt`, `.md`, `.quiz.json`) automatically bind to the same lesson view.
+* **Course-Level Assets (`v1.1`):** Persistent branding and course-wide images (header logo, cover thumbnail, banner) live once in `<course>/assets/` and are listed under the optional top-level `assets` array in `course.json` instead of being duplicated into every lesson folder.
+* **Per-Lesson Folder (`v1.1`, recommended):** Each subfolder inside a module folder represents a single lesson. `lesson.md`, `video.mp4`, `video.vtt`, `assets/*`, and nested `quiz_*/quiz.json` (or `quiz/quiz.json`) automatically bind to that lesson view. Asset paths in `course.json` are relative to the lesson folder (`<module.id>/<lesson.id>/`).
+* **Legacy Flat Grouping (`v1.0`, backward-compatible):** Clients also support files sharing the same numeric basename inside a module folder (e.g., `01_Why_Gender_Matters.mp4`, `.vtt`, `.md`, `.quiz.json`).
 * **Open Courses (Khan Academy, Crash Course, etc.):** Use the exact same folder layout with `license` and `sourceUrl` populated so community-built spatial environments or decks can target them by `id`.
 
 ---
@@ -48,6 +62,10 @@ Numeric prefixes (`01_`, `02_`) guarantee ordering even if `course.json` is omit
   "sourcePlatform": "thinkific",
   "sourceUrl": "https://courses.example.com/courses/take/german-a2",
   "archivedAt": "2026-12-12T15:00:00Z",
+  "assets": [
+    { "type": "logo", "file": "assets/logo.png", "status": "archived" },
+    { "type": "cover", "file": "assets/cover.jpg", "status": "archived" }
+  ],
   "concepts": ["de:grammar:noun-gender", "de:grammar:accusative"],
   "context": {
     "defaultEnvironment": "cafe"
@@ -62,11 +80,14 @@ Numeric prefixes (`01_`, `02_`) guarantee ordering even if `course.json` is omit
           "title": "Why Noun Gender Matters",
           "sourceUrl": "https://courses.example.com/courses/take/german-a2/lessons/12345",
           "assets": [
-            { "type": "notes", "file": "01_Why_Gender_Matters.md", "status": "archived" },
-            { "type": "video", "file": "01_Why_Gender_Matters.mp4", "status": "expected" },
+            { "type": "notes", "file": "lesson.md", "status": "archived" },
+            { "type": "video", "file": "video.mp4", "status": "expected" },
+            { "type": "captions", "file": "video.vtt", "status": "archived" },
+            { "type": "image", "file": "assets/img_01.png", "status": "archived" },
             {
               "type": "quiz",
-              "file": "01_Why_Gender_Matters.quiz.json",
+              "file": "quiz_01/quiz.json",
+              "htmlFile": "quiz_01/quiz.html",
               "sourcePlatform": "google-forms",
               "externalUrl": "https://docs.google.com/forms/d/e/1FAIpQL.../viewform",
               "status": "pending"
@@ -145,6 +166,23 @@ Append-only JSON Lines (one event per line). Used for offline mobile sync, retro
 * **Valid `verb` values:** `watched`, `completed`, `answered`, `reviewed`, `practiced`, `produced`.
 * **Valid `modality` values:** `reading`, `listening`, `writing`, `speaking`, `practical`.
 * **Retroactive Streaks:** Never stored as a mutable counter; computed dynamically by grouping `LearningEvent` timestamps by local calendar day so offline queues merge with zero conflicts.
+
+---
+
+## 4. Desktop Companion Bridge Protocol (`v1`)
+Browser extensions remain 100% offline-first (buffering `LearningEvent`s locally in IndexedDB and optionally mirroring `<archiveFolder>/state/events.jsonl` on disk) and flush queued events to the Anamnesis Desktop Companion App (Tauri) whenever available using either of two pluggable local transports:
+
+1. **Native Messaging (Primary, Zero-Port):** Host ID `org.anamnesis.companion` (`optional_permissions: ["nativeMessaging"]`).
+2. **Local Companion HTTP Bridge (Optional):** `http://127.0.0.1:47291/api/v1/{ping,events}`.
+
+### Message Envelope
+* **Health check (`PING` -> `PONG`):**
+  * Request: `{ "protocolVersion": 1, "type": "PING", "client": "firefox-extension", "sentAt": "..." }`
+  * Response: `{ "ok": true, "protocolVersion": 1, "type": "PONG", "appVersion": "0.1.0", "archiveRoot": "/path/to/Anamnesis" }`
+* **Event batch flush (`APPEND_EVENTS` -> `ACK_EVENTS`):**
+  * Request: `{ "protocolVersion": 1, "type": "APPEND_EVENTS", "client": "firefox-extension", "sentAt": "...", "events": [ /* LearningEvent[] */ ] }`
+  * Response: `{ "ok": true, "protocolVersion": 1, "type": "ACK_EVENTS", "acceptedIds": ["0193c1a2-..."] }`
+* **Idempotency:** Both `id` and optional `dedupeKey` guarantee at-least-once delivery from offline queues never double-counts grades, lesson completions, or streaks.
 
 ---
 

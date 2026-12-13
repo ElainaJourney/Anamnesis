@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Anamnesis Archiver</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <img src="../icons/icon-48.png" alt="" class="brand-icon">
+      <div>
+        <h1>Anamnesis</h1>
+        <p class="subtitle">Offline Course &amp; Quiz Archiver</p>
+      </div>
+    </div>
+    <span class="version-pill">v2.0</span>
+  </header>
+
+  <!-- FIRST-LAUNCH ARCHIVE SETUP SCREEN -->
+  <section id="onboarding-view" class="onboarding hidden">
+    <div class="card hero-card">
+      <h2>Set Up Your Archive</h2>
+      <p class="muted-copy">
+        Choose where Anamnesis should save your courses, videos, images, and quizzes. Everything is organized automatically in one clean folder.
+      </p>
+
+      <div class="choice-group">
+        <label class="choice-card">
+          <input type="radio" name="archive-mode" value="new" checked>
+          <div>
+            <strong>Create a new Anamnesis archive</strong>
+            <div class="muted-small">Starts a fresh folder at <code>Downloads/Anamnesis/courses/</code></div>
+          </div>
+        </label>
+
+        <label class="choice-card">
+          <input type="radio" name="archive-mode" value="existing">
+          <div>
+            <strong>Use an existing Anamnesis archive</strong>
+            <div class="muted-small">Point to your existing folder inside Firefox Downloads</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="field-block">
+        <label for="onboarding-folder-input" class="field-label">Archive folder inside Downloads</label>
+        <input id="onboarding-folder-input" type="text" value="Anamnesis" placeholder="Anamnesis">
+        <div class="path-preview" id="onboarding-path-preview">Downloads/Anamnesis/courses/</div>
+      </div>
+
+      <p class="hint-box">
+        Tip: Firefox restricts extensions to saving inside your Downloads folder. To archive onto an external drive or NAS, set your Firefox Downloads folder there in Firefox Settings.
+      </p>
+
+      <button id="btn-complete-onboarding" class="btn primary full-width">Save &amp; Start Archiving</button>
+    </div>
+  </section>
+
+  <!-- MAIN APPLICATION VIEW -->
+  <div id="main-view" class="hidden">
+    <div class="archive-strip">
+      <span id="archive-strip-path">Saving to: Downloads/Anamnesis/courses/</span>
+      <button id="btn-change-folder" class="link-btn">Change</button>
+    </div>
+
+    <div class="streak-strip" id="streak-strip">
+      <span id="streak-strip-text">Streak: 0 days · 0 lessons</span>
+      <button id="btn-desktop-pill" class="link-btn">Desktop: Queued</button>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="page" role="tab">Download</button>
+      <button class="tab-btn" data-tab="archive" role="tab">My Courses</button>
+      <button class="tab-btn" data-tab="bridge" role="tab">Quizzes &amp; Settings</button>
+    </nav>
+
+    <main>
+      <!-- TAB 1: DOWNLOAD (CURRENT PAGE) -->
+      <section id="tab-page" class="tab-panel active">
+        <div id="page-status-card" class="card">
+          <div class="card-title" id="page-platform-label">Checking this page...</div>
+          <div class="card-meta" id="page-url-label"></div>
+          <div id="page-badges" class="badge-row"></div>
+        </div>
+
+        <div id="thinkific-actions" class="action-group hidden">
+          <button id="btn-archive-lesson" class="btn primary hero-btn">
+            <span class="btn-title">Download Current Lesson</span>
+            <span class="btn-sub">Saves notes, video, captions, images, PDFs &amp; quiz links</span>
+          </button>
+
+          <button id="btn-scan-full" class="btn accent hero-btn">
+            <span class="btn-title">Download Full Course</span>
+            <span class="btn-sub">Saves every lesson, video, image, PDF &amp; quiz into one folder</span>
+          </button>
+
+          <div id="site-tracking-card" class="card track-card hidden">
+            <label class="toggle-row">
+              <input type="checkbox" id="opt-track-current-site">
+              <span><strong>Track streaks &amp; progress on <code id="track-site-host"></code></strong> — logs completed lessons, watch time &amp; quiz grades automatically for the Desktop App.</span>
+            </label>
+          </div>
+
+          <div id="scan-progress-box" class="progress-box hidden">
+            <div class="progress-row">
+              <span id="scan-progress-text">Downloading course...</span>
+              <button id="btn-cancel-scan" class="btn tiny danger">Stop</button>
+            </div>
+            <div class="progress-track">
+              <div id="scan-progress-fill" class="progress-fill"></div>
+            </div>
+          </div>
+
+          <details class="advanced-box">
+            <summary>Advanced / Technical Details</summary>
+            <div class="advanced-inner">
+              <div class="caution-box" style="margin-top:0; margin-bottom:10px;">
+                <label class="toggle-row">
+                  <input type="checkbox" id="opt-auto-submit-quick">
+                  <span><strong>Auto-progress quizzes to View Score for answer keys</strong> (off by default)</span>
+                </label>
+                <div class="caution-note">
+                  Submits placeholder answers on linked Google Forms in a background tab to reach View Score and save the answer key. Leave OFF if a quiz only allows one attempt.
+                </div>
+              </div>
+              <button id="btn-scan-syllabus" class="btn tiny secondary">Save Course Outline Only (course.json)</button>
+              <div id="page-streams-card" class="hidden">
+                <div class="muted-small" style="margin-top:8px;">Detected media streams on this lesson:</div>
+                <ul id="page-streams-list" class="compact-list"></ul>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div id="gforms-actions" class="action-group hidden">
+          <div class="card info-card" id="gforms-info-text">
+            Use the floating purple button in the bottom-right corner of the Google Form to save it offline.
+          </div>
+        </div>
+
+        <div id="unsupported-actions" class="action-group hidden">
+          <div class="card info-card">
+            Open a course lesson (such as Thinkific) or a Google Form quiz, then click the Anamnesis icon to save it offline.
+          </div>
+        </div>
+
+        <div id="page-toast" class="toast hidden"></div>
+      </section>
+
+      <!-- TAB 2: MY COURSES -->
+      <section id="tab-archive" class="tab-panel">
+        <div id="courses-list" class="stack"></div>
+        <div id="courses-empty" class="empty-state hidden">
+          No courses saved yet. Open any course lesson and click <strong>Download Current Lesson</strong> or <strong>Download Full Course</strong>.
+        </div>
+        <div id="archive-toast" class="toast hidden"></div>
+      </section>
+
+      <!-- TAB 3: QUIZZES & SETTINGS -->
+      <section id="tab-bridge" class="tab-panel">
+        <div class="section-header">
+          <h2>Linked Course Quizzes</h2>
+          <div class="header-actions">
+            <button id="btn-fetch-all-forms" class="btn tiny secondary">Fetch Questions</button>
+            <button id="btn-auto-submit-forms" class="btn tiny warn-btn hidden">Auto-Capture Answers</button>
+          </div>
+        </div>
+        <div id="bridge-list" class="stack"></div>
+        <div id="bridge-empty" class="empty-state hidden">
+          Course lessons that link to Google Forms appear here automatically. When you finish a quiz and click "View score", it saves directly into the lesson's folder.
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="section-header">
+          <h2>Desktop App &amp; Streak Sync</h2>
+        </div>
+        <div class="card settings-card">
+          <div id="desktop-stats-summary" class="card-meta">Loading streak &amp; sync status...</div>
+          <div id="desktop-badges" class="badge-row"></div>
+          <div class="btn-row">
+            <button id="btn-connect-desktop" class="btn tiny primary">Connect Desktop App</button>
+            <button id="btn-sync-desktop" class="btn tiny secondary">Sync Now</button>
+            <button id="btn-export-events" class="btn tiny secondary">Export events.jsonl</button>
+          </div>
+          <label class="toggle-row">
+            <input type="checkbox" id="opt-track-streaks">
+            <span>Track streaks, quiz grades &amp; completed lessons on Thinkific and Google Forms</span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="opt-sync-events-disk">
+            <span>Keep <code>state/events.jsonl</code> updated inside your archive folder</span>
+          </label>
+          <div id="tracked-sites-wrap" class="hidden">
+            <div class="muted-small" style="margin-bottom:4px;">Tracked Thinkific sites:</div>
+            <div id="tracked-sites-list" class="badge-row" style="margin-top:0;"></div>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="section-header">
+          <h2>Archive Folder</h2>
+        </div>
+        <div class="card">
+          <div class="inline-field">
+            <input id="settings-folder-input" type="text" placeholder="Anamnesis">
+            <button id="btn-save-folder" class="btn tiny primary">Save</button>
+          </div>
+          <div class="path-preview" id="settings-path-preview">Downloads/Anamnesis/courses/</div>
+        </div>
+
+        <div class="section-header" style="margin-top:12px;">
+          <h2>Download Settings</h2>
+        </div>
+        <div class="card settings-card">
+          <label class="toggle-row">
+            <input type="checkbox" id="opt-download-videos">
+            <span>Automatically download lesson videos (<code>.mp4</code>) into the lesson folder</span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="opt-auto-capture">
+            <span>Auto-save quiz answers into my course folder when I view my score</span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="opt-bundle-pdfs">
+            <span>Download attached PDFs automatically</span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="opt-include-html">
+            <span>Save playable offline quiz (<code>.quiz.html</code>) alongside quiz data</span>
+          </label>
+
+          <div class="caution-box">
+            <label class="toggle-row">
+              <input type="checkbox" id="opt-auto-submit">
+              <span><strong>Auto-submit Google Forms in background to capture answers</strong> (off by default)</span>
+            </label>
+            <div class="caution-note">
+              Opens pending Google Forms in a hidden tab, submits placeholder answers, and saves the View Score answer key. Leave OFF if a course only allows one quiz attempt.
+            </div>
+          </div>
+        </div>
+        <div id="bridge-toast" class="toast hidden"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="../lib/spec.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

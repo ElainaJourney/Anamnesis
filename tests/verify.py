@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+"""Automated verification suite for Anamnesis Firefox Extension v2.0.0.
+Uses macOS built-in JavaScriptCore (jsc) + Python + unzip -t (zero external deps).
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXT_DIR = os.path.join(ROOT, "extension")
+JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"
+
+passed = 0
+
+
+def run_test(name, fn):
+    global passed
+    fn()
+    passed += 1
+    print(f"PASS: {name}")
+
+
+def run_jsc(code):
+    proc = subprocess.run([JSC, "-e", code], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise AssertionError(f"JSC failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+    return proc.stdout.strip()
+
+
+def test_manifest_and_amo():
+    manifest_path = os.path.join(EXT_DIR, "manifest.json")
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        m = json.load(f)
+
+    assert m["manifest_version"] == 3
+    assert m["version"] == "2.0.0"
+    gecko = m["browser_specific_settings"]["gecko"]
+    assert gecko["id"] == "{1f57706f-8a1e-4dea-b026-f9e2b13c0782}"
+    assert gecko["strict_min_version"] == "140.0"
+    assert gecko["data_collection_permissions"]["required"] == ["none"]
+
+    for hp in m.get("host_permissions", []):
+        assert "<all_urls>" not in hp and hp != "*://*/*", f"Invasive host permission: {hp}"
+
+    for perm in ["storage", "activeTab", "scripting", "downloads"]:
+        assert perm in m["permissions"], f"Missing permission: {perm}"
+
+    referenced = [
+        m["action"]["default_popup"],
+        *m["icons"].values(),
+        *m["action"]["default_icon"].values(),
+        *m["background"]["scripts"],
+        *(js for cs in m["content_scripts"] for js in cs["js"]),
+    ]
+    for rel in referenced:
+        full = os.path.join(EXT_DIR, rel)
+        assert os.path.exists(full), f"Missing referenced file: {rel}"
+
+
+def test_all_js_syntax():
+    js_files = []
+    for dirpath, _, filenames in os.walk(EXT_DIR):
+        for fn in filenames:
+            if fn.endswith(".js"):
+                js_files.append(os.path.join(dirpath, fn))
+    assert len(js_files) >= 8
+    for path in sorted(js_files):
+        # Use new Function() in JSC to syntax-check without executing browser APIs
+        with open(path, "r", encoding="utf-8") as f:
+            src = f.read()
+        code = f"new Function({json.dumps(src)}); print('OK');"
+        out = run_jsc(code)
+        assert out == "OK", f"Syntax check failed for {path}"
+
+
+def test_popup_csp():
+    with open(os.path.join(EXT_DIR, "popup/popup.html"), "r", encoding="utf-8") as f:
+        html = f.read()
+    assert not re.search(r"\son[a-z]+\s*=", html, re.I), "Inline event handler found in popup.html"
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html, re.I), "Inline <script> found in popup.html"
+
+
+def test_firefox_sandbox_globalthis_lookup():
+    """Verify content scripts read shared libs from globalThis (not only window),
+    because in Firefox content scripts globalThis (sandbox) !== window (Xray)."""
+    for rel in ["adapters/thinkific.js", "adapters/thinkific-tracker.js", "adapters/google-forms.js", "popup/popup.js"]:
+        with open(os.path.join(EXT_DIR, rel), "r", encoding="utf-8") as f:
+            src = f.read()
+        assert "globalThis.AnamnesisSpec" in src, f"{rel} must read Spec from globalThis"
+        assert not re.search(r"=\s*window\.Anamnesis", src), f"{rel} reads window.Anamnesis directly without globalThis"
+
+    # Also verify popup.js uses root-relative `/...` paths in scripting.executeScript
+    # (Firefox resolves non-leading-slash paths relative to popup/popup.html!)
+    with open(os.path.join(EXT_DIR, "popup/popup.js"), "r", encoding="utf-8") as f:
+        popup_src = f.read()
+    assert "'/lib/spec.js'" in popup_src and "'/adapters/thinkific.js'" in popup_src, (
+        "popup.js executeScript files must start with '/' for Firefox"
+    )
+    assert "https://forms.gle/*" in popup_src and "permissions.request" in popup_src, (
+        "popup.js must request Firefox MV3 host_permissions for forms.gle on user gesture"
+    )
+    assert "resetAutoSubmitToggleAfterExport" in popup_src, (
+        "popup.js must auto-uncheck auto-progress toggle after each export"
+    )
+
+
+def test_spec_exporter_markdown_parser_in_jsc():
+    js_harness = f"""
+    // Minimal TextEncoder polyfill for JSC CLI if absent
+    if (typeof TextEncoder === 'undefined') {{
+      globalThis.TextEncoder = function TextEncoder() {{}};
+      TextEncoder.prototype.encode = function(str) {{
+        const utf8 = unescape(encodeURIComponent(str));
+        const arr = new Uint8Array(utf8.length);
+        for (let i = 0; i < utf8.length; i++) arr[i] = utf8.charCodeAt(i);
+        return arr;
+      }};
+    }}
+
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/spec.js'))});
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/events.js'))});
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/desktop-bridge.js'))});
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/html-to-md.js'))});
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/zip.js'))});
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/exporter.js'))});
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/gform-parser.js'))});
+
+    function assertEq(a, b, msg) {{
+      if (JSON.stringify(a) !== JSON.stringify(b)) {{
+        throw new Error((msg || 'Mismatch') + ': got ' + JSON.stringify(a) + ', expected ' + JSON.stringify(b));
+      }}
+    }}
+
+    const Spec = globalThis.AnamnesisSpec;
+    const Md = globalThis.AnamnesisMarkdown;
+    const Zip = globalThis.AnamnesisZip;
+    const Exp = globalThis.AnamnesisExporter;
+    const Parser = globalThis.AnamnesisGFormParser;
+
+    // 1. Spec tests
+    assertEq(Spec.slugify('German A2: Brötchen & Straße!'), 'german-a2-brotchen-strasse', 'slugify');
+    assertEq(Spec.formatOrderedId(1, 'M1: 👋 Why Gender Matters?'), '01_M1_Why_Gender_Matters', 'formatOrderedId');
+    assertEq(
+      Spec.formatOrderedId(2, 'M1, L1: ✏️ German® Noun Gender!'),
+      '02_M1_L1_German_Noun_Gender',
+      'formatOrderedId strips dingbats, trademarks, and commas'
+    );
+    assertEq(Spec.sanitizeArchiveFolder('/../My Learning/Anamnesis//'), 'My Learning/Anamnesis', 'sanitizeArchiveFolder');
+    assertEq(
+      Spec.buildArchiveDiskPath('Anamnesis', 'German Foundations', '01_M1/01_Lesson/quiz_01/quiz.json'),
+      'Anamnesis/courses/german-foundations/01_M1/01_Lesson/quiz_01/quiz.json',
+      'buildArchiveDiskPath'
+    );
+    assertEq(Spec.DEFAULT_SETTINGS.autoSubmitGoogleFormsForAnswers, false, 'auto-submit must default OFF');
+    assertEq(Spec.DEFAULT_SETTINGS.archiveSetupComplete, false, 'onboarding must trigger on first launch');
+    assertEq(
+      Spec.extractGoogleFormId('https://docs.google.com/forms/d/e/1FAIpQLSfTest123/viewscore?viewscore=abc'),
+      '1FAIpQLSfTest123',
+      'extractGoogleFormId'
+    );
+    assertEq(
+      Spec.extractGoogleFormId('https://docs.google.com/forms/u/0/d/e/1FAIpQLSfMultiAcct/viewscore?viewscore=xyz'),
+      '1FAIpQLSfMultiAcct',
+      'extractGoogleFormId with /u/0/'
+    );
+    assertEq(Spec.extractGoogleFormId('https://forms.gle/ShortKey99'), 'short_ShortKey99', 'short form id');
+
+    const quiz = Spec.buildQuizPayload({{
+      meta: {{
+        title: 'German <Test> "Quiz"',
+        description: 'Line 1\\nLine 2',
+        courseId: 'german-a2-mastery',
+        lessonId: '01_Noun_Gender/01_Why_Gender_Matters',
+        sourcePlatform: 'google-forms',
+        sourceUrl: 'https://docs.google.com/forms/d/e/123/viewscore',
+        graded: true
+      }},
+      questions: [
+        {{ question: 'Reading Note', type: 'context', body: 'Read carefully.', images: [] }},
+        {{
+          question: 'Welcher Artikel passt zu "Brötchen"?',
+          type: 'radio',
+          options: ['der', 'die', 'das'],
+          correct: ['das'],
+          feedback: 'Line A\\nLine B'
+        }}
+      ]
+    }});
+
+    assertEq(quiz.schemaVersion, 1, 'schemaVersion');
+    assertEq(quiz.questions[0].id, 'ctx-01', 'ctx id');
+    assertEq(quiz.questions[1].id, 'q-01', 'q id');
+
+    // 1B. Smart answer-key merging across quiz attempts (when a form hides missed answers)
+    const attempt1 = Spec.buildQuizPayload({{
+      meta: {{ title: 'Merge Quiz', graded: true }},
+      questions: [
+        {{ question: 'Q1', type: 'radio', options: ['a', 'b'], correct: ['a'], feedback: 'Nice!' }},
+        {{ question: 'Q2', type: 'radio', options: ['x', 'y'], correct: [], feedback: '' }}
+      ]
+    }});
+    const attempt2 = Spec.buildQuizPayload({{
+      meta: {{ title: 'Merge Quiz', graded: true }},
+      questions: [
+        {{ question: 'Q1', type: 'radio', options: ['a', 'b'], correct: [], feedback: '' }},
+        {{ question: 'Q2', type: 'radio', options: ['x', 'y'], correct: ['y'], feedback: 'Got it!' }}
+      ]
+    }});
+    const mergedQuiz = Spec.mergeQuizPayloads(attempt1, attempt2);
+    assertEq(mergedQuiz.questions[0].correct, ['a'], 'merge preserves Q1 answer from attempt 1');
+    assertEq(mergedQuiz.questions[0].feedback, 'Nice!', 'merge preserves Q1 feedback');
+    assertEq(mergedQuiz.questions[1].correct, ['y'], 'merge adds Q2 answer from attempt 2');
+    assertEq(Spec.countKnownAnswers(mergedQuiz), {{ known: 2, total: 2 }}, 'countKnownAnswers');
+
+    // 2. Standalone HTML exporter & embedded JS syntax validation
+    const html = Exp.buildStandaloneQuizHTML(quiz);
+    const dataMatch = html.match(/<script id="quiz-data" type="application\\/json">([\\s\\S]*?)<\\/script>/);
+    if (!dataMatch) throw new Error('Missing quiz-data script');
+    const embedded = JSON.parse(dataMatch[1]);
+    assertEq(embedded.questions[1].correct, ['das'], 'embedded JSON');
+
+    const scriptMatch = html.match(/<script>([\\s\\S]*?)<\\/script>/);
+    if (!scriptMatch) throw new Error('Missing inline player script');
+    new Function(scriptMatch[1]); // Must parse cleanly without newline-escape bugs!
+    if (!scriptMatch[1].includes('questionHasAnswerKey') || !html.includes('.card.ungraded')) {{
+      throw new Error('Standalone quiz HTML must handle unknown answers neutrally without marking wrong');
+    }}
+
+    const qMd = Exp.buildQuizMarkdown(quiz);
+    if (!qMd.includes('> **Answer:** das')) throw new Error('Quiz markdown missing answer');
+    const qCsv = Exp.buildQuizAnkiCSV(quiz);
+    if (!qCsv.startsWith('Front,Back\\n')) throw new Error('Anki CSV header wrong');
+
+    // 3. HTML -> Markdown lesson builder (including local Google Forms & image link rewriting)
+    const lessonMd = Md.buildLessonMarkdown({{
+      title: 'Why Noun Gender Matters',
+      courseTitle: 'German A2 Mastery',
+      moduleTitle: 'Noun Gender',
+      sourceUrl: 'https://courses.example.com/courses/take/german-a2/lessons/12345',
+      bodyHtml: '<h2>Key Rule</h2><p>Words ending in <strong>-chen</strong> are <em>neuter</em>. <a href="https://docs.google.com/forms/d/e/1FAIpQLTest/viewform">Take the quiz</a></p><ul><li>das Brötchen</li></ul>',
+      urlMap: {{ 'https://docs.google.com/forms/d/e/1FAIpQLTest/viewform': './01_Why_Gender_Matters.quiz.html' }},
+      quizzes: [{{ label: 'Lesson Quiz', htmlFile: './01_Why_Gender_Matters.quiz.html', jsonFile: './01_Why_Gender_Matters.quiz.json' }}],
+      transcript: 'Hallo Studenten, welcome to German noun gender.',
+      resources: [{{ label: 'Gender Rules Sheet', file: './01_Why_Gender_Matters.pdf', url: 'https://courses.example.com/rules.pdf' }}],
+      streams: [{{ kind: 'hls', url: 'https://cdn.example.com/video.m3u8', drmProtected: true }}]
+    }});
+    if (
+      !lessonMd.includes('## Key Rule') ||
+      !lessonMd.includes('**-chen**') ||
+      !lessonMd.includes('[Take the quiz](./01_Why_Gender_Matters.quiz.html)') ||
+      !lessonMd.includes('## Video Transcript') ||
+      !lessonMd.includes('## Lesson Quizzes') ||
+      !lessonMd.includes('[DRM-PROTECTED]')
+    ) {{
+      throw new Error('Lesson markdown output invalid: ' + lessonMd);
+    }}
+
+    // 4. Google Forms FB_PUBLIC_LOAD_DATA_ parser
+    const sampleData = [
+      null,
+      [
+        'Form description text',
+        [
+          [1, 'Reading Passage', 'Read this first.', 6, null],
+          [2, 'Welcher Artikel?', '', 2, [[101, [['der'], ['die'], ['das']]]]],
+          [3, 'Select all nouns', '', 4, [[102, [['Haus'], ['laufen'], ['Katze']]]]],
+          [4, 'Choose verb', '', 3, [[103, [['gehen'], ['sehen']]]]],
+          [5, 'Write translation', '', 0, [[104, null]]],
+          [
+            6, 'Match articles', '', 7,
+            [
+              [201, [['der'], ['die'], ['das']], 0, ['Tisch'], null, null, null, null, null, null, null, [0]],
+              [202, [['der'], ['die'], ['das']], 0, ['Lampe'], null, null, null, null, null, null, null, [0]]
+            ]
+          ]
+        ],
+        null, null, null, null, null, null,
+        'A2 Grammar Quiz'
+      ]
+    ];
+    const formHtml = '<html><script>var FB_PUBLIC_LOAD_DATA_ = ' + JSON.stringify(sampleData) + ';</script></html>';
+    const parsed = Parser.parseGoogleFormHtml(formHtml, {{
+      courseId: 'german-a2-mastery',
+      lessonId: '01_Noun_Gender/01_Why_Gender_Matters'
+    }});
+    assertEq(parsed.meta.title, 'A2 Grammar Quiz', 'parsed title');
+    assertEq(parsed.questions.length, 6, 'parsed count');
+    assertEq(parsed.questions[1].type, 'radio', 'parsed radio');
+    assertEq(parsed.questions[2].type, 'checkbox', 'parsed checkbox');
+    assertEq(parsed.questions[3].type, 'select', 'parsed select');
+    assertEq(parsed.questions[4].type, 'text', 'parsed text');
+    assertEq(parsed.questions[5].type, 'grid-radio', 'parsed grid-radio');
+
+    // 5. ZIP binary generation (output hex so Python can verify with zipfile + unzip -t)
+    const course = Spec.buildCourseManifest({{
+      id: 'german-a2-mastery',
+      title: 'German A2 Mastery',
+      assets: [{{ type: 'logo', file: 'assets/logo.png', status: 'archived' }}],
+      modules: [{{
+        id: '01_Noun_Gender',
+        title: 'Noun Gender',
+        lessons: [{{
+          id: '01_Why_Gender_Matters',
+          title: 'Why Gender Matters',
+          assets: [{{ type: 'notes', file: '01_Why_Gender_Matters.md', status: 'archived' }}]
+        }}]
+      }}]
+    }});
+    assertEq(course.assets[0].file, 'assets/logo.png', 'course-level assets preserved');
+
+    // 5B. Standalone offline course navigator (`index.html`) integrity & syntax validation
+    const courseHtml = Exp.buildStandaloneCourseHTML(course, {{
+      '01_Noun_Gender/01_Why_Gender_Matters': '# Why Gender Matters\\n\\nWords ending in **-chen** are neuter.\\n- [Quiz](./quiz_01/quiz.html)'
+    }});
+    if (courseHtml.length > 30000) throw new Error('index.html unexpectedly bloated: ' + courseHtml.length);
+    const courseDataMatch = courseHtml.match(/<script id="course-data" type="application\\/json">([\\s\\S]*?)<\\/script>/);
+    if (!courseDataMatch) throw new Error('Missing course-data script in index.html');
+    const embeddedCourseBundle = JSON.parse(courseDataMatch[1]);
+    assertEq(embeddedCourseBundle.course.id, 'german-a2-mastery', 'embedded course id');
+    const courseScriptMatch = courseHtml.match(/<script>([\\s\\S]*?)<\\/script>/);
+    if (!courseScriptMatch) throw new Error('Missing inline script in index.html');
+    new Function(courseScriptMatch[1]); // Must parse cleanly without newline-escape bugs!
+
+    // 5C. Pre-flight self-healing manifest reconciliation tests
+    const messyManifest = Spec.buildCourseManifest({{
+      id: 'german-foundations',
+      title: 'German Foundations',
+      assets: [{{ type: 'logo', file: 'assets/logo.png', status: 'archived' }}],
+      modules: [{{
+        id: '02_M1_Noun_Gender',
+        title: 'M1: Noun Gender',
+        lessons: [
+          {{
+            id: '02_M1,_L1_What_is_noun_gender',
+            title: 'M1, L1: What is noun gender?',
+            sourceUrl: 'https://learn.example.com/courses/take/gf/lessons/37123092',
+            assets: [
+              {{ type: 'notes', file: '02_M1,_L1_What_is_noun_gender.md', status: 'archived' }},
+              {{ type: 'image', file: 'assets/img_01.png', externalUrl: 'https://s3.amazonaws.com/556829/course-player-logos/logo.png', status: 'archived' }},
+              {{ type: 'quiz', file: 'quiz_02/quiz.json', externalUrl: 'https://docs.google.com/forms/d/e/1FAIpQLSame/viewform', status: 'archived' }}
+            ]
+          }},
+          {{
+            id: '02_M1_L1_What_is_noun_gender',
+            title: 'M1, L1: What is noun gender?',
+            sourceUrl: 'https://learn.example.com/courses/take/gf/lessons/37123092',
+            assets: [
+              {{ type: 'notes', file: 'lesson.md', status: 'archived' }},
+              {{ type: 'video', file: 'video.mp4', status: 'archived' }},
+              {{ type: 'quiz', file: 'quiz_03/quiz.json', externalUrl: 'https://docs.google.com/forms/u/0/d/e/1FAIpQLSame/viewscore', status: 'archived' }}
+            ]
+          }}
+        ]
+      }}]
+    }});
+    const rec = Spec.reconcileCourseManifest(messyManifest, {{
+      diskPaths: new Set(['02_M1_Noun_Gender/02_M1_L1_What_is_noun_gender/lesson.md']),
+      idbPaths: new Set(['02_M1_Noun_Gender/02_M1_L1_What_is_noun_gender/lesson.md']),
+      verifyDisk: true
+    }});
+    assertEq(rec.manifest.modules[0].lessons.length, 1, 'duplicate comma lesson merged');
+    assertEq(rec.manifest.modules[0].lessons[0].id, '02_M1_L1_What_is_noun_gender', 'clean lesson ID kept');
+    assertEq(rec.manifest.assets[0].status, 'pending', 'missing logo on disk reset to pending');
+    const healedAssets = rec.manifest.modules[0].lessons[0].assets;
+    if (healedAssets.some((a) => a.file === '02_M1,_L1_What_is_noun_gender.md')) throw new Error('legacy flat md not removed');
+    if (healedAssets.some((a) => a.externalUrl && a.externalUrl.includes('course-player-logos'))) throw new Error('stray lesson logo not removed');
+    const healedQuizzes = healedAssets.filter((a) => a.type === 'quiz');
+    assertEq(healedQuizzes.length, 1, 'duplicate quizzes for same form collapsed');
+    const healedVideo = healedAssets.find((a) => a.type === 'video');
+    assertEq(healedVideo.status, 'expected', 'deleted video on disk reset to expected');
+
+    // 5D. SPEC v1.1 LearningEvent log, retroactive streaks, and Desktop Bridge protocol tests
+    const Ev = globalThis.AnamnesisEvents;
+    const Bridge = globalThis.AnamnesisDesktopBridge;
+    const e1 = Ev.buildLearningEvent({{
+      verb: 'watched',
+      modality: 'listening',
+      timestamp: new Date(2026, 11, 11, 10, 0, 0).toISOString(),
+      target: {{ courseId: 'german-foundations', lessonId: '02_M1/01_L1', platform: 'thinkific' }},
+      result: {{ durationSec: 180, positionSec: 180, progress: 0.5 }}
+    }});
+    const e2 = Ev.buildLearningEvent({{
+      verb: 'completed',
+      modality: 'reading',
+      timestamp: new Date(2026, 11, 12, 11, 0, 0).toISOString(),
+      target: {{ courseId: 'german-foundations', lessonId: '02_M1/01_L1', platform: 'thinkific' }},
+      result: {{ durationSec: 120 }}
+    }});
+    const e3 = Ev.buildLearningEvent({{
+      verb: 'completed',
+      modality: 'reading',
+      timestamp: new Date(2026, 11, 13, 14, 0, 0).toISOString(),
+      target: {{ courseId: 'german-foundations', lessonId: '02_M1/01_L1', itemId: 'quiz_01', platform: 'google-forms' }},
+      evaluations: [{{ itemId: 'q-01', outcome: 'pass', fsrsRating: 3 }}],
+      result: {{ score: 0.85, pointsEarned: 10.2, pointsPossible: 12, durationSec: 90, graded: true }}
+    }});
+    const eRetro = Ev.buildLearningEvent({{
+      verb: 'completed',
+      modality: 'reading',
+      timestamp: new Date(2026, 11, 13, 14, 5, 0).toISOString(),
+      target: {{ courseId: 'german-foundations', lessonId: '01_Intro/01_Welcome', platform: 'thinkific' }},
+      result: {{ retroactive: true }}
+    }});
+    const jsonl = Ev.serializeEventsJsonl([e3, e1, e2, eRetro]);
+    const reparsed = Ev.parseEventsJsonl(jsonl);
+    assertEq(reparsed.length, 4, 'events.jsonl round-trip count');
+    const streak = Ev.computeStreakStats(reparsed, new Date(2026, 11, 13, 16, 0, 0));
+    assertEq(streak.currentStreak, 3, '3-day consecutive streak');
+    assertEq(streak.longestStreak, 3, 'longest streak');
+    assertEq(streak.completedLessonsCount, 2, '2 completed lessons including retroactive');
+    assertEq(streak.quizCount, 1, '1 graded quiz');
+    assertEq(streak.averageQuizScore, 0.85, 'quiz average');
+    assertEq(Bridge.sanitizeLoopbackBaseUrl('https://evil.example.com/steal'), 'http://127.0.0.1:47291', 'bridge enforces loopback only');
+    assertEq(Bridge.buildEnvelope('PING').protocolVersion, 1, 'bridge protocol version');
+    const zipBytes = Zip.buildZip([
+      {{ name: 'german-a2-mastery/course.json', data: JSON.stringify(course, null, 2) }},
+      {{ name: 'german-a2-mastery/01_Noun_Gender/01_Brötchen.md', data: '# Brötchen\\nDas Brötchen ist lecker.\\n' }},
+      {{ name: 'german-a2-mastery/01_Noun_Gender/02_Sample.pdf', data: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]) }}
+    ]);
+    let hex = '';
+    for (let i = 0; i < zipBytes.length; i++) {{
+      hex += zipBytes[i].toString(16).padStart(2, '0');
+    }}
+    // 6. Verify Firefox browser.* Promise API calls never pass a callback arg
+    let seenArgs = null;
+    globalThis.browser = {{
+      runtime: {{
+        sendMessage: function() {{
+          seenArgs = Array.from(arguments);
+          return Promise.resolve({{ ok: true }});
+        }}
+      }},
+      storage: {{
+        local: {{
+          get: function() {{
+            seenArgs = Array.from(arguments);
+            return Promise.resolve({{ testKey: 42 }});
+          }},
+          set: function() {{
+            seenArgs = Array.from(arguments);
+            return Promise.resolve();
+          }}
+        }}
+      }}
+    }};
+    // Re-load spec.js with mock Firefox browser global
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/spec.js'))});
+    if (!globalThis.AnamnesisSpec.isBrowserPromiseApi) {{
+      throw new Error('Expected isBrowserPromiseApi to be true when browser global exists');
+    }}
+    globalThis.AnamnesisSpec.storageGet('testKey');
+    if (!seenArgs || seenArgs.length !== 1) {{
+      throw new Error('Firefox browser.storage.local.get received unexpected callback arg: ' + (seenArgs && seenArgs.length));
+    }}
+    globalThis.AnamnesisSpec.sendRuntimeMessage({{ type: 'PING' }});
+    if (!seenArgs || seenArgs.length !== 1) {{
+      throw new Error('Firefox browser.runtime.sendMessage received unexpected callback arg: ' + (seenArgs && seenArgs.length));
+    }}
+
+    print(hex);
+    """
+    hex_out = run_jsc(js_harness)
+    zip_bytes = bytes.fromhex(hex_out)
+
+    with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tf:
+        tf.write(zip_bytes)
+        tmp_path = tf.name
+
+    try:
+        # Verify via Python zipfile
+        with zipfile.ZipFile(tmp_path, "r") as zf:
+            bad = zf.testzip()
+            assert bad is None, f"Corrupt ZIP entry: {bad}"
+            names = zf.namelist()
+            assert "german-a2-mastery/course.json" in names
+            assert "german-a2-mastery/01_Noun_Gender/01_Brötchen.md" in names
+            assert "german-a2-mastery/01_Noun_Gender/02_Sample.pdf" in names
+            assert zf.read("german-a2-mastery/01_Noun_Gender/02_Sample.pdf") == b"%PDF-1.4"
+
+        # Verify via system unzip -t
+        proc = subprocess.run(["/usr/bin/unzip", "-t", tmp_path], capture_output=True)
+        out_text = proc.stdout.decode("utf-8", errors="replace")
+        err_text = proc.stderr.decode("utf-8", errors="replace")
+        assert proc.returncode == 0, f"unzip -t failed: {out_text}\n{err_text}"
+        assert "No errors detected" in out_text
+    finally:
+        os.unlink(tmp_path)
+
+
+if __name__ == "__main__":
+    run_test("manifest.json MV3 + AMO compliance & file references", test_manifest_and_amo)
+    run_test("all extension JS files parse cleanly (JSC syntax check)", test_all_js_syntax)
+    run_test("popup/popup.html MV3 CSP compliance", test_popup_csp)
+    run_test("Firefox content-script globalThis sandbox compatibility", test_firefox_sandbox_globalthis_lookup)
+    run_test("Spec, Exporter, HtmlToMd, GFormParser, and ZIP archive integrity", test_spec_exporter_markdown_parser_in_jsc)
+    print(f"\nAll {passed} verification suites passed!")

@@ -1,0 +1,39 @@
+# =============================================================================
+# Anamnesis — Git Ignore Rules
+# =============================================================================
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Rust / Cargo build outputs (can easily be gigabytes!)
+/target/
+**/target/
+
+# Node.js / Vite / Svelte frontend build outputs
+node_modules/
+desktop/dist/
+desktop/.svelte-kit/
+
+# Tauri generated bundle artifacts
+desktop/src-tauri/gen/
+
+# Linux Flatpak build directories
+build-dir/
+.flatpak-builder/
+
+# Packaged browser extensions & temporary exports
+*.xpi
+*.zip
+
+# Python test caches
+__pycache__/
+*.pyc
+
+# Local personal learning archives / event logs if ever placed inside repo
+/courses/
+/state/
