@@ -1,61 +1,105 @@
-# Project Context & Agent Instructions (`GEMINI.md`)
+# Anamnesis & The World of Loci — Vision, Architecture & Context
 
-## 1. Project Vision & Ethos
-We are building an open-source, offline-first **"Jellyfin for Learning"** ecosystem—a unified, ability-aware learning platform that archives purchased and free courses (e.g., Thinkific, Udemy, Google Forms, Khan Academy, Crash Course) onto local storage (laptop or HexOS/TrueNAS homelab) and unifies progress across tools and devices.
+> This document serves two purposes: it is our human-facing north-star vision for **Anamnesis** and **The World of *Loci***, and the canonical context guide for AI coding assistants working in this repository. Normative schemas and wire formats live in [`SPEC.md`](./SPEC.md); art direction and biome rules live in [`world/loci/STYLE_GUIDE.md`](./world/loci/STYLE_GUIDE.md).
 
-### Non-Negotiable Principles
-* **Human-First Ethos (Strict AI Boundary):** Zero AI-generated art, music, or course content. Leave creativity to humans. AI is strictly limited to:
+---
+
+## 1. The Vision
+
+**Anamnesis** is an open-source, offline-first **"Jellyfin for Learning"** ecosystem paired with **The World of *Loci***—an open, decentralized, human-first learning and creation metaverse.
+
+Learning is the process of **cartography**: every course you study, flashcard you master, and skill you practice maps new territory across your possibilities. Inside *Loci*, a cosmic nebula recedes to reveal your personal **Library of *Loci*** and an infinitely branching landscape organized by open library decimals. Personal homes drop into community Neighborhoods; sitting down in a home's Reading Nook transitions seamlessly into your private Library of *Loci*, while layered peer-to-peer networking lets friends visit each other's worlds, cross paths as **Digital Echoes**, or meet in shared Commons.
+
+We believe creative tools and educational archives belong to the public. The tools are free and interoperable; **what humans create and learn with them holds the value.**
+
+---
+
+## 2. Non-Negotiable Principles
+
+* **Human-First Ethos (Strict AI Boundary):** Zero AI-generated art, 3D models, textures, music, sound effects, lore, or course content. Leave creativity to humans. AI is strictly limited to:
   1. Writing code for this project.
   2. Opt-in, local-first language conversation practice.
   3. Optional, local-first diagnostic feedback on student responses.
-* **Zero CLI for End Users:** The final user experience must be dead simple for non-technical learners (GUI installers, one-click browser handoff, no terminal commands required).
-* **Filesystem-as-Database:** Course folders on disk must remain 100% human-readable and usable even if the player app disappears.
-* **Content vs. State Separation:** Course folders are read-only content. Progress, streaks, and FSRS spaced-repetition states live in a separate append-only `LearningEvent` log (`events.jsonl`).
-* **Anti-Fragmentation:** Every course, quiz, flashcard, and external tool (FreeCAD, Blender, music trainers, VR/AR spatial memory palaces) reads/writes to the same concept graph and event log.
-* **Universal Open Taxonomy (UDC):** Subjects, courses, decks, and *Loci* world branches are organized using the open **Universal Decimal Classification (UDC)** (CC BY-SA Summary—explicitly avoiding proprietary/trademarked DDC) so any subject can subdivide infinitely without running out of space.
-* **Progressive Decentralization & Pluggable Transport:** Keep all data payloads transport-agnostic (`events.jsonl`, content-addressed JSON/Markdown) so users can scale seamlessly without terminal setup or exposed raw hashes/keys:
-  * **Level 0 — Local & Solo:** Offline disk/IndexedDB usage with zero network setup.
-  * **Level 1 — Personal P2P:** Zero-config encrypted peer-to-peer sync across a user's own devices and friends (e.g., **iroh** QUIC NAT traversal + QR/invite pairing, and **WebRTC** for browser PWA & real-time voice/VR hangouts — never requiring end users to install Tailscale/WireGuard or open router ports).
-  * **Level 2 — Freenet (One-Click Community & Metaverse Backbone):** Bundled/managed Freenet sidecar for decentralized hosting and discovery of *Loci* World Packs, Avatar/Accessory Packs, public Commons portals, persistent async lore/world state, and session rendezvous (with real-time 30–90 Hz VR/avatar movement & spatial audio handing off to direct `iroh` QUIC / WebRTC meshes whenever Freenet latency is too high).
-  * **Level 3 — Reticulum (Off-Grid / Resilient Mode):** Optional Reticulum/LXMF transport adapter for syncing lightweight payloads (text lessons, flashcards, quizzes, streaks, and *Loci* unlocks) over local mesh, community hubs, or LoRa links. Real-time voice/VR hangouts use direct P2P (`iroh` / WebRTC) with Freenet used for decentralized discovery and persistence rather than high-latency streaming.
-* **Open Interoperable Avatars (VRM 1.0 / glTF 2.0):** Deep avatar customization supporting both humans and anthropomorphic animals, modular importable/exportable accessory slots (`BoneAttachment3D`), full-body VR IK + flat-screen animations on a single `SkeletonProfileHumanoid` rig, and hardware-agnostic ARKit 52 / Unified Expressions eye & face tracking—with full export for external open software.
+* **Zero CLI for End Users:** Every workflow for non-technical learners must be simple and visual—GUI installers, one-click browser handoffs, zero-click archive hydration, and QR/invite pairing. Never require terminal commands, manual Tailscale/WireGuard setup, router port forwarding, or exposed raw crypto hashes.
+* **Filesystem-as-Database & Content vs. State Separation:** Course folders on disk stay read-only and 100% human-readable (usable even if every Anamnesis app disappears). User progress, streaks, and FSRS spaced-repetition states live separately in an append-only `state/events.jsonl` log.
+* **Anti-Fragmentation & Universal Open Taxonomy (UDC):** Every course, quiz, flashcard deck, external tool workbench, and *Loci* world branch reads/writes the same concept graph and event log, organized using the open **Universal Decimal Classification (UDC)** (CC BY-SA Summary—explicitly avoiding proprietary/trademarked DDC) so subjects subdivide infinitely without running out of space.
+* **Zero-Bloat On-Demand Tool Plugins & 1-to-1 Parity:** Ship **zero** pre-installed external creative/engineering toolsets (Blender, FreeCAD, Godot, Krita, VSCodium). Tools install strictly **on demand** (bundled inside a downloaded course or installed manually), promote once to `<archiveRoot>/plugins/<id>/`, serve as shared dependencies across courses and standalone outside courses, mirror upstream modes, iconography, hotkeys, and general toolbar order (ergonomically adapted for VR and handhelds), and round-trip projects via open bundles (`.glb` + `.modifiers.json`, `.step`, `.kra`, `.tscn`) plus desktop companion bridges.
+* **Single-Asset Cross-Platform Guarantee (Zero Platform Fracture):** Maintain one universal `.glb` / `.vrm` / JSON asset pipeline shared across PC, Mac, Steam Deck, Quest VR, and Mobile via runtime quality tiers—never separate platform-split asset builds.
+* **Progressive Decentralization & Portable Identity (`did:key` + Ed25519):** Keep payloads content-addressed and transport-agnostic beneath one portable Ed25519 **Root Identity** (`did:key`) shared seamlessly across protocols:
+  * **Level 0 — Local & Solo:** Offline disk / IndexedDB usage with zero network setup (`0 ms`).
+  * **Level 1 — Personal P2P:** Zero-config encrypted **`iroh`** QUIC NAT traversal + **WebRTC** (QR/invite pairing) for device sync and live 30–90 Hz spatial voice/VR hangouts.
+  * **Level 2 — Freenet Backbone:** Bundled/managed **Freenet** sidecar for serverless hosting & discovery of *Loci* World Packs, Avatar/Accessory Packs, River/Fluxer-style Neighborhoods, AT-Proto-style public feeds, persistent lore, and session rendezvous (handing off real-time voice/VR movement to direct `iroh` / WebRTC).
+  * **Level 3 — Reticulum / LXMF:** Optional off-grid & LoRa transport for lightweight lessons, flashcards, quizzes, streaks, and text feeds when global internet is unavailable.
+* **Open Interoperable Avatars (VRM 1.0 / glTF 2.0):** Deep, inclusive customization supporting humans, anthropomorphic animals, flexible body proportions, and mobility/disability accessories (such as futuristic wheelchairs), built on a unified `SkeletonProfileHumanoid` rig (full-body VR IK + flat-screen animations), modular `BoneAttachment3D` accessory slots, hardware-agnostic ARKit 52 / Unified Expressions face & eye tracking, and full open export.
+* **Original *Loci* Aesthetic & Lore Sovereignty:** Target look is **retro-futuristic cozy solarpunk with a cyberpunk edge within a cozy dream**—painterly environments paired with stylized anime-inspired characters, cosmic deep-purple skies, electric cyan (`#17e8e2`), hot pink (`#f42eb1`), and matte-cream & slate-teal architecture accented with thin glowing light strips. All worldbuilding and approved community lore live canonically in `world/loci/` with 100% original naming (never copying external brand or event names).
 
 ---
 
-## 2. Current Project State
-* **Specification:** `SPEC.md` (`Open Learning Archive Specification v1.0`) is locked.
-* **World Vault (`world/loci/`):** Singular canonical Obsidian-based Markdown + YAML frontmatter world-building layout (`_templates/`, `inbox/`, `locations/`, `characters/`, `story-beats/`, `assets/`) for *Loci* (heart: futuristic digital yet cozy Library; aesthetic target: **solarpunk with a cyberpunk edge within a cozy dream**; infinite branching cartography mapped to UDC decimals; community-authored environments & approved lore only).
-* **Firefox Extension (`v1.3.0`):**
-  * **Gecko ID:** `{1f57706f-8a1e-4dea-b026-f9e2b13c0782}` (`strict_min_version: 140.0`, `data_collection_permissions: ["none"]`).
-  * **Capabilities:**
-    * Scrapes Google Forms `viewscore` pages into standalone, interactive offline `.html` files (dark/light mode, print CSS, shuffle, retry missed, show/hide answers, and built-in **JSON**, **Markdown**, and **Anki CSV** exports).
-    * Embeds images as Base64 data URIs (including standalone image blocks without `[role="heading"]`).
-    * Supports Multiple Choice, Checkboxes, Dropdowns, Short Answer, Multiple Choice Grids, Checkbox Grids, and Read-Only Context Cards / Reading Passages.
-    * Multi-language label detection (EN, DE, ES, FR, PT, IT, NL).
-    * Pre-submit multi-page caching on `viewform`, ungraded fallback on `formResponse`, and smart cache merging on `viewscore` (restores clean Dropdown options and images).
-    * Stores decoupled `schemaVersion: 1` JSON inside `<script id="quiz-data" type="application/json">`.
+## 3. Current Project State
+
+* **Specification (`SPEC.md` `v1.1` / `v1.2` sections):** Locks down the Filesystem Standard, `course.json`, `*.quiz.json`, `events.jsonl`, Companion Bridge protocol (`127.0.0.1:47291`), Tiered Local Analysis, UDC + continuous *Loci* terrain & curated `lociJourney` labs, Open Portable Avatars & Layered P2P Networking, Universal Portable Identity / Neighborhoods / Feeds, and Modular On-Demand Tool Plugins (`9.1`–`9.3`).
+* **Shared Rust Core (`core/` — `anamnesis-core`):** Platform-independent domain modules (`spec.rs`, `events.rs`, `fsrs.rs`, `decks.rs`, `classification.rs`, `loci.rs`, `network.rs`, `social.rs`, `plugins.rs` including the on-demand Blender 4.x add-on generator `anamnesis_blender_bridge.py`, and `config.rs`).
+* **Desktop App (`desktop/` — Tauri v2 + Svelte 5):** Dark-mode course player (**The Library of *Loci***) supporting video, Markdown, PDF, and interactive quizzes; FSRS spaced-repetition practice (`PracticeView.svelte`); P2P, portable identity, Neighborhoods & public feed hub (`SyncView.svelte`); *Loci* world & on-demand tool plugin manager (`LociWorldView.svelte`); and the loopback HTTP Companion Bridge (`127.0.0.1:47291`) serving extension hydration, Godot live sync, and plugin telemetry.
+* **Firefox Extension (`extension/` `v2.0.0`):**
+  * Gecko ID `{1f57706f-8a1e-4dea-b026-f9e2b13c0782}`, `strict_min_version: 140.0`, `data_collection_permissions: ["none"]`.
+  * Modular `adapters/google-forms.js` and `adapters/thinkific.js`, shared `lib/exporter.js`, `lib/spec.js`, and `lib/desktop-bridge.js`; `activeTab` popup, companion sidebar, and dedicated `import/` folder-hydration tab.
+  * Bounded 2-concurrent `.mp4` download queue with `< 100 KB` stub rejection, `.part` cleanup, single-lesson forced re-download, and **"Repair / Get Missing Videos"**.
+  * 3-layer fresh-install library hydration (zero-click Desktop Bridge -> Firefox Downloads discovery -> 1-click folder import), existing-manifest syllabus anchoring, and ghost-module auto-healing.
+  * Standalone interactive offline `.quiz.html` generator (dark/light mode, print CSS, shuffle, retry missed, Base64 images, JSON/Markdown/Anki CSV exports, and multi-language EN/DE/ES/FR/PT/IT/NL label detection).
+* **The World of *Loci* 3D Client (`loci-godot/` — Godot 4.8):**
+  * Retro-futuristic 3-story Heart Library rotunda (matte-cream balconies, brushed-steel double rails, stepped ceiling ribs + open-sky circular oculus, thin cyan/pink glowing strips, central glowing archive core, robotic gantry arms, circular Reading Nook pods, curved lounge couches, live course screens) framed by a 3-Hex Solarpunk Garden.
+  * Continuous multi-octave rolling mega-hex terrain (`hex_terrain_builder.gd`) with bounded slope (`<= 18 m` per 124 m hex), S-curved paver trails, and 6 original mutually compatible districts (`starlight_meadow`, `alpine_terrace`, `luminous_hollow`, `skybridge_pass`, `prism_promenade`, and outer-ring `canopy_arcology`).
+  * Drop-in Blender `.glb` asset loader (`asset_loader.gd`), grounded Flashcard Totems & Digital Echoes, VRM-ready Avatar Rig + Wardrobe UI, and In-World 2D Holo-Tablet (`Tab`) synced live with Anamnesis Desktop.
+* **Canonical World Vault (`world/loci/`):** Obsidian vault (`00_Vault_Home.md`, `STYLE_GUIDE.md`, `CONTRIBUTING_LORE.md`, `_templates/`, `inbox/`, `locations/`, `characters/`, `story-beats/`, `assets/`).
 
 ---
 
-## 3. Roadmap & Active Priorities
-1. **Current Focus — Thinkific + Google Forms Archiver (Extension v2.0):**
-   * Refactor extension into a modular adapter architecture (`adapters/google-forms.js`, `adapters/thinkific.js`, shared `exporter.js`).
-   * Use `activeTab` toolbar popup for custom-domain Thinkific sites (avoiding invasive `*://*/*` permissions for AMO compliance).
-   * Scrape Thinkific syllabus into `course.json`, lesson text into `.md`, PDFs, and sniff `.mp4`/`.m3u8`/`.vtt` streams.
-   * Bridge Thinkific lessons that link to external Google Forms (auto-mapping `Google Form URL -> Lesson Slot`, with optional background auto-fetch or safe zero-click auto-capture).
-2. **Next Milestone — Client-First MVP Player (Web / PWA):**
-   * Udemy/Thinkific-style dark-mode player that opens local `/courses` folders directly in the browser (no server required while away from homelab).
-   * Plays videos with resume tracking, renders `.md`/`.pdf`, runs `.quiz.json`, and logs `LearningEvent`s to `IndexedDB` with `events.jsonl` export/import.
+## 4. Repository Map
+
+| Path | Purpose |
+| :--- | :--- |
+| [`VISION.md`](./VISION.md) | Human north-star vision & canonical LLM project context |
+| [`AGENTS.md`](./AGENTS.md) | Vendor-neutral coding-agent entry point loading `VISION.md` |
+| [`SPEC.md`](./SPEC.md) | Open Learning Archive Specification (`v1.1` / `v1.2`) |
+| [`core/`](./core) | Shared `anamnesis-core` Rust library (specs, FSRS, UDC, Loci, P2P, plugins) |
+| [`desktop/`](./desktop) | Tauri v2 + Svelte 5 desktop player & Companion Bridge server (`:47291`) |
+| [`extension/`](./extension) | Firefox MV3 archiver extension (`v2.0.0`) for Thinkific & Google Forms |
+| [`loci-godot/`](./loci-godot) | Godot 4.8 3D *World of Loci* client (desktop + future OpenXR VR) |
+| [`sdk/`](./sdk) | Drop-in client SDKs (e.g., `sdk/godot/anamnesis_sdk.gd`) |
+| [`world/loci/`](./world/loci) | Canonical Obsidian lore vault & environment style guide |
+| [`packaging/`](./packaging) | Packaging & distribution helpers |
+| [`tests/`](./tests) | Automated extension, spec, and regression tests (`verify.py`) |
+
+---
+
+## 5. Roadmap & Active Priorities
+
+1. **Active Focus — Native Open-Tool Courses & Human-Crafted *Loci* Art:**
+   * Build the first **Anamnesis-Native Blender Course** (starter fundamentals + deep follow-up using `requiresPlugins: ["org.anamnesis.tool.blender"]`, interactive hotkey FSRS decks, and curated `lociJourney` labs) plus an initial in-world Blender-parity `spatial-workbench` prototype in `loci-godot/`.
+   * Swap procedural Godot placeholders with human-made Blender `.glb` art (starting with `garden/lantern.glb` and modular `library/wall_bay.glb` bays) following `world/loci/STYLE_GUIDE.md`.
+   * Refine daily 2D Desktop & 3D *Loci* study flows (video/quiz/FSRS integration, retroactive streaks, real-world language study).
+2. **Next Milestones — Spaced Repetition, Tray Service & P2P:**
+   * Built-in `.apkg` import, quiz-to-card conversion, and unified retroactive streaks.
+   * Lightweight **System Tray** mode for Desktop (keeps the extension bridge and optional Freenet/Reticulum sidecars running cleanly when minimized).
+   * Real `iroh` QUIC / WebRTC P2P sync plus River/Fluxer-style Neighborhoods and AT-Proto-style public feeds.
 3. **Future Phases:**
-   * Companion Desktop App (**Tauri** bundling `yt-dlp`/`ffmpeg` and optional Freenet/Reticulum sidecars behind simple toggles + QR/invite UX) + lightweight background **System Tray** mode (keeps the Freenet node and Firefox extension companion bridge running with minimal RAM even when the main window is closed) + **HexOS/TrueNAS Docker container** (headless API + SQLite).
-   * Built-in **FSRS** spaced-repetition deck runner (`.apkg` + quiz-to-card import) and unified retroactive streaks.
-   * Multi-surface clients: **Big-Screen / Handheld (Steam Deck) & Controller-first GUI** mode for the Desktop app, Mobile PWA (offline IndexedDB queue syncing P2P/over Tailscale), TV / Apple TV, and **VR/AR spatial flashcards** (Noun Town-style memory palaces inside *Loci* on Meta Quest & Steam Frame).
-   * Tiered local concept/response analysis (Tier 1 deterministic -> Tier 2 tiny local embeddings -> Tier 3 opt-in local LLM).
+   * **HexOS / TrueNAS Docker container** (headless API + SQLite).
+   * Multi-surface clients: Big-Screen / Steam Deck controller-first GUI, Mobile PWA, TV / Apple TV, and OpenXR VR/AR spatial flashcards & eye/face-tracked full-body avatars on Meta Quest & Steam Frame.
+   * Tiered local concept & response analysis (Tier 1 deterministic -> Tier 2 tiny local embeddings -> Tier 3 opt-in local LLM).
 
 ---
 
-## 4. Coding & Architecture Guidelines
-* Always conform to `SPEC.md` when generating or modifying manifests, quizzes, or events.
-* Keep transport layers decoupled from data schemas and event logs so Level 0–3 transports can be swapped without schema migrations.
-* Keep the public AMO Firefox extension strictly DRM-free; flag Widevine streams as `"status": "drm-protected"` while archiving all surrounding text, transcripts, PDFs, and quizzes.
-* Avoid template-literal newline-escaping bugs when generating standalone HTML strings in JS (prefer array `.join('\n')` and `String.fromCharCode(10)` inside embedded scripts).
+## 6. Engineering & Agent Guidelines
+
+* **Spec & Style Compliance:** Always conform to [`SPEC.md`](./SPEC.md) for manifests, quizzes, events, social records, and tool plugins, and to [`world/loci/STYLE_GUIDE.md`](./world/loci/STYLE_GUIDE.md) for *Loci* aesthetics and original district names.
+* **Transport Decoupling:** Keep schemas and `events.jsonl` strictly independent of Level 0–3 network transports so adapters can swap without migrations.
+* **Zero-Bloat Plugin Rule:** Keep `<archiveRoot>/plugins/` empty on fresh install; install and promote tool plugins strictly on demand.
+* **AMO & DRM Compliance:** Keep the Firefox extension strictly DRM-free; flag Widevine streams as `"status": "drm-protected"` while archiving text, transcripts, PDFs, and quizzes.
+* **Asset & IP Discipline:** Never commit AI-generated creative assets, external copyrighted reference images, or copied external brand/event names.
+* **JS Standalone HTML Generation:** Avoid template-literal newline-escaping bugs inside generated HTML strings (prefer array `.join('\n')` and `String.fromCharCode(10)` inside embedded `<script>` blocks).
+* **Godot 4.8 Invariants:** Always set `SphereMesh.height = radius * 2.0`, never call `look_at()` before `add_child()`, and avoid typed-array ternaries in GDScript 4.
+* **Verification Commands:**
+  * Extension & spec checks: `python3 tests/verify.py`
+  * Rust workspace & bridge tests: `cargo test --workspace --offline`
+  * Desktop UI build: `npm --prefix desktop run build`
+  * Godot 4.8 headless check: `/Applications/Godot.app/Contents/MacOS/Godot --headless --path loci-godot --quit`

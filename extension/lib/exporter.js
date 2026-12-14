@@ -8,7 +8,7 @@
  *   - Standalone Markdown & Anki CSV strings directly from a quiz payload.
  *   - `_streams.json` media stream manifests for courses.
  *
- * NOTE on HTML generation (see GEMINI.md Section 4):
+ * NOTE on HTML generation (see VISION.md Section 6):
  * We build the standalone HTML using an array `.join(NL)` and `String.fromCharCode(10)`
  * inside the embedded `<script>` so we never trigger template-literal newline-escaping bugs.
  *
