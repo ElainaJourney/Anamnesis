@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Anamnesis Sidebar</title>
+  <link rel="stylesheet" href="sidebar.css">
+</head>
+<body>
+  <!-- TOP HEADER: Brand identity, Desktop App connection pill, and manual refresh -->
+  <header class="sb-header">
+    <div class="sb-brand">
+      <img src="../icons/icon-48.png" alt="" class="sb-logo">
+      <div class="sb-brand-text">
+        <h1>Anamnesis</h1>
+        <span id="connection-pill" class="conn-pill offline">Local Mode</span>
+      </div>
+    </div>
+    <button id="btn-refresh" class="icon-btn" title="Refresh stats &amp; desktop sync" aria-label="Refresh">↻</button>
+  </header>
+
+  <!-- STICKY LIVE DOWNLOAD MONITOR: Stays visible even while switching tabs -->
+  <section id="job-banner" class="job-banner hidden" aria-live="polite">
+    <div class="job-row">
+      <span id="job-text" class="job-text">Working...</span>
+      <button id="btn-stop-job" class="btn tiny danger">Stop</button>
+    </div>
+    <div class="progress-track">
+      <div id="job-fill" class="progress-fill"></div>
+    </div>
+  </section>
+
+  <main class="sb-main">
+    <!-- 1. LIVE STUDY STATS CARD (Desktop App unified stats -> local IndexedDB fallback) -->
+    <section class="card">
+      <div class="section-head">
+        <h2>Your Progress</h2>
+        <span id="today-badge" class="pill muted">Ready to study</span>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-tile">
+          <div class="stat-label">Streak</div>
+          <div id="stat-streak" class="stat-value">0d</div>
+          <div id="stat-best" class="stat-sub">Best: 0d</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">Lessons</div>
+          <div id="stat-lessons" class="stat-value">0</div>
+          <div id="stat-minutes" class="stat-sub">0 min logged</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">Quiz Avg</div>
+          <div id="stat-quiz-avg" class="stat-value">—</div>
+          <div id="stat-quiz-count" class="stat-sub">0 quizzes</div>
+        </div>
+        <div class="stat-tile">
+          <div id="stat-fourth-label" class="stat-label">Due Cards</div>
+          <div id="stat-fourth-value" class="stat-value">—</div>
+          <div id="stat-fourth-sub" class="stat-sub">Open Desktop App</div>
+        </div>
+      </div>
+
+      <!-- Optional Loci companion greeting when the Desktop App is running -->
+      <div id="companion-strip" class="companion-strip hidden">
+        <span class="companion-dot">✦</span>
+        <span id="companion-text"></span>
+      </div>
+    </section>
+
+    <!-- 2. QUICK TOOLS CARD (Active page context + 1-click actions) -->
+    <section class="card">
+      <div class="section-head">
+        <h2>Quick Tools</h2>
+        <span id="sync-queue-badge" class="pill muted">0 queued</span>
+      </div>
+
+      <div id="active-page-box" class="active-page-box">
+        <div id="active-page-title" class="active-page-title">Checking current tab...</div>
+        <div id="active-page-hint" class="active-page-hint">Open any Thinkific course or Google Form to archive it.</div>
+      </div>
+
+      <div class="tool-grid">
+        <button id="btn-download-lesson" class="btn primary hidden">Download Lesson</button>
+        <button id="btn-sync-desktop" class="btn secondary">Sync to Desktop</button>
+        <button id="btn-export-events" class="btn secondary">Export Activity Log</button>
+      </div>
+
+      <div id="tools-toast" class="toast hidden" role="status"></div>
+    </section>
+
+    <!-- 3. FRIENDS & ACCOUNTABILITY CARD (Ready for Level 1 P2P & Level 2 Freenet sync) -->
+    <section class="card">
+      <div class="section-head">
+        <h2>Friends &amp; Streaks</h2>
+        <span id="friends-count-badge" class="pill muted">0 active</span>
+      </div>
+
+      <div id="friends-list" class="friends-list"></div>
+
+      <div id="friends-empty" class="empty-box">
+        <p class="empty-title">Study better together</p>
+        <p class="empty-copy">
+          Friend streaks and study-party cheers appear here automatically once paired in the Anamnesis Desktop App (P2P / Freenet sync — zero central server required).
+        </p>
+      </div>
+    </section>
+
+    <!-- 4. MY ARCHIVED COURSES CARD (Desktop disk archive + extension IndexedDB) -->
+    <section class="card">
+      <div class="section-head">
+        <h2>My Courses</h2>
+        <span id="courses-count-badge" class="pill muted">0</span>
+      </div>
+
+      <div id="courses-list" class="courses-list"></div>
+
+      <div id="courses-empty" class="empty-box hidden">
+        <p class="empty-title">No courses archived yet</p>
+        <p class="empty-copy">
+          Visit a Thinkific course and click the Anamnesis toolbar icon to save lessons, videos, PDFs, and quizzes offline.
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="sb-footer">
+    <span id="archive-path-footer" class="footer-path">Downloads/Anamnesis</span>
+    <span id="source-footer" class="footer-source">Offline-First</span>
+  </footer>
+
+  <!-- Shared SPEC helpers loaded before sidebar controller -->
+  <script src="../lib/spec.js"></script>
+  <script src="sidebar.js"></script>
+</body>
+</html>

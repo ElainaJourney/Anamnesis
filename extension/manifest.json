@@ -15,6 +15,15 @@
       "128": "icons/icon-128.png"
     }
   },
+  "sidebar_action": {
+    "default_panel": "sidebar/sidebar.html",
+    "default_title": "Anamnesis Companion",
+    "default_icon": {
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    },
+    "open_at_install": false
+  },
   "permissions": [
     "storage",
     "activeTab",

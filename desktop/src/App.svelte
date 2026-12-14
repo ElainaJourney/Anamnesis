@@ -7,7 +7,14 @@
    * streaks synced from the Firefox extension and Godot games.
    */
   import { onMount } from 'svelte';
-  import { getAppConfig, getLociWorld, getStreakSummary, listCourses } from './lib/api.js';
+  import {
+    getAppConfig,
+    getLociWorld,
+    getStreakSummary,
+    listCourses,
+    pickAndSetArchiveRoot,
+    updateUserPreferences
+  } from './lib/api.js';
   import CoursesView from './lib/CoursesView.svelte';
   import PracticeView from './lib/PracticeView.svelte';
   import LociWorldView from './lib/LociWorldView.svelte';
@@ -22,11 +29,17 @@
     currentStreak: 0,
     longestStreak: 0,
     completedLessonsCount: 0,
+    completedLessonsByCourse: {},
     quizCount: 0,
     averageQuizScore: null,
     totalStudyMinutes: 0,
     totalEvents: 0
   });
+
+  function applyTheme(nextTheme) {
+    theme = nextTheme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', theme);
+  }
 
   async function refreshAll() {
     const [cfg, crs, world, sum] = await Promise.all([
@@ -35,15 +48,34 @@
       getLociWorld(),
       getStreakSummary()
     ]);
-    config = cfg;
+    if (cfg) {
+      config = cfg;
+      applyTheme(cfg.theme || 'dark');
+    }
     courses = crs || [];
     lociWorld = world || { characters: [], locations: [], storyBeats: [], vaultPath: '' };
     if (sum) streak = sum;
   }
 
-  function toggleTheme() {
-    theme = theme === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', theme);
+  async function toggleTheme() {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    applyTheme(next);
+    const updated = await updateUserPreferences({ theme: next }).catch(() => null);
+    if (updated) config = updated;
+  }
+
+  async function confirmDefaultFolder() {
+    const updated = await updateUserPreferences({ setupComplete: true }).catch(() => null);
+    if (updated) config = updated;
+    else if (config) config = { ...config, setupComplete: true };
+  }
+
+  async function chooseCustomFolderOnWelcome() {
+    const updated = await pickAndSetArchiveRoot();
+    if (updated) {
+      config = updated;
+      await refreshAll();
+    }
   }
 
   onMount(() => {
@@ -60,16 +92,16 @@
 <div class="shell">
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark">A</div>
+      <div class="brand-mark" aria-hidden="true">✦</div>
       <div>
         <h1>Anamnesis</h1>
-        <div class="brand-sub">Offline Courses · FSRS · World of Loci</div>
+        <div class="brand-sub">The Library of Loci · Offline Courses · FSRS</div>
       </div>
     </div>
 
     <nav class="nav-tabs" aria-label="Main Navigation">
       <button class:active={activeTab === 'courses'} onclick={() => (activeTab = 'courses')}>
-        Courses ({courses.length})
+        The Library of Loci ({courses.length})
       </button>
       <button class:active={activeTab === 'practice'} onclick={() => (activeTab = 'practice')}>
         Practice &amp; Flashcards
@@ -78,7 +110,7 @@
         World of Loci
       </button>
       <button class:active={activeTab === 'sync'} onclick={() => (activeTab = 'sync')}>
-        Streaks &amp; Sync
+        Friends &amp; Sync
       </button>
     </nav>
 
@@ -93,8 +125,35 @@
   </header>
 
   <main class="workspace">
+    <!-- Friendly Zero-CLI First-Launch Archive Setup -->
+    {#if config && !config.setupComplete}
+      <div class="card welcome-card">
+        <div>
+          <h3>Welcome to Anamnesis! Where should your offline library live?</h3>
+          <p class="muted">
+            Anamnesis reads courses, flashcards, and streaks directly from a plain folder on your
+            computer. Right now it is pointing to:
+            <code>{config.archiveRoot}</code>
+          </p>
+        </div>
+        <div class="welcome-actions">
+          <button onclick={confirmDefaultFolder}>Use This Folder</button>
+          <button class="secondary" onclick={chooseCustomFolderOnWelcome}>
+            Choose Existing / Different Folder…
+          </button>
+        </div>
+      </div>
+    {/if}
+
     {#if activeTab === 'courses'}
-      <CoursesView {courses} {lociWorld} onRefresh={refreshAll} />
+      <CoursesView
+        {courses}
+        {lociWorld}
+        {config}
+        {streak}
+        onRefresh={refreshAll}
+        onConfigUpdated={(updated) => (config = updated)}
+      />
     {:else if activeTab === 'practice'}
       <PracticeView {lociWorld} onStreakUpdated={(s) => (streak = s)} />
     {:else if activeTab === 'loci'}
@@ -120,61 +179,88 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.7rem 1.25rem;
+    gap: 0.85rem;
+    padding: 0.78rem 1.4rem;
     background: var(--surface);
-    border-bottom: 2px solid var(--accent);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 2px 24px rgba(0, 0, 0, 0.28);
+  }
+
+  .topbar::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--grad-bar);
+    opacity: 0.9;
   }
 
   .brand {
     display: flex;
     align-items: center;
-    gap: 0.65rem;
+    gap: 0.72rem;
   }
 
   .brand-mark {
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
-    background: var(--accent-strong);
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--grad-brand);
     color: #fff;
+    font-size: 1.15rem;
     font-weight: 800;
     display: grid;
     place-items: center;
+    box-shadow: 0 0 18px rgba(204, 0, 255, 0.4), 0 0 8px rgba(23, 232, 226, 0.3);
   }
 
   .brand h1 {
     margin: 0;
-    font-size: 1.05rem;
+    font-size: 1.08rem;
+    letter-spacing: 0.015em;
   }
 
   .brand-sub {
-    font-size: 0.74rem;
+    font-size: 0.73rem;
     color: var(--muted);
   }
 
   .nav-tabs {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.4rem;
+    gap: 0.35rem;
+    padding: 0.24rem;
+    border-radius: 12px;
+    background: rgba(154, 134, 224, 0.08);
+    border: 1px solid var(--border);
   }
 
   .nav-tabs button {
     background: transparent;
     color: var(--muted);
     border: 1px solid transparent;
-    padding: 0.42rem 0.8rem;
+    box-shadow: none;
+    padding: 0.42rem 0.86rem;
+    border-radius: 9px;
   }
 
   .nav-tabs button:hover {
     color: var(--text);
     background: var(--hover);
+    transform: none;
+    filter: none;
+    box-shadow: none;
   }
 
   .nav-tabs button.active {
-    background: var(--accent-soft);
+    background: linear-gradient(135deg, rgba(23, 232, 226, 0.16), rgba(204, 0, 255, 0.2));
     color: var(--text);
-    border-color: var(--accent);
+    border-color: var(--border-glow);
+    box-shadow: 0 0 14px rgba(23, 232, 226, 0.16);
   }
 
   .topbar-right {
@@ -189,5 +275,28 @@
     max-width: 1180px;
     width: 100%;
     margin: 0 auto;
+  }
+
+  .welcome-card {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .welcome-card h3 {
+    margin: 0 0 0.3rem;
+  }
+
+  .welcome-card p {
+    margin: 0;
+  }
+
+  .welcome-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
   }
 </style>

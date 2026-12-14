@@ -26,66 +26,96 @@
 <div class="loci-grid">
   <section class="card">
     <h3>Companions ({lociWorld.characters.length})</h3>
-    {#each lociWorld.characters as ch}
-      <div class="entity">
-        <div class="entity-top">
-          <strong>{ch.name}</strong>
-          <span class="badge">{ch.role}</span>
-          {#if ch.isTemplate}
-            <span class="badge warn">Template</span>
+    {#if lociWorld.characters.length === 0}
+      <p class="muted">
+        No characters authored yet. Open <code>world/loci</code> in Obsidian and create a note in
+        <code>characters/</code> using the <code>_templates/character.md</code> template.
+      </p>
+    {:else}
+      {#each lociWorld.characters as ch}
+        <div class="entity">
+          <div class="entity-top">
+            <strong>{ch.name}</strong>
+            {#if ch.role}<span class="badge">{ch.role}</span>{/if}
+            {#each (ch.udcCodes || []) as code}
+              <span class="badge ok">UDC {code}</span>
+            {/each}
+            {#if ch.status && ch.status !== 'canonical'}
+              <span class="badge warn">{ch.status}</span>
+            {/if}
+          </div>
+          {#if ch.greeting}
+            <p class="muted">"{ch.greeting}"</p>
+          {/if}
+          {#if ch.knownConcepts && ch.knownConcepts.length > 0}
+            <div class="tag-row">
+              {#each ch.knownConcepts as concept}
+                <span class="badge">{concept}</span>
+              {/each}
+            </div>
           {/if}
         </div>
-        {#if ch.greeting}
-          <p class="muted">"{ch.greeting}"</p>
-        {/if}
-        {#if ch.knownConcepts && ch.knownConcepts.length > 0}
-          <div class="tag-row">
-            {#each ch.knownConcepts as concept}
-              <span class="badge">{concept}</span>
-            {/each}
-          </div>
-        {/if}
-      </div>
-    {/each}
+      {/each}
+    {/if}
   </section>
 
   <section class="card">
-    <h3>Locations ({lociWorld.locations.length})</h3>
-    {#each lociWorld.locations as loc}
-      <div class="entity">
-        <div class="entity-top">
-          <strong>{loc.title}</strong>
-          {#if loc.theme}
-            <span class="badge">{loc.theme}</span>
-          {/if}
-          {#if loc.isTemplate}
-            <span class="badge warn">Template</span>
+    <h3>Mapped Locations ({lociWorld.locations.length})</h3>
+    {#if lociWorld.locations.length === 0}
+      <p class="muted">
+        No locations mapped yet. Create your first note in <code>locations/</code> using
+        <code>_templates/location.md</code> (start with <code>map_depth: 0</code> for the central Library of Loci!).
+      </p>
+    {:else}
+      {#each lociWorld.locations as loc}
+        <div class="entity">
+          <div class="entity-top">
+            <strong>{loc.title}</strong>
+            {#if loc.udcCode}
+              <span class="badge ok">UDC {loc.udcCode}</span>
+            {/if}
+            {#if loc.theme}
+              <span class="badge">{loc.theme}</span>
+            {/if}
+            <span class="badge">Depth {loc.mapDepth ?? 1}</span>
+            {#if loc.status && loc.status !== 'canonical'}
+              <span class="badge warn">{loc.status}</span>
+            {/if}
+          </div>
+          {#if loc.anchors && loc.anchors.length > 0}
+            <p class="muted">Spatial anchors (2D/VR): {loc.anchors.join(', ')}</p>
           {/if}
         </div>
-        {#if loc.anchors && loc.anchors.length > 0}
-          <p class="muted">Spatial anchors (2D/VR): {loc.anchors.join(', ')}</p>
-        {/if}
-      </div>
-    {/each}
+      {/each}
+    {/if}
   </section>
 </div>
 
 <section class="card">
   <h3>Story Beats &amp; Unlocks ({lociWorld.storyBeats.length})</h3>
-  {#each lociWorld.storyBeats as beat}
-    <div class="entity">
-      <div class="entity-top">
-        <strong>{beat.title}</strong>
-        <span class="badge">{beat.triggerType || 'unlock'}</span>
-        {#if beat.isTemplate}
-          <span class="badge warn">Template</span>
+  {#if lociWorld.storyBeats.length === 0}
+    <p class="muted">
+      No story beats yet. Add notes in <code>story-beats/</code> using <code>_templates/story-beat.md</code>.
+    </p>
+  {:else}
+    {#each lociWorld.storyBeats as beat}
+      <div class="entity">
+        <div class="entity-top">
+          <strong>{beat.title}</strong>
+          {#if beat.udcCode}
+            <span class="badge ok">UDC {beat.udcCode}</span>
+          {/if}
+          <span class="badge">{beat.triggerType || 'unlock'}</span>
+          {#if beat.status && beat.status !== 'canonical'}
+            <span class="badge warn">{beat.status}</span>
+          {/if}
+        </div>
+        {#if beat.rewardEffect}
+          <p class="muted">Reward: {beat.rewardEffect}</p>
         {/if}
       </div>
-      {#if beat.rewardEffect}
-        <p class="muted">Reward: {beat.rewardEffect}</p>
-      {/if}
-    </div>
-  {/each}
+    {/each}
+  {/if}
 
   <div class="godot-callout">
     <strong>Godot 4 Integration Ready:</strong> Drop <code>sdk/godot/anamnesis_sdk.gd</code> into

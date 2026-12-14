@@ -58,6 +58,12 @@ Numeric prefixes (`01_`, `02_`) guarantee ordering even if `course.json` is omit
   "title": "German A2 Mastery",
   "instructor": "Course Creator",
   "subject": "language:de",
+  "classification": {
+    "system": "udc",
+    "code": "811.112.2",
+    "label": "German Language",
+    "relations": ["811.112.2'36"]
+  },
   "license": "personal-archive",
   "sourcePlatform": "thinkific",
   "sourceUrl": "https://courses.example.com/courses/take/german-a2",
@@ -186,8 +192,98 @@ Browser extensions remain 100% offline-first (buffering `LearningEvent`s locally
 
 ---
 
-## 4. Tiered Local Knowledge & Response Analysis
+## 5. Tiered Local Knowledge & Response Analysis
 To build a unified inventory of things known (tracking both **receptive/passive** and **productive/active** mastery):
 1. **Tier 1 (Deterministic, Zero-AI):** Exact/fuzzy matching, lemma/glossary tagging (e.g., Goethe A1–B1 lists), mechanical error detection.
 2. **Tier 2 (Tiny Local Embeddings, ~30–90 MB):** CPU-only semantic similarity (`all-MiniLM-L6-v2` / ONNX) to bridge synonyms across courses and grade near-miss short answers.
 3. **Tier 3 (Opt-In Local LLM):** Strictly optional, disabled-by-default local adapter (Ollama / `llama.cpp`) for free-form writing/speaking diagnostics and ability-aware conversation practice.
+
+---
+
+## 6. Universal Decimal Classification (UDC) & *Loci* Spatial Cartography
+
+### Why UDC (Instead of Proprietary DDC)
+Anamnesis intentionally standardizes on the **Universal Decimal Classification (UDC)** (backed by the openly licensed **CC BY-SA UDC Summary**) rather than the Dewey Decimal Classification (DDC), whose name and full schedules are restricted under trademark and copyright by OCLC. Just like open file formats and open learning archives, humanity's map of knowledge should remain an open commons—never locked behind Pantone-style licensing walls.
+
+### Flexible Library-Grade Taxonomy
+* **Infinite Decimal Growth:** Every course, deck, quiz, or community *Loci* environment may declare an optional `classification` object (`{ "system": "udc", "code": "811.112.2", "label": "German Language", "relations": [] }`). Any subject—including niche or future disciplines not yet anticipated by the software—slots cleanly into UDC's decimal hierarchy (`0`–`9`), subdivides infinitely (`8` → `81` → `811` → `811.112.2` → `811.112.2'36`), and links interdisciplinary topics via UDC colons (`811.112.2:78` = German through Music).
+* **Filesystem Stability:** Course folders remain flat at `/courses/<course-slug>/` so re-classifying a course never breaks disk paths, offline links, or `events.jsonl` history.
+* **Language-Agnostic Discovery:** UDC codes mean the exact same subject in every human language, enabling zero-friction decentralized search across Freenet and community exchanges.
+
+### The Cartography of *Loci*
+* **Learning as Cartography (The Library of the Mind):** Taking inspiration from the idea that learning is the process of mapping the possibilities in your life, each learner has their own personal **Library of Loci**—a futuristic digital yet deeply cozy Library suspended inside a luminous **cosmic void / nebula**.
+* **Aesthetic Target:** **Solarpunk with a cyberpunk edge within a cozy dream**—human-authored environments governed by a cohesive community style guide (strictly zero AI-generated art, music, or lore).
+* **Materializing Tiles Along Infinite UDC Branches:** Pathways radiate outward from the central Library into the nebula along UDC decimal branches. Rather than flat fog, **individual tiles slowly fade and materialize into existence** in the void as a learner builds mastery in that branch (tracked in `events.jsonl`), giving every person a one-of-a-kind Library of the Mind that never runs out of space.
+* **Visiting Friends, Digital Echoes & The Shared Commons:** Learners can visit one another's personal Libraries (over Level 1 `iroh` P2P / Level 2 Freenet) to explore what friends have built, and step through a portal into a **Shared Commons**—a social hub for studying together, chatting (WebRTC voice/VR), and discovering new courses, decks, and environments to bring back and materialize inside their own *Loci*. Even while studying solo on shared UDC tiles, opted-in peers may shimmer softly as **Digital Echoes** (luminous ghostly silhouettes whose visual clarity reflects **Progress Resonance**—appearing more vivid and solid the closer your progress is along that branch, and more ethereal/translucent the further apart you are).
+* **Single Source of Truth:** The Obsidian World Vault (`world/loci/`) is the canonical source of truth for *Loci* lore. Community-submitted environments and lore entries attach to UDC coordinates; once reviewed and approved into the vault, they become part of the living world and interact with surrounding lore.
+
+---
+
+## 7. Open Portable Avatars, Accessories & Interconnected P2P Metaverse (`v1.2`)
+
+Anamnesis and *Loci* are designed as an **open, non-corporate, peer-to-peer spatial learning & social ecosystem** that operates identically offline, in private friend sessions, and in public community worlds—never dependent on corporate servers or walled gardens.
+
+### 7.1 Open Portable Avatar & Accessory Standard
+* **Interoperable Base Format & Open Ecosystem:** Avatars standardize on **VRM 1.0 (`.vrm`) / glTF 2.0 (`.glb`)**—the open cross-platform avatar standard supported by Godot (`godot-vrm`), Blender, VRoid Studio, Warudo, VSeeFace, WebXR, and open converters—so learners can bring their existing personal identity into *Loci* and **export** portable `.vrm`/`.glb` files anywhere else. Community base meshes may build on open `CC0` foundations such as **MakeHuman / MPFB2** and **Blender Studio Base Meshes**.
+* **Unified Human + Anthro Skeleton:** Both human and anthropomorphic animal avatars target Godot 4's `SkeletonProfileHumanoid` bone hierarchy (hips, spine, chest, neck, head, arms, hands, full fingers, legs, feet) so animations and full-body VR IK share one codebase. Anthropomorphic species extend this with optional bone chains (`ear_l`, `ear_r`, `tail_01..05`, `jaw`, `wing_l`, `wing_r`, digitigrade ankle offsets) animated by native `SpringBoneSimulator3D` physics and blendshapes.
+* **Inclusive Representation & Assistive Gear (First-Class Slots):** Every learner should be able to represent themselves authentically—including disability, body diversity, and assistive tech. Standard avatar recipes support deep bone/morph proportions (`height`, `build`, `shoulders`, `limbs`, `head`, `ears`, `snout`, `tail`), per-accessory universal fit offsets (`position`, `rotation`, `scale`), and first-class **`mobilityAssist`** (e.g., futuristic sport wheelchairs, solarpunk hover chairs with seated/rolling animation states) and sensory/prosthetic accessory slots (`ear_l`/`ear_r` hearing aids & cochlear implants, guide canes, customizable prosthetics).
+* **Future Local-First Photo/Scan-to-Sliders:** Planned on-device landmark estimation (100% offline, zero cloud upload, zero AI-generated art) may map a user's optional photo/scan into starting slider values on *Loci*'s human-sculpted parametric avatar meshes.
+* **Standard Accessory Sockets (`BoneAttachment3D`):** Every conforming avatar exposes 13 portable attachment sockets:
+  `head`, `face_glasses`, `ear_l`, `ear_r`, `neck`, `chest`, `back`, `waist`, `tail_base`, `hand_l`, `hand_r`, `foot_l`, `foot_r` (plus root `mobility_assist`).
+* **Filesystem Layout (`<archiveRoot>/avatars/` & `<archiveRoot>/accessories/`):**
+  ```text
+  /avatars/<avatar-slug>/
+    ├── avatar.json             # Portable avatar recipe (species, colors, blendshapes, equipped accessories)
+    └── model.vrm (or .glb)     # Optional custom Blender / VRM base mesh
+  /accessories/<accessory-slug>/
+    ├── accessory.json          # Target socket, transform offsets, tintable slots, author & license
+    └── mesh.glb                # Human-authored glTF 2.0 3D asset
+  ```
+* **Motion Driver Decoupling (Flat-Screen + Full-Body VR IK):**
+  * **Flat-Screen / Handheld (Steam Deck):** Drives `SkeletonProfileHumanoid` via `AnimationTree` locomotion + smooth head/eye `LookAtModifier3D`.
+  * **VR (Meta Quest / Steam Frame via OpenXR):** Drives the identical skeleton via Godot 4.8 native core IK (`TwoBoneIK3D`, `FABRIK3D`, `LookAtModifier3D`) for full arms, elbows, shoulders, spine lean, and procedural/tracked legs & feet, hiding only the local first-person head mesh while preserving mirrors and remote visibility.
+* **Hardware-Agnostic Eye & Face Tracking:** Facial morph targets standardize on **ARKit 52 / Unified Expressions** (covering gaze, blinks, mouth visemes, brows, cheeks, plus optional anthro ear/muzzle expressions). A single `FaceExpressionDriver` interface accepts live sliders/procedural blink/mic lip-sync on flat-screen and OpenXR face/eye tracking on VR headsets with zero changes to avatar files.
+
+### 7.1b Single-Asset Cross-Platform Guarantee (Zero Platform-Split Uploads)
+To avoid the fragmented PC vs. Android/Quest vs. iOS build split seen in legacy AssetBundle-based platforms, every *Loci* avatar, accessory, and world pack ships as **one canonical platform-neutral file** (`.vrm` / `.glb` + JSON manifest) whose Freenet content hash is identical across every OS and headset:
+1. **Engine-Provided Cross-Platform Shader Library:** User assets declare standard material properties (base color, brushstroke texture, glow mask, outline tint) rather than platform-locked compiled shaders; the *Loci* client renders them via built-in cross-platform shaders (`LociToon`, `LociPainterly`, `LociHolo`, `LociFoliage`, `LociWater`) maintained across Mac, Windows, Linux, Steam Deck, Quest/Android, iOS, Apple TV, and Web.
+2. **Universal Textures & Receiver-Side Quality Scaling:** Assets use universal open textures (PNG/WebP or **KTX2 / Basis Universal**). Each client selects a hardware quality tier (`Desktop High`, `Balanced / Handheld`, `Mobile / Standalone VR`) that automatically scales texture resolution, applies mesh LOD simplification, and adjusts shadows/bloom/distant SpringBones from the same source file.
+3. **Portable Interactivity:** World triggers, doors, reading nook portals, and mini-games use declarative JSON rules or sandboxed WebAssembly—never OS-specific native binaries.
+4. **Friendly Performance Badges (No Platform Walls):** Assets display lightweight **Light / Standard / Heavy** metrics (triangle count and texture memory) so lower-power devices can auto-scale smoothly without splitting users into separate PC-only vs. mobile-only rooms.
+
+### 7.2 Layered P2P Metaverse Networking (Offline -> Private -> Public)
+Every layer uses the right transport for its latency budget while keeping all user data content-addressed and transport-agnostic:
+1. **Layer 0 — Offline / Local Disk (0 ms):** Personal Heart Library, UDC Mind Tiles, courses, flashcards, avatars, accessories, and cached community worlds run 100% offline.
+2. **Layer 1 — Freenet Backbone (Decentralized Persistence & Discovery):** Serverless hosting and discovery for community UDC Environment Packs, Avatar/Accessory Packs, public Commons directories, async world state/lore, and session rendezvous tickets—staying online even when individual peers shut down.
+3. **Layer 2 — Real-Time Direct P2P (`iroh` QUIC & WebRTC, 20–60 ms):** Once peers connect for a **Private Invite-Only Session** (enforced by mutual Ed25519 allowlists) or an opt-in **Public Commons Session** (discovered via Freenet), real-time 30–90 Hz full-body IK/pose deltas, eye/face tracking weights, Opus spatial voice chat, and synced study objects stream directly peer-to-peer.
+4. **Layer 3 — Reticulum / LXMF (Off-Grid / Resilient Mode):** Lightweight text/progress/profile-card sync over local mesh or LoRa links when global internet is unavailable.
+5. **Sovereign Safety & Moderation:** Private sessions reject unpaired peers cryptographically; public sessions rely on client-side controls (instant mute/block, safe fallback avatar toggle, and opt-in community-curated portal directories) with zero corporate gatekeepers.
+
+---
+
+## 8. Universal Portable Identity, Neighborhoods & Public Feeds (`v1.2`)
+
+To build a truly user-friendly open ecosystem across **2D GUIs**, **3D *Loci***, **Freenet**, and **Reticulum**, identity and social data stay completely decoupled from any single server or client app:
+
+### 8.1 One Portable Root Identity (`did:key` + Ed25519)
+* Because **W3C `did:key` (AT Protocol / Bluesky)**, **`iroh`**, **Freenet**, and **Reticulum / LXMF** all share **Ed25519** cryptography, each learner holds one local **Root Identity** backed up via a human-friendly recovery phrase or QR code (never exposing raw crypto hashes in everyday UI).
+* One profile (`displayName`, `bio`, `avatarRef`, `udcInterests`, optional verified `@handle` links to Bluesky / Fediverse) travels seamlessly across every compliant Freenet, Reticulum, and *Loci* app.
+
+### 8.2 Neighborhood Servers (River/Fluxer-Style) & Public Feeds (AT-Proto-Inspired)
+* **Portable Signed Social Records (`<archiveRoot>/state/posts.jsonl`):** Append-only JSONL records modeled after AT Protocol Lexicons (`"collection": "org.anamnesis.feed.post"` for public Bluesky-style timeline posts, `"collection": "org.anamnesis.neighborhood.message"` for Fluxer/Discord/River-style community channel messages):
+  ```json
+  {
+    "id": "post_0193...",
+    "collection": "org.anamnesis.feed.post",
+    "channel": "public",
+    "authorDid": "did:key:z6Mk...",
+    "authorName": "Elaina",
+    "udcCode": "811.112.2",
+    "text": "Just finished M1 Noun Gender in German Foundations!",
+    "createdAt": "2026-12-14T14:15:00Z"
+  }
+  ```
+* **Decentralized Transport Mapping:**
+  * **Public Feeds:** Hosted serverlessly as signed personal repositories on **Freenet** contracts and mirrored as lightweight text over **Reticulum LXMF** off-grid.
+  * **Neighborhood Servers:** Hosted as **River-style Freenet WebAssembly room contracts** (channels, threads, invites, zero hosting bills) with live voice/VR presence handed off directly to **`iroh` QUIC / WebRTC**.
+* **Homes → Reading Nook → Library of Loci:** Personal homes can drop into community Neighborhoods; sitting in a home's Reading Nook transitions seamlessly into the learner's private **Library of Loci** while keeping their **In-World 2D Holo-Tablet** (`Tab` / VR wrist gesture) synced live with the 2D Desktop App.

@@ -211,6 +211,58 @@
     return { ok: false, channel: 'offline', acceptedIds: [], error: 'Desktop app offline' };
   }
 
+  /**
+   * Pull the unified live sidebar snapshot (streaks, due FSRS cards, desktop courses,
+   * Loci companion, and friends' accountability stats) from the Desktop App when running.
+   * Returns `{ ok: false, connected: false }` cleanly when offline so the sidebar falls
+   * back to local IndexedDB/archive stats without showing an error.
+   */
+  async function fetchSidebarSnapshot(settings) {
+    const s = settings || {};
+    const mode = s.desktopSyncMode || 'auto';
+    if (mode === 'off') {
+      return { ok: false, connected: false, channel: 'off' };
+    }
+
+    if (mode === 'auto' || mode === 'native') {
+      const nat = await sendNative(buildEnvelope('GET_SIDEBAR_SNAPSHOT'));
+      if (nat && nat.ok && nat.summary) {
+        return Object.assign({ ok: true, connected: true, channel: 'native' }, nat);
+      }
+    }
+
+    if (mode === 'auto' || mode === 'http') {
+      const httpRes = await sendLocalHttp(s.desktopBridgeUrl, '/api/v1/sidebar', 'GET');
+      if (httpRes && httpRes.ok && httpRes.summary) {
+        return Object.assign({ ok: true, connected: true, channel: 'http' }, httpRes);
+      }
+    }
+
+    return { ok: false, connected: false, channel: 'offline' };
+  }
+
+  /** Send a 1-click accountability Cheer to a friend via the Desktop App Companion Bridge. */
+  async function sendFriendCheer(toPeerId, emoji, message, settings) {
+    const s = settings || {};
+    const mode = s.desktopSyncMode || 'auto';
+    if (mode === 'off') {
+      return { ok: false, error: 'Desktop sync disabled' };
+    }
+    const payload = {
+      toPeerId: String(toPeerId || ''),
+      emoji: String(emoji || '🔥'),
+      message: String(message || 'Keep that streak going!')
+    };
+    if (mode === 'auto' || mode === 'http') {
+      const httpRes = await sendLocalHttp(s.desktopBridgeUrl, '/api/v1/social/cheer', 'POST', payload);
+      if (httpRes && httpRes.ok) {
+        return httpRes;
+      }
+      return { ok: false, error: (httpRes && httpRes.error) || 'Desktop app offline' };
+    }
+    return { ok: false, error: 'Desktop app offline' };
+  }
+
   const AnamnesisDesktopBridge = {
     PROTOCOL_VERSION: PROTOCOL_VERSION,
     NATIVE_HOST_ID: NATIVE_HOST_ID,
@@ -219,7 +271,9 @@
     sanitizeLoopbackBaseUrl: sanitizeLoopbackBaseUrl,
     hasNativePermission: hasNativePermission,
     pingDesktop: pingDesktop,
-    pushEvents: pushEvents
+    pushEvents: pushEvents,
+    fetchSidebarSnapshot: fetchSidebarSnapshot,
+    sendFriendCheer: sendFriendCheer
   };
 
   root.AnamnesisDesktopBridge = AnamnesisDesktopBridge;

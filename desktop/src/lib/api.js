@@ -25,7 +25,11 @@ export async function getAppConfig() {
       archiveRoot: '~/Downloads/Anamnesis',
       lociRoot: 'world/loci',
       bridgeUrl: 'http://127.0.0.1:47291',
-      appVersion: '0.1.0-web'
+      appVersion: '0.1.0-web',
+      theme: 'dark',
+      playbackRate: 1.0,
+      setupComplete: true,
+      lastOpened: null
     };
   }
   return invoke('get_app_config');
@@ -42,6 +46,16 @@ export async function pickAndSetArchiveRoot() {
   return invoke('set_archive_root', { newPath: selected });
 }
 
+export async function updateUserPreferences(prefs) {
+  if (!isTauriRuntime()) return null;
+  return invoke('update_user_preferences', {
+    theme: prefs.theme ?? null,
+    playbackRate: prefs.playbackRate ?? null,
+    setupComplete: prefs.setupComplete ?? null,
+    lastOpened: prefs.lastOpened ?? null
+  });
+}
+
 export async function listCourses() {
   if (!isTauriRuntime()) return [];
   return invoke('list_courses');
@@ -51,12 +65,24 @@ export async function getCourse(courseId) {
   return invoke('get_course', { courseId });
 }
 
+export async function getCourseProgress(courseId) {
+  if (!isTauriRuntime()) {
+    return { courseId, completedLessons: [], videoPositions: {}, bestQuizScores: {} };
+  }
+  return invoke('get_course_progress', { courseId });
+}
+
 export async function getLessonMarkdown(courseId, moduleId, lessonId) {
   return invoke('get_lesson_markdown', { courseId, moduleId, lessonId });
 }
 
 export async function getQuiz(courseId, relativeQuizPath) {
   return invoke('get_quiz', { courseId, relativeQuizPath });
+}
+
+export async function getLessonQuizzes(courseId, moduleId, lessonId) {
+  if (!isTauriRuntime()) return [];
+  return invoke('get_lesson_quizzes', { courseId, moduleId, lessonId });
 }
 
 export async function resolveAssetPath(courseId, relativePath) {
@@ -86,6 +112,7 @@ export async function getStreakSummary() {
       currentStreak: 0,
       longestStreak: 0,
       completedLessonsCount: 0,
+      completedLessonsByCourse: {},
       quizCount: 0,
       averageQuizScore: null,
       totalStudyMinutes: 0,
@@ -107,7 +134,124 @@ export async function recordEvent(event) {
   return invoke('record_event', { event });
 }
 
+export async function addCustomFlashcard(deckTitle, front, back, notes = '') {
+  if (!isTauriRuntime()) return 0;
+  return invoke('add_custom_flashcard', { deckTitle, front, back, notes });
+}
+
+export async function pickAndImportDeckFile(deckTitle = null) {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    directory: false,
+    multiple: false,
+    title: 'Import Anki Export (.txt / .csv) Flashcard Deck',
+    filters: [{ name: 'Anki / CSV Decks', extensions: ['txt', 'csv', 'tsv'] }]
+  });
+  if (!selected || typeof selected !== 'string') return null;
+  return invoke('import_deck_file', { filePath: selected, deckTitle });
+}
+
 export async function listPracticeCards() {
   if (!isTauriRuntime()) return [];
   return invoke('list_practice_cards');
+}
+
+// ============================================================================
+// Social, Friends & Progressive Decentralization (Levels 0-3)
+// ============================================================================
+
+export async function getSocialSnapshot() {
+  if (!isTauriRuntime()) {
+    return {
+      identity: { peerId: 'anm_preview', displayName: 'Learner', avatarEmoji: '🧭', shareStreaks: true, p2pEndpoint: '' },
+      myCard: null,
+      inviteCode: '',
+      friends: [],
+      recentCheers: []
+    };
+  }
+  return invoke('get_social_snapshot');
+}
+
+export async function updateLocalIdentity(patch) {
+  if (!isTauriRuntime()) return null;
+  return invoke('update_local_identity', {
+    displayName: patch.displayName ?? null,
+    avatarEmoji: patch.avatarEmoji ?? null,
+    shareStreaks: patch.shareStreaks ?? null,
+    p2pEndpoint: patch.p2pEndpoint ?? null
+  });
+}
+
+export async function addFriendByInvite(inviteCode) {
+  if (!isTauriRuntime()) return null;
+  return invoke('add_friend_by_invite', { inviteCode });
+}
+
+export async function removeFriendById(peerId) {
+  if (!isTauriRuntime()) return null;
+  return invoke('remove_friend_by_id', { peerId });
+}
+
+export async function sendFriendCheer(toPeerId, emoji = '🔥', message = 'Nice streak!') {
+  if (!isTauriRuntime()) return null;
+  return invoke('send_friend_cheer', { toPeerId, emoji, message });
+}
+
+export async function listSocialPosts(channel = null) {
+  if (!isTauriRuntime()) return [];
+  return invoke('list_social_posts', { channel });
+}
+
+export async function createSocialPost(channel, text, udcCode = '') {
+  if (!isTauriRuntime()) return null;
+  return invoke('create_social_post', { channel, text, udcCode });
+}
+
+export async function getNetworkStatus() {
+  if (!isTauriRuntime()) {
+    return {
+      config: {
+        activeLevel: 'directP2p',
+        p2pEnabled: true,
+        freenetEnabled: false,
+        freenetNodeUrl: 'http://127.0.0.1:7509',
+        reticulumEnabled: false,
+        reticulumBridgeUrl: 'http://127.0.0.1:47292',
+        keepBackgroundTray: true
+      },
+      transports: [],
+      iroh: { enabled: true, online: false, nodeId: '', relayUrl: '', lastError: null }
+    };
+  }
+  return invoke('get_network_status');
+}
+
+export async function saveNetworkSettings(newConfig) {
+  if (!isTauriRuntime()) return null;
+  return invoke('save_network_settings', { newConfig });
+}
+
+export async function syncDirectPeersNow() {
+  if (!isTauriRuntime()) return { syncedPeers: 0, failedPeers: 0, receivedCheers: 0, messages: [] };
+  return invoke('sync_direct_peers_now');
+}
+
+// ============================================================================
+// Universal Decimal Classification (UDC — Open CC BY-SA Library Taxonomy)
+// ============================================================================
+
+export async function getUdcWings() {
+  if (!isTauriRuntime()) return [];
+  return invoke('get_udc_wings');
+}
+
+export async function searchUdc(query = '') {
+  if (!isTauriRuntime()) return [];
+  return invoke('search_udc', { query });
+}
+
+export async function setCourseUdc(courseId, code, label = '') {
+  if (!isTauriRuntime()) return null;
+  return invoke('set_course_udc', { courseId, code, label });
 }

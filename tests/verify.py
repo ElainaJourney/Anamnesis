@@ -52,8 +52,10 @@ def test_manifest_and_amo():
 
     referenced = [
         m["action"]["default_popup"],
+        m["sidebar_action"]["default_panel"],
         *m["icons"].values(),
         *m["action"]["default_icon"].values(),
+        *m["sidebar_action"]["default_icon"].values(),
         *m["background"]["scripts"],
         *(js for cs in m["content_scripts"] for js in cs["js"]),
     ]
@@ -79,23 +81,29 @@ def test_all_js_syntax():
 
 
 def test_popup_csp():
-    with open(os.path.join(EXT_DIR, "popup/popup.html"), "r", encoding="utf-8") as f:
-        html = f.read()
-    assert not re.search(r"\son[a-z]+\s*=", html, re.I), "Inline event handler found in popup.html"
-    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html, re.I), "Inline <script> found in popup.html"
+    for rel in ["popup/popup.html", "sidebar/sidebar.html"]:
+        with open(os.path.join(EXT_DIR, rel), "r", encoding="utf-8") as f:
+            html = f.read()
+        assert not re.search(r"\son[a-z]+\s*=", html, re.I), f"Inline event handler found in {rel}"
+        assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html, re.I), f"Inline <script> found in {rel}"
 
 
 def test_firefox_sandbox_globalthis_lookup():
     """Verify content scripts read shared libs from globalThis (not only window),
     because in Firefox content scripts globalThis (sandbox) !== window (Xray)."""
-    for rel in ["adapters/thinkific.js", "adapters/thinkific-tracker.js", "adapters/google-forms.js", "popup/popup.js"]:
+    for rel in ["adapters/thinkific.js", "adapters/thinkific-tracker.js", "adapters/google-forms.js", "popup/popup.js", "sidebar/sidebar.js"]:
         with open(os.path.join(EXT_DIR, rel), "r", encoding="utf-8") as f:
             src = f.read()
         assert "globalThis.AnamnesisSpec" in src, f"{rel} must read Spec from globalThis"
         assert not re.search(r"=\s*window\.Anamnesis", src), f"{rel} reads window.Anamnesis directly without globalThis"
 
-    # Also verify popup.js uses root-relative `/...` paths in scripting.executeScript
-    # (Firefox resolves non-leading-slash paths relative to popup/popup.html!)
+    # Also verify popup.js & sidebar.js use root-relative `/...` paths in scripting.executeScript
+    # (Firefox resolves non-leading-slash paths relative to popup/ or sidebar/!)
+    with open(os.path.join(EXT_DIR, "sidebar/sidebar.js"), "r", encoding="utf-8") as f:
+        sidebar_src = f.read()
+    assert "'/lib/spec.js'" in sidebar_src and "'/adapters/thinkific.js'" in sidebar_src, (
+        "sidebar.js executeScript files must start with '/' for Firefox"
+    )
     with open(os.path.join(EXT_DIR, "popup/popup.js"), "r", encoding="utf-8") as f:
         popup_src = f.read()
     assert "'/lib/spec.js'" in popup_src and "'/adapters/thinkific.js'" in popup_src, (

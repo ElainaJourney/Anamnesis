@@ -12,17 +12,19 @@ We are building an open-source, offline-first **"Jellyfin for Learning"** ecosys
 * **Filesystem-as-Database:** Course folders on disk must remain 100% human-readable and usable even if the player app disappears.
 * **Content vs. State Separation:** Course folders are read-only content. Progress, streaks, and FSRS spaced-repetition states live in a separate append-only `LearningEvent` log (`events.jsonl`).
 * **Anti-Fragmentation:** Every course, quiz, flashcard, and external tool (FreeCAD, Blender, music trainers, VR/AR spatial memory palaces) reads/writes to the same concept graph and event log.
+* **Universal Open Taxonomy (UDC):** Subjects, courses, decks, and *Loci* world branches are organized using the open **Universal Decimal Classification (UDC)** (CC BY-SA Summary—explicitly avoiding proprietary/trademarked DDC) so any subject can subdivide infinitely without running out of space.
 * **Progressive Decentralization & Pluggable Transport:** Keep all data payloads transport-agnostic (`events.jsonl`, content-addressed JSON/Markdown) so users can scale seamlessly without terminal setup or exposed raw hashes/keys:
   * **Level 0 — Local & Solo:** Offline disk/IndexedDB usage with zero network setup.
-  * **Level 1 — Personal P2P:** Direct peer-to-peer sync across a user's own devices (e.g., QR pairing, local/Tailscale/HexOS).
-  * **Level 2 — Freenet (One-Click Community):** Bundled/managed Freenet sidecar for decentralized sharing of *Loci* World Packs, co-op study parties, and community exchanges.
-  * **Level 3 — Reticulum (Off-Grid / Resilient Mode):** Optional Reticulum/LXMF transport adapter for syncing lightweight payloads (text lessons, flashcards, quizzes, streaks, and *Loci* unlocks) over local mesh, community hubs, or LoRa links. Real-time voice/VR hangouts use direct P2P (such as WebRTC) with Freenet used for discovery/state rather than high-latency streaming.
+  * **Level 1 — Personal P2P:** Zero-config encrypted peer-to-peer sync across a user's own devices and friends (e.g., **iroh** QUIC NAT traversal + QR/invite pairing, and **WebRTC** for browser PWA & real-time voice/VR hangouts — never requiring end users to install Tailscale/WireGuard or open router ports).
+  * **Level 2 — Freenet (One-Click Community & Metaverse Backbone):** Bundled/managed Freenet sidecar for decentralized hosting and discovery of *Loci* World Packs, Avatar/Accessory Packs, public Commons portals, persistent async lore/world state, and session rendezvous (with real-time 30–90 Hz VR/avatar movement & spatial audio handing off to direct `iroh` QUIC / WebRTC meshes whenever Freenet latency is too high).
+  * **Level 3 — Reticulum (Off-Grid / Resilient Mode):** Optional Reticulum/LXMF transport adapter for syncing lightweight payloads (text lessons, flashcards, quizzes, streaks, and *Loci* unlocks) over local mesh, community hubs, or LoRa links. Real-time voice/VR hangouts use direct P2P (`iroh` / WebRTC) with Freenet used for decentralized discovery and persistence rather than high-latency streaming.
+* **Open Interoperable Avatars (VRM 1.0 / glTF 2.0):** Deep avatar customization supporting both humans and anthropomorphic animals, modular importable/exportable accessory slots (`BoneAttachment3D`), full-body VR IK + flat-screen animations on a single `SkeletonProfileHumanoid` rig, and hardware-agnostic ARKit 52 / Unified Expressions eye & face tracking—with full export for external open software.
 
 ---
 
 ## 2. Current Project State
 * **Specification:** `SPEC.md` (`Open Learning Archive Specification v1.0`) is locked.
-* **World Vault (`world/loci/`):** Obsidian-based Markdown + YAML frontmatter world-building layout (`_templates/`, `inbox/`, `locations/`, `characters/`, `story-beats/`, `assets/`) to power *Loci* lore, spatial anchors, and co-op/narrative progression.
+* **World Vault (`world/loci/`):** Singular canonical Obsidian-based Markdown + YAML frontmatter world-building layout (`_templates/`, `inbox/`, `locations/`, `characters/`, `story-beats/`, `assets/`) for *Loci* (heart: futuristic digital yet cozy Library; aesthetic target: **solarpunk with a cyberpunk edge within a cozy dream**; infinite branching cartography mapped to UDC decimals; community-authored environments & approved lore only).
 * **Firefox Extension (`v1.3.0`):**
   * **Gecko ID:** `{1f57706f-8a1e-4dea-b026-f9e2b13c0782}` (`strict_min_version: 140.0`, `data_collection_permissions: ["none"]`).
   * **Capabilities:**
@@ -45,9 +47,9 @@ We are building an open-source, offline-first **"Jellyfin for Learning"** ecosys
    * Udemy/Thinkific-style dark-mode player that opens local `/courses` folders directly in the browser (no server required while away from homelab).
    * Plays videos with resume tracking, renders `.md`/`.pdf`, runs `.quiz.json`, and logs `LearningEvent`s to `IndexedDB` with `events.jsonl` export/import.
 3. **Future Phases:**
-   * Companion Desktop App (**Tauri** bundling `yt-dlp`/`ffmpeg` and optional Freenet/Reticulum sidecars behind simple toggles + QR/invite UX) + **HexOS/TrueNAS Docker container** (headless API + SQLite).
+   * Companion Desktop App (**Tauri** bundling `yt-dlp`/`ffmpeg` and optional Freenet/Reticulum sidecars behind simple toggles + QR/invite UX) + lightweight background **System Tray** mode (keeps the Freenet node and Firefox extension companion bridge running with minimal RAM even when the main window is closed) + **HexOS/TrueNAS Docker container** (headless API + SQLite).
    * Built-in **FSRS** spaced-repetition deck runner (`.apkg` + quiz-to-card import) and unified retroactive streaks.
-   * Multi-surface clients: Mobile PWA (offline IndexedDB queue syncing P2P/over Tailscale), TV, and **VR/AR spatial flashcards** (Noun Town-style memory palaces inside *Loci*).
+   * Multi-surface clients: **Big-Screen / Handheld (Steam Deck) & Controller-first GUI** mode for the Desktop app, Mobile PWA (offline IndexedDB queue syncing P2P/over Tailscale), TV / Apple TV, and **VR/AR spatial flashcards** (Noun Town-style memory palaces inside *Loci* on Meta Quest & Steam Frame).
    * Tiered local concept/response analysis (Tier 1 deterministic -> Tier 2 tiny local embeddings -> Tier 3 opt-in local LLM).
 
 ---

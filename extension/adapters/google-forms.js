@@ -32,9 +32,9 @@
   const FORM_ID = Spec.extractGoogleFormId(window.location.href) || 'unknown_form';
   const CACHE_KEY = Spec.STORAGE_KEYS.GFORM_CACHE_PREFIX + FORM_ID;
   const PATH = window.location.pathname;
-  const IS_VIEWSCORE = /\/viewscore/i.test(PATH);
-  const IS_RESPONSE = /\/formResponse/i.test(PATH);
-  const IS_VIEWFORM = /\/viewform/i.test(PATH);
+  const IS_VIEWSCORE = /\/viewscore/i.test(PATH) || /[?&]viewscore=/i.test(window.location.search || '');
+  const IS_RESPONSE = !IS_VIEWSCORE && /\/formResponse/i.test(PATH);
+  const IS_VIEWFORM = !IS_VIEWSCORE && !IS_RESPONSE && /\/viewform/i.test(PATH);
 
   // Multi-language Google Forms UI headings (EN, DE, ES, FR, PT, IT, NL)
   const CORRECT_RE = /^(correct answer|correct answers|richtige antwort|richtige antworten|respuesta correcta|respuestas correctas|bonne réponse|bonnes réponses|réponse correcte|resposta correta|respostas corretas|risposta corretta|risposte corrette|juiste antwoord|juiste antwoorden)/i;
@@ -52,12 +52,21 @@
   // 2. Image Embedding (Base64 Data URIs for 100% Offline Playback)
   // ===========================================================================
 
-  /** Fetch an `<img>` as a Base64 data URI, falling back to `<canvas>` or live URL. */
+  /** Fetch an `<img>` as a Base64 data URI (with a 4s abort timeout), falling back to `<canvas>` or live URL. */
   async function imageToDataURI(imgEl) {
     const src = imgEl.src;
     if (!src || src.startsWith('data:')) return src;
+    let timer = null;
     try {
-      const resp = await fetch(src, { credentials: 'include' });
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      if (controller) {
+        timer = setTimeout(() => controller.abort(), 4000);
+      }
+      const resp = await fetch(
+        src,
+        controller ? { credentials: 'include', signal: controller.signal } : { credentials: 'include' }
+      );
+      if (timer) clearTimeout(timer);
       if (!resp.ok) throw new Error('Fetch failed');
       const blob = await resp.blob();
       return await new Promise((resolve, reject) => {
@@ -67,6 +76,7 @@
         reader.readAsDataURL(blob);
       });
     } catch (_) {
+      if (timer) clearTimeout(timer);
       try {
         const canvas = document.createElement('canvas');
         canvas.width = imgEl.naturalWidth || imgEl.width;
@@ -1068,87 +1078,218 @@
     return new Promise((r) => setTimeout(r, ms));
   }
 
-  /**
-   * Reliably click a Google Forms radio/checkbox option, verifying `aria-checked="true"`
-   * and falling back to clicking the enclosing `<label>` if Wiz hasn't toggled it yet.
-   */
-  async function clickChoiceElement(el) {
+  /** Report live auto-progress stage to background.js so the top progress bar shows exact status. */
+  function reportAutoStage(stageText) {
+    Spec.sendRuntimeMessage({
+      type: 'AUTO_PROGRESS_STAGE',
+      formId: FORM_ID,
+      stage: stageText
+    }).catch(() => {});
+  }
+
+  /** Click a Google Forms radio/checkbox synchronously (no per-item sleep so background tab timer throttling never stalls!). */
+  function clickChoiceSync(el, preferLabel) {
     if (!el) return;
-    el.click();
-    await sleep(50);
-    if (el.getAttribute('aria-checked') !== 'true') {
-      const lbl = el.closest('label');
-      if (lbl) {
-        lbl.click();
-        await sleep(50);
+    const target = preferLabel ? (el.closest('label') || el) : el;
+    try { target.click(); } catch (_) {}
+  }
+
+  /** Set a text/email/number/date/time input safely across Firefox Xray wrappers. */
+  function fillTextInputElement(input, value) {
+    if (!input || input.disabled || input.readOnly) return;
+    try { input.scrollIntoView({ block: 'center' }); } catch (_) {}
+    try { input.focus(); } catch (_) {}
+    try {
+      const proto = input.tagName === 'TEXTAREA'
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) {
+        setter.call(input, value);
+      } else {
+        input.value = value;
       }
+    } catch (_) {
+      try { input.value = value; } catch (__) {}
+    }
+    try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+    try { input.dispatchEvent(new Event('change', { bubbles: true })); } catch (_) {}
+    try { input.blur(); } catch (_) {}
+  }
+
+  /** Choose the first real (non-"Choose") option in a Google Forms `[role="listbox"]` dropdown. */
+  async function fillDropdownListbox(listbox) {
+    if (!listbox) return;
+    // Skip if a real option is already selected
+    const alreadySelected = Array.from(listbox.querySelectorAll('[role="option"][aria-selected="true"]')).some((opt) => {
+      const val = (opt.getAttribute('data-value') || opt.textContent || '').trim();
+      return val && !UI_NOISE_RE.test(val);
+    });
+    if (alreadySelected) return;
+
+    try { listbox.scrollIntoView({ block: 'center' }); } catch (_) {}
+    try { listbox.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch (_) {}
+    try { listbox.click(); } catch (_) {}
+    await sleep(320);
+
+    // Search open popup options first (preferring non-hidden, non-noise options with a real data-value)
+    const allOptions = Array.from(document.querySelectorAll('[role="option"]'));
+    const validOptions = allOptions.filter((opt) => {
+      const val = (opt.getAttribute('data-value') || opt.textContent || '').trim();
+      if (!val || UI_NOISE_RE.test(val)) return false;
+      // Ignore options inside an explicitly aria-hidden container
+      if (opt.closest('[aria-hidden="true"]')) return false;
+      return true;
+    });
+
+    // Prefer an option belonging to the open floating menu (outside the listbox) or inside this listbox
+    const popupOpt = validOptions.find((opt) => !listbox.contains(opt) && opt.getBoundingClientRect().height > 0);
+    const localOpt = validOptions.find((opt) => listbox.contains(opt));
+    const chosen = popupOpt || localOpt || validOptions[0];
+
+    if (chosen) {
+      try { chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch (_) {}
+      try { chosen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true })); } catch (_) {}
+      try { chosen.click(); } catch (_) {}
+      await sleep(220);
+    } else {
+      // Close dropdown cleanly if nothing matched
+      try { document.body.click(); } catch (_) {}
+      await sleep(100);
     }
   }
 
   /**
-   * Fill unanswered choice fields (radio/checkbox/dropdown) on the current page so
-   * Google Forms grades every question (even when questions aren't marked `*` required),
-   * while only filling free-text/email inputs when they are explicitly required.
+   * Fill ALL unanswered fields on the current Google Forms page in two fast passes
+   * (zero per-question sleeps, avoiding Firefox's 1000ms background-tab timer clamping!).
+   *
+   * IMPORTANT: Filters `div[role="listitem"]` to TOP-LEVEL question cards only,
+   * excluding nested checkbox option wrappers (`<div class="eBFwI" role="listitem">`)
+   * so checkboxes are never clicked twice and toggled back off!
    */
   async function fillRequiredFieldsForAutoProgress() {
-    const items = Array.from(document.querySelectorAll('div[role="listitem"]'));
+    // 0. Top-level required inputs outside `div[role="listitem"]` (e.g., Google Forms' "Email *" banner)
+    const topInputs = Array.from(
+      document.querySelectorAll('input[type="email"], input[required], input[aria-required="true"]')
+    );
+    for (const inp of topInputs) {
+      if (inp.closest('div[role="listitem"]') || inp.closest('#anamnesis-gforms-bar')) continue;
+      if (inp.type === 'hidden' || inp.value.trim()) continue;
+      const val = inp.type === 'email' ? 'archive@example.com' : (inp.type === 'number' ? '1' : '.');
+      fillTextInputElement(inp, val);
+    }
 
-    for (const item of items) {
-      const isRequired = Boolean(
-        item.querySelector('[aria-required="true"], [required]') ||
-        /\*\s*$/.test((item.querySelector('[role="heading"]')?.innerText || '').trim())
-      );
+    // ONLY top-level question cards — never nested `<div class="eBFwI" role="listitem">` checkbox rows!
+    const items = Array.from(document.querySelectorAll('div[role="listitem"]')).filter(
+      (el) => !el.parentElement || !el.parentElement.closest('div[role="listitem"]')
+    );
 
-      // 1. Multiple-choice & grids (click first radio in each unanswered group)
-      const radioGroups = Array.from(item.querySelectorAll('[role="radiogroup"]'));
-      if (radioGroups.length > 0) {
-        for (const group of radioGroups) {
-          const already = group.querySelector('[role="radio"][aria-checked="true"]');
-          if (!already) {
-            const firstRadio = group.querySelector('[role="radio"]');
-            await clickChoiceElement(firstRadio);
+    // Run Pass 1 (direct radio/checkbox click), wait ONCE for Wiz state update, then Pass 2
+    // (fallback `<label>` click ONLY for any choice that is still unchecked!).
+    const listboxesToFill = [];
+
+    for (let pass = 0; pass < 2; pass++) {
+      const useLabelFallback = pass === 1;
+      let clickedAny = false;
+
+      for (const item of items) {
+        try {
+          // 1. Multiple-choice & Multiple-Choice Grids (first radio in EACH unanswered radiogroup)
+          const radioGroups = Array.from(item.querySelectorAll('[role="radiogroup"]'));
+          if (radioGroups.length > 0) {
+            for (const group of radioGroups) {
+              const already = group.querySelector('[role="radio"][aria-checked="true"]');
+              if (!already) {
+                const firstRadio = group.querySelector('[role="radio"]');
+                if (firstRadio) {
+                  clickChoiceSync(firstRadio, useLabelFallback);
+                  clickedAny = true;
+                }
+              }
+            }
+            continue;
           }
+
+          // 1B. Fallback for radios not wrapped in `[role="radiogroup"]` (e.g. linear scales)
+          const looseRadios = Array.from(item.querySelectorAll('[role="radio"]'));
+          if (looseRadios.length > 0) {
+            const anyRadio = looseRadios.some((r) => r.getAttribute('aria-checked') === 'true');
+            if (!anyRadio) {
+              clickChoiceSync(looseRadios[0], useLabelFallback);
+              clickedAny = true;
+            }
+            continue;
+          }
+
+          // 2. Checkboxes & Checkbox Grids (first checkbox in EACH row `[role="group"]`)
+          const checkboxGroups = Array.from(item.querySelectorAll('[role="group"]')).filter(
+            (g) => g.querySelector('[role="checkbox"]')
+          );
+          if (checkboxGroups.length > 0) {
+            for (const grp of checkboxGroups) {
+              const cbs = Array.from(grp.querySelectorAll('[role="checkbox"]'));
+              const anyChecked = cbs.some((cb) => cb.getAttribute('aria-checked') === 'true');
+              if (!anyChecked && cbs.length > 0) {
+                clickChoiceSync(cbs[0], useLabelFallback);
+                clickedAny = true;
+              }
+            }
+            continue;
+          }
+
+          const checkboxes = Array.from(item.querySelectorAll('[role="checkbox"]'));
+          if (checkboxes.length > 0) {
+            const anyChecked = checkboxes.some((cb) => cb.getAttribute('aria-checked') === 'true');
+            if (!anyChecked) {
+              clickChoiceSync(checkboxes[0], useLabelFallback);
+              clickedAny = true;
+            }
+            continue;
+          }
+
+          // 3. Collect dropdown listboxes on Pass 1 (handled sequentially below)
+          if (pass === 0) {
+            const lbs = Array.from(item.querySelectorAll('[role="listbox"]'));
+            if (lbs.length > 0) {
+              lbs.forEach((lb) => listboxesToFill.push(lb));
+              continue;
+            }
+
+            // 4. Text / Email / Number / URL / Date / Time inputs
+            const inputs = Array.from(
+              item.querySelectorAll(
+                'input[type="text"], input[type="email"], input[type="number"], input[type="url"], input[type="date"], input[type="time"], textarea'
+              )
+            );
+            for (const input of inputs) {
+              if (input.value && input.value.trim()) continue;
+              let placeholderVal = '.';
+              if (input.type === 'email') placeholderVal = 'archive@example.com';
+              else if (input.type === 'number') placeholderVal = '1';
+              else if (input.type === 'url') placeholderVal = 'https://example.com';
+              else if (input.type === 'date') placeholderVal = '2026-01-01';
+              else if (input.type === 'time') placeholderVal = '12:00';
+              fillTextInputElement(input, placeholderVal);
+            }
+          }
+        } catch (_) {
+          // Never let one unusual question DOM block the rest of the form
         }
-        continue;
       }
 
-      // 2. Checkboxes (click first checkbox if none checked)
-      const checkboxes = Array.from(item.querySelectorAll('[role="checkbox"]'));
-      if (checkboxes.length > 0) {
-        const anyChecked = checkboxes.some((cb) => cb.getAttribute('aria-checked') === 'true');
-        if (!anyChecked) await clickChoiceElement(checkboxes[0]);
-        continue;
+      if (pass === 0 && clickedAny) {
+        // Single short beat for Wiz to apply `aria-checked="true"` across all clicked items
+        await sleep(250);
+      } else {
+        break;
       }
+    }
 
-      // 3. Dropdown listbox (open and pick first real option)
-      const listbox = item.querySelector('[role="listbox"]');
-      if (listbox) {
-        listbox.click();
-        await sleep(220);
-        const options = Array.from(document.querySelectorAll('[role="option"]')).filter((opt) => {
-          const val = (opt.getAttribute('data-value') || opt.innerText || '').trim();
-          return val && !UI_NOISE_RE.test(val) && opt.offsetParent !== null;
-        });
-        if (options.length > 0) {
-          options[0].click();
-          await sleep(150);
-        }
-        continue;
-      }
-
-      // 4. Short answer / paragraph / email text inputs (only fill when explicitly required)
-      if (!isRequired) continue;
-      const input = item.querySelector('input[type="text"], input[type="email"], input[type="number"], textarea');
-      if (input && !input.value.trim()) {
-        const placeholderVal = input.type === 'email'
-          ? 'archive@example.com'
-          : (input.type === 'number' ? '1' : '.');
-        input.focus();
-        input.value = placeholderVal;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-        input.blur();
-      }
+    // Handle any dropdowns sequentially (requires opening popup menu)
+    for (const lb of listboxesToFill) {
+      try {
+        await fillDropdownListbox(lb);
+      } catch (_) {}
     }
   }
 
@@ -1207,7 +1348,17 @@
     }
   }
 
-  /** Advance a background-authorized Google Form tab through viewform -> formResponse -> viewscore. */
+  /**
+   * Advance a background-authorized Google Form tab through viewform -> formResponse -> viewscore.
+   *
+   * Hardened against modern Google Forms (Wiz) quirks:
+   *   1. Multi-page `viewform` loops up to 8 pages in case clicking Next transitions via SPA
+   *      or requires a second fill pass for newly revealed required inputs.
+   *   2. `formResponse` polls up to 5 seconds for the "View score" button/link, supports BOTH
+   *      `<a href*="viewscore">` links AND JS `<div role="button">` Wiz buttons (clicking them
+   *      directly while `background.js` hands off any child tab opened via `openerTabId`).
+   *   3. Never hangs silently — always finishes cleanly with `AUTO_PROGRESS_COMPLETE`.
+   */
   async function runAuthorizedAutoProgress(job, modeHandles) {
     const linkEntry = job.linkEntry;
 
@@ -1222,58 +1373,181 @@
         return;
       }
 
-      // Wait for Google Forms' Wiz JS controllers to hydrate before clicking choices
-      await sleep(1200);
-      if (modeHandles && modeHandles.snapshotCurrentPage) {
-        await modeHandles.snapshotCurrentPage();
-      }
-      await fillRequiredFieldsForAutoProgress();
-      await sleep(450);
+      // SAFETY CHECK BEFORE TOUCHING ANY INPUT:
+      // Never submit placeholder answers to instructor feedback, survey, evaluation, or
+      // bug-report forms! Inspect the rendered title, description, link label, AND whether
+      // the form is purely ungraded open-ended text/paragraph feedback.
+      await sleep(900);
+      const initialMeta = getFormMeta();
+      const combinedMetaText = [
+        initialMeta.title,
+        initialMeta.description,
+        linkEntry && linkEntry.linkLabel
+      ].filter(Boolean).join(' ');
 
-      const nextBtn = findActionButton(NEXT_BTN_RE);
-      const submitBtn = findActionButton(SUBMIT_BTN_RE);
-      const targetBtn = nextBtn || submitBtn;
-      if (targetBtn) {
-        targetBtn.click();
-      } else {
-        // Could not find Next/Submit (e.g., login gate); close gracefully
+      const hasChoiceInputs = Boolean(
+        document.querySelector('div[role="listitem"] [role="radiogroup"], div[role="listitem"] [role="checkbox"], div[role="listitem"] [role="listbox"]')
+      );
+      const hasParagraphFeedback = Boolean(document.querySelector('div[role="listitem"] textarea'));
+      const hasPointMarkers = /\b\d+\s*(?:point|points|pt|pts|punkt|punkte|punto|puntos)\b/i.test(
+        document.body.innerText || ''
+      );
+      const looksLikeUngradedParagraphSurvey = !hasChoiceInputs && hasParagraphFeedback && !hasPointMarkers;
+
+      if (Spec.isFeedbackOrSurveyText(combinedMetaText) || looksLikeUngradedParagraphSurvey) {
+        reportAutoStage('Skipped feedback/survey form (never auto-submitted)');
         await Spec.sendRuntimeMessage({
           type: 'AUTO_PROGRESS_COMPLETE',
           formId: FORM_ID,
-          status: 'no-submit-button'
+          status: 'skipped-feedback-form'
         });
+        return;
       }
+
+      // Loop up to 8 pages to handle multi-page forms & SPA transitions without hanging
+      let stuckSamePageCount = 0;
+      for (let pageStep = 0; pageStep < 8; pageStep++) {
+        await sleep(pageStep === 0 ? 300 : 800);
+
+        // If a prior click already moved us into formResponse/viewscore via SPA, stop here
+        if (/\/(formResponse|viewscore)/i.test(window.location.pathname) || /[?&]viewscore=/i.test(window.location.search || '')) {
+          return;
+        }
+
+        reportAutoStage('Filling quiz questions (page ' + (pageStep + 1) + ')...');
+        if (modeHandles && modeHandles.snapshotCurrentPage) {
+          // Bound pre-submit snapshot to 5s so a slow image fetch can never stall auto-progress
+          await Promise.race([
+            modeHandles.snapshotCurrentPage().catch(() => {}),
+            sleep(5000)
+          ]);
+        }
+        await fillRequiredFieldsForAutoProgress();
+        await sleep(450);
+
+        const nextBtn = findActionButton(NEXT_BTN_RE);
+        const submitBtn = findActionButton(SUBMIT_BTN_RE);
+        const targetBtn = nextBtn || submitBtn;
+
+        if (!targetBtn) {
+          // Could not find Next/Submit (e.g., login gate); close gracefully
+          await Spec.sendRuntimeMessage({
+            type: 'AUTO_PROGRESS_COMPLETE',
+            formId: FORM_ID,
+            status: 'no-submit-button'
+          });
+          return;
+        }
+
+        reportAutoStage(nextBtn ? 'Advancing to next quiz page...' : 'Submitting quiz...');
+        const beforeSig = (document.body.innerText || '').slice(0, 400);
+        targetBtn.click();
+
+        // Wait up to ~2.2 seconds for either full page navigation (unloads this script)
+        // or an in-page SPA transition to the next section
+        await sleep(2200);
+        const afterSig = (document.body.innerText || '').slice(0, 400);
+        if (afterSig === beforeSig) {
+          stuckSamePageCount++;
+          // Re-run filler once in case a validation alert scrolled/revealed a missed field
+          await fillRequiredFieldsForAutoProgress();
+          await sleep(350);
+          if (submitBtn && !nextBtn) {
+            const formEl = document.querySelector('form');
+            if (formEl && typeof formEl.requestSubmit === 'function') {
+              try {
+                formEl.requestSubmit();
+              } catch (_) {
+                submitBtn.click();
+              }
+            } else {
+              submitBtn.click();
+            }
+            await sleep(2000);
+          }
+          // Avoid burning 30+ seconds if custom regex validation blocks placeholder values
+          if (stuckSamePageCount >= 2) {
+            break;
+          }
+        } else {
+          stuckSamePageCount = 0;
+        }
+      }
+
+      // If we could not submit (e.g. strict custom validation), save cached snapshot so the quiz isn't lost!
+      const cached = await Spec.storageGet(CACHE_KEY);
+      if (cached && Array.isArray(cached.questions) && cached.questions.length > 0 && linkEntry) {
+        const payload = buildPayloadWithLink(
+          { title: cached.title, description: cached.description },
+          cached.questions,
+          false,
+          linkEntry
+        );
+        await saveToLinkedCourse(payload, linkEntry);
+      }
+      await Spec.sendRuntimeMessage({
+        type: 'AUTO_PROGRESS_COMPLETE',
+        formId: FORM_ID,
+        status: 'saved-ungraded',
+        questions: (cached && cached.questions) ? cached.questions.length : 0
+      });
       return;
     }
 
     if (IS_RESPONSE) {
-      await sleep(700);
-      const findViewScoreHref = () => {
+      reportAutoStage('Opening View Score...');
+      const findViewScoreTarget = () => {
+        // 1. Direct `<a href*="viewscore">` or element carrying a viewscore URL attribute
         const directLink = document.querySelector('a[href*="viewscore"]');
-        if (directLink && directLink.href) return directLink.href;
+        if (directLink && directLink.href) {
+          return { href: directLink.href, el: directLink };
+        }
+        const dataLink = document.querySelector('[data-href*="viewscore"], [data-url*="viewscore"]');
+        if (dataLink) {
+          const url = dataLink.getAttribute('data-href') || dataLink.getAttribute('data-url') || '';
+          if (url) return { href: new URL(url, window.location.origin).href, el: dataLink };
+        }
+        // 2. Match localized "View score" button text (handles Wiz `<div role="button">` too!)
         const btnMatch = Array.from(document.querySelectorAll('a, [role="button"], button')).find((el) =>
           !el.closest('#anamnesis-gforms-bar') &&
           VIEW_SCORE_BTN_RE.test((el.innerText || el.getAttribute('aria-label') || '').trim())
         );
         if (btnMatch) {
           const anchor = btnMatch.tagName === 'A' ? btnMatch : (btnMatch.closest('a') || btnMatch.querySelector('a'));
-          if (anchor && anchor.href) return anchor.href;
+          return { href: (anchor && anchor.href) ? anchor.href : '', el: btnMatch };
         }
-        return '';
+        return null;
       };
 
-      let viewScoreHref = findViewScoreHref();
-      if (!viewScoreHref) {
-        await sleep(600);
-        viewScoreHref = findViewScoreHref();
-      }
-      if (viewScoreHref) {
-        // Navigate in this SAME background tab so `tabId` remains authorized for viewscore
-        window.location.href = viewScoreHref;
-        return;
+      // Check immediately first (0ms), then poll up to 5 times if still rendering
+      let target = findViewScoreTarget();
+      for (let attempt = 0; !target && attempt < 5; attempt++) {
+        await sleep(350);
+        target = findViewScoreTarget();
       }
 
-      // No View Score button (ungraded form): save cached questions and finish
+      if (target) {
+        if (target.href) {
+          // Navigate in this SAME background tab so `tabId` remains authorized for viewscore
+          window.location.href = target.href;
+          return;
+        }
+        // Modern Wiz JS button with no `<a href>` — click it directly!
+        // If Google Forms opens `viewscore` in a new child tab, background.js's
+        // `tabs.onCreated` listener automatically hands off the job to that child tab.
+        try {
+          if (target.el.hasAttribute && target.el.hasAttribute('target')) {
+            target.el.removeAttribute('target');
+          }
+          target.el.click();
+        } catch (_) {}
+
+        // Give Google Forms up to 6 seconds to either navigate this tab or open the child tab.
+        // If the child tab handles it, background.js closes this tab automatically!
+        await sleep(6000);
+      }
+
+      // No View Score button (ungraded form) or click didn't open viewscore: save cached questions & finish
       const cached = await Spec.storageGet(CACHE_KEY);
       let savedCount = 0;
       if (cached && Array.isArray(cached.questions) && cached.questions.length > 0 && linkEntry) {
@@ -1296,6 +1570,7 @@
     }
 
     if (IS_VIEWSCORE) {
+      reportAutoStage('Scraping answer key & teacher notes...');
       await sleep(900);
       try {
         let payload = modeHandles && modeHandles.buildGradedPayload
@@ -1303,7 +1578,7 @@
           : null;
         // Retry once if Google Forms was still rendering graded items
         if (!payload && modeHandles && modeHandles.buildGradedPayload) {
-          await sleep(800);
+          await sleep(900);
           payload = await modeHandles.buildGradedPayload();
         }
         if (payload && linkEntry) {
@@ -1377,7 +1652,14 @@
       if (autoJob.mode === 'snapshot-only') {
         runReadOnlySnapshot(autoJob);
       } else if (autoJob.mode === 'auto-submit') {
-        runAuthorizedAutoProgress(autoJob, modeHandles);
+        runAuthorizedAutoProgress(autoJob, modeHandles).catch((err) => {
+          Spec.sendRuntimeMessage({
+            type: 'AUTO_PROGRESS_COMPLETE',
+            formId: FORM_ID,
+            status: 'error',
+            error: err ? err.message : String(err)
+          }).catch(() => {});
+        });
       }
     }
   }

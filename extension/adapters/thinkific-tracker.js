@@ -134,7 +134,9 @@
     if (!slug) return null;
     const info = await loadCourseContext(slug);
     const normUrl = window.location.href.split('?')[0].replace(/\/+$/, '');
-    const idMatch = normUrl.match(/\/lessons\/(\d+)/);
+    // Thinkific Course Player uses different path segments depending on content type
+    // (`/lessons/<id>`, `/quizzes/<id>`, `/pdfs/<id>`, `/downloads/<id>`, etc.).
+    const idMatch = normUrl.match(/\/(?:lessons|quizzes|pdfs|downloads|surveys|multimedia|assignments|texts|discussions)\/(\d+)/i);
 
     if (info) {
       if (info.lessonsByUrl.has(normUrl)) return info.lessonsByUrl.get(normUrl);
@@ -299,9 +301,248 @@
     });
   }
 
+  // Signature of the most recently merged native Thinkific explanation so we
+  // don't send duplicate merge messages on every 2-second poll tick.
+  let lastPassiveQuizAnswerSig = '';
+  const passiveSelectedByQuestionKey = new Map();
+
+  /**
+   * Strip Thinkific's leading letter/number badge (e.g. "A. ", "B) ") and status
+   * labels from a choice string so it matches `quiz_01/quiz.json`.
+   */
+  function cleanPassiveChoiceLabel(text) {
+    return String(text || '')
+      .replace(/\b(correct|incorrect|your answer|selected)\b/gi, '')
+      .replace(/^\s*[A-F]\s*(?:[.)]|\n+)\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function findLinkedPassiveInput(el) {
+    if (!el) return null;
+    if (el.matches && el.matches('input[type="radio"], input[type="checkbox"]')) return el;
+    const nested = el.querySelector ? el.querySelector('input[type="radio"], input[type="checkbox"]') : null;
+    if (nested) return nested;
+    const labelEl = el.tagName === 'LABEL' ? el : (el.querySelector ? el.querySelector('label[for]') : null);
+    const forId = labelEl ? labelEl.getAttribute('for') : '';
+    if (forId) {
+      const byId = document.getElementById(forId);
+      if (byId && (byId.type === 'radio' || byId.type === 'checkbox')) return byId;
+    }
+    return null;
+  }
+
+  function readTextForPassiveInput(inp) {
+    if (!inp) return '';
+    if (inp.id) {
+      const linkedLabel = document.querySelector('label[for="' + CSS.escape(inp.id) + '"]');
+      if (linkedLabel) {
+        const t = cleanPassiveChoiceLabel(linkedLabel.innerText || linkedLabel.textContent || '');
+        if (t) return t;
+      }
+    }
+    const holder = inp.closest('label, li, [class*="choice"]') || inp.parentElement;
+    return cleanPassiveChoiceLabel(holder ? (holder.innerText || holder.textContent || '') : '');
+  }
+
+  function getPassiveChoiceItems(choicesRoot) {
+    if (!choicesRoot) return [];
+    const candidates = Array.from(
+      choicesRoot.querySelectorAll('li, label, [role="radio"], [role="checkbox"], [class*="quiz__choice"], [class*="_choice_"], [class*="__choice"]')
+    ).filter((el) => {
+      if (el === choicesRoot) return false;
+      const nested = el.querySelectorAll('input[type="radio"], input[type="checkbox"]');
+      return nested.length <= 1 && (el.innerText || el.textContent || '').trim().length > 0;
+    });
+    if (candidates.length > 0) {
+      return candidates.filter((el) => !candidates.some((other) => other !== el && other.contains(el)));
+    }
+    return Array.from(choicesRoot.children).filter((el) => (el.innerText || el.textContent || '').trim().length > 0);
+  }
+
+  function snapshotPassiveQuizChoice(targetEl) {
+    const choicesRoot = targetEl && targetEl.closest ? targetEl.closest('[class*="quiz__choices"]') : null;
+    if (!choicesRoot) return;
+    const quizRoot = choicesRoot.closest('[class*="quiz-inner"], .course-player__quiz, main') || document;
+    const qEl = quizRoot.querySelector('div[id^="question-"], [class*="quiz__question"]');
+    const qId = qEl && qEl.id ? qEl.id.replace(/^question-/i, '').trim() : '';
+    const qTxt = qEl ? (qEl.innerText || qEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const qKey = qId || qTxt;
+    if (!qKey) return;
+
+    const items = getPassiveChoiceItems(choicesRoot);
+    const labels = [];
+    const indices = [];
+
+    const allInputs = Array.from(choicesRoot.querySelectorAll('input[type="radio"], input[type="checkbox"]'));
+    allInputs.forEach((inp, idx) => {
+      if (inp.checked) {
+        const txt = readTextForPassiveInput(inp);
+        if (txt && !labels.includes(txt)) labels.push(txt);
+        if (!indices.includes(idx)) indices.push(idx);
+      }
+    });
+
+    if (labels.length === 0) {
+      items.forEach((item, idx) => {
+        const inp = findLinkedPassiveInput(item);
+        const isChecked = Boolean(
+          (inp && inp.checked) ||
+          item.getAttribute('aria-checked') === 'true' ||
+          item.getAttribute('aria-pressed') === 'true' ||
+          /--selected(?:[^a-z]|$)/i.test(String(item.className || ''))
+        );
+        if (isChecked) {
+          const txt = cleanPassiveChoiceLabel(item.innerText || item.textContent || '');
+          if (txt && !labels.includes(txt)) labels.push(txt);
+          if (!indices.includes(idx)) indices.push(idx);
+        }
+      });
+    }
+
+    if (labels.length === 0 && targetEl) {
+      const clickedIdx = items.findIndex((item) => item === targetEl || item.contains(targetEl));
+      if (clickedIdx >= 0) {
+        const txt = cleanPassiveChoiceLabel(items[clickedIdx].innerText || items[clickedIdx].textContent || '');
+        if (txt) labels.push(txt);
+        indices.push(clickedIdx);
+      }
+    }
+    if (labels.length > 0 || indices.length > 0) {
+      passiveSelectedByQuestionKey.set(qKey, { labels: labels, indices: indices });
+    }
+  }
+
+  // Remember selected choices on approved Thinkific sites even before the user opens the popup
+  document.addEventListener('click', (e) => {
+    if (!/\/(?:quizzes|surveys)\//i.test(window.location.pathname || '')) return;
+    snapshotPassiveQuizChoice(e.target);
+    setTimeout(() => snapshotPassiveQuizChoice(e.target), 50);
+  }, true);
+  document.addEventListener('change', (e) => {
+    if (!/\/(?:quizzes|surveys)\//i.test(window.location.pathname || '')) return;
+    snapshotPassiveQuizChoice(e.target);
+  }, true);
+
+  /**
+   * Passively capture revealed native Thinkific quiz answers & teacher explanations
+   * (`p#explanation.course-player__quiz__explanation`) on user-approved course sites.
+   */
+  async function captureNativeThinkificExplanationPassive() {
+    if (!currentLessonCtx) return;
+    if (!/\/(?:quizzes|surveys)\//i.test(window.location.pathname || '')) return;
+
+    const explanationEl = document.querySelector('p#explanation, [class*="quiz__explanation"]');
+    if (!explanationEl) return;
+
+    const quizRoot = explanationEl.closest('[class*="quiz-inner"], .course-player__quiz, main') || document;
+    const questionEl = quizRoot.querySelector('div[id^="question-"], [class*="quiz__question"]');
+    const questionId = questionEl && questionEl.id ? questionEl.id.replace(/^question-/i, '').trim() : '';
+    const questionText = questionEl ? (questionEl.innerText || questionEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    if (!questionText && !questionId) return;
+
+    const expTextEl = explanationEl.querySelector('[class*="quiz__explanation-text"]') || explanationEl;
+    const explanation = (expTextEl.innerText || expTextEl.textContent || '').trim();
+
+    const resultEl = explanationEl.querySelector('[class*="quiz__result"]');
+    const resultClasses = resultEl ? String(resultEl.className || '') : '';
+    const resultText = resultEl ? (resultEl.innerText || '').trim() : '';
+    const answeredCorrectly =
+      /--correct(?:[^a-z]|$)/i.test(resultClasses) ||
+      /^(correct|richtig|right|✓)/i.test(resultText);
+
+    const choicesRoot = quizRoot.querySelector('[class*="quiz__choices"]');
+    const items = getPassiveChoiceItems(choicesRoot);
+    const correctAnswers = [];
+    const correctIndices = [];
+
+    if (choicesRoot) {
+      items.forEach((item, idx) => {
+        const cls = String(item.className || '');
+        const hasExplicitCorrect =
+          /--correct(?:[^a-z]|$)/i.test(cls) ||
+          /is-correct/i.test(cls) ||
+          item.getAttribute('data-correct') === 'true' ||
+          Boolean(item.querySelector('[class*="--correct"], [class*="is-correct"], [data-correct="true"]'));
+        if (hasExplicitCorrect) {
+          const txt = cleanPassiveChoiceLabel(item.innerText || item.textContent || '');
+          if (txt && !correctAnswers.includes(txt)) correctAnswers.push(txt);
+          if (!correctIndices.includes(idx)) correctIndices.push(idx);
+        }
+      });
+
+      if (correctAnswers.length === 0 && answeredCorrectly) {
+        const allInputs = Array.from(choicesRoot.querySelectorAll('input[type="radio"], input[type="checkbox"]'));
+        allInputs.forEach((inp, idx) => {
+          if (inp.checked) {
+            const txt = readTextForPassiveInput(inp);
+            if (txt && !correctAnswers.includes(txt)) correctAnswers.push(txt);
+            if (!correctIndices.includes(idx)) correctIndices.push(idx);
+          }
+        });
+      }
+
+      if (correctAnswers.length === 0 && answeredCorrectly) {
+        items.forEach((item, idx) => {
+          const inp = findLinkedPassiveInput(item);
+          const isSelected = Boolean(
+            (inp && inp.checked) ||
+            item.getAttribute('aria-checked') === 'true' ||
+            item.getAttribute('aria-pressed') === 'true' ||
+            /--selected(?:[^a-z]|$)/i.test(String(item.className || '')) ||
+            item.querySelector('input:checked, [aria-checked="true"], [class*="--selected"]')
+          );
+          if (isSelected) {
+            const txt = cleanPassiveChoiceLabel(item.innerText || item.textContent || '');
+            if (txt && !correctAnswers.includes(txt)) correctAnswers.push(txt);
+            if (!correctIndices.includes(idx)) correctIndices.push(idx);
+          }
+        });
+      }
+
+      if (correctAnswers.length === 0 && answeredCorrectly) {
+        const tracked =
+          (questionId && passiveSelectedByQuestionKey.get(questionId)) ||
+          passiveSelectedByQuestionKey.get(questionText) ||
+          null;
+        if (tracked) {
+          (tracked.labels || []).forEach((t) => {
+            if (t && !correctAnswers.includes(t)) correctAnswers.push(t);
+          });
+          (tracked.indices || []).forEach((i) => {
+            if (!correctIndices.includes(i)) correctIndices.push(i);
+          });
+        }
+      }
+    }
+
+    if (correctAnswers.length === 0 && !explanation) return;
+    const sig = currentLessonCtx.lessonId + '||' + (questionId || questionText) + '||' + correctAnswers.join('|') + '||' + explanation.slice(0, 60);
+    if (sig === lastPassiveQuizAnswerSig) return;
+
+    const res = await Spec.sendRuntimeMessage({
+      type: 'MERGE_NATIVE_QUIZ_ANSWER',
+      courseId: currentLessonCtx.courseId,
+      moduleId: currentLessonCtx.moduleId,
+      lessonId: currentLessonCtx.lessonId,
+      quizFile: 'quiz_01/quiz.json',
+      questionId: questionId,
+      questionText: questionText,
+      correctAnswers: correctAnswers,
+      correctIndices: correctIndices,
+      explanation: explanation
+    }).catch(() => null);
+
+    if (res && res.ok) {
+      lastPassiveQuizAnswerSig = sig;
+    }
+  }
+
   /** Detect Thinkific's native quiz results card (e.g. "You scored 80%" / "4/5"). */
   function checkNativeQuizCompletion() {
     if (!currentLessonCtx) return;
+    // Also passively harvest any revealed per-question explanation & answer key!
+    captureNativeThinkificExplanationPassive();
     const quizResultEl = document.querySelector('[class*="quiz-results"], [data-qa*="quiz-results"], [class*="quiz__results"]');
     if (!quizResultEl) return;
     const text = (quizResultEl.innerText || '').trim();

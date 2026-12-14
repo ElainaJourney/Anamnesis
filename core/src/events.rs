@@ -302,6 +302,84 @@ pub fn compute_streak_summary(events: &[LearningEvent], today_local: NaiveDate) 
     }
 }
 
+/// Per-course progress derived purely from append-only `state/events.jsonl`.
+///
+/// Combines events from ALL surfaces (Desktop App, Firefox Extension on Thinkific/
+/// Google Forms, Homelab, Godot) so completion checkmarks, video resume timestamps,
+/// and best quiz scores stay unified with zero extra database tables!
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseProgressSnapshot {
+    pub course_id: String,
+    /// Lesson keys (`"<moduleId>/<lessonId>"` and raw `lessonId`/`url` tokens) marked completed.
+    pub completed_lessons: Vec<String>,
+    /// Latest saved video playback position in seconds, keyed by `"<moduleId>/<lessonId>"`.
+    pub video_positions: HashMap<String, u64>,
+    /// Best quiz score (0.0..=1.0) per lesson key.
+    pub best_quiz_scores: HashMap<String, f64>,
+}
+
+/// Derive live completions, video resume timestamps, and best quiz scores for `course_id`.
+pub fn compute_course_progress(events: &[LearningEvent], course_id: &str) -> CourseProgressSnapshot {
+    let mut completed_set: BTreeSet<String> = BTreeSet::new();
+    let mut video_positions: HashMap<String, u64> = HashMap::new();
+    let mut best_quiz_scores: HashMap<String, f64> = HashMap::new();
+
+    for ev in events {
+        if ev.target.course_id.as_deref() != Some(course_id) {
+            continue;
+        }
+
+        let lesson_key = ev.target.lesson_id.clone().unwrap_or_default();
+
+        // 1. Lesson completion (matches both Desktop `<mod>/<lesson>` and Firefox extension Thinkific IDs/URLs)
+        if ev.verb == "completed" && ev.target.item_id.is_none() {
+            if !lesson_key.is_empty() {
+                completed_set.insert(lesson_key.clone());
+                if let Some(tail) = lesson_key.rsplit('/').next() {
+                    completed_set.insert(tail.to_string());
+                }
+            }
+            if let Some(url) = &ev.target.url {
+                if !url.is_empty() {
+                    completed_set.insert(url.trim().to_string());
+                }
+            }
+            if let Some(title) = &ev.target.title {
+                if !title.trim().is_empty() {
+                    completed_set.insert(format!("title:{}", title.trim().to_lowercase()));
+                }
+            }
+        }
+
+        // 2. Latest video playback position (`watched` events with `positionSec`)
+        if !lesson_key.is_empty() {
+            if let Some(pos) = ev.result.position_sec {
+                video_positions.insert(lesson_key.clone(), pos);
+            }
+        }
+
+        // 3. Best quiz score per lesson
+        if !lesson_key.is_empty() {
+            if let Some(score) = ev.result.score {
+                if ev.result.graded == Some(true) || ev.target.item_id.is_some() {
+                    let entry = best_quiz_scores.entry(lesson_key).or_insert(0.0);
+                    if score > *entry {
+                        *entry = score;
+                    }
+                }
+            }
+        }
+    }
+
+    CourseProgressSnapshot {
+        course_id: course_id.to_string(),
+        completed_lessons: completed_set.into_iter().collect(),
+        video_positions,
+        best_quiz_scores,
+    }
+}
+
 /// Helper to generate a simple UTC RFC-3339 timestamp string.
 pub fn now_iso() -> String {
     Utc::now().to_rfc3339()
@@ -350,5 +428,49 @@ mod tests {
         assert_eq!(summary.completed_lessons_count, 3);
         assert_eq!(summary.quiz_count, 1);
         assert_eq!(summary.average_quiz_score, Some(0.9));
+    }
+
+    #[test]
+    fn computes_course_progress_and_latest_video_position() {
+        let events = vec![
+            LearningEvent {
+                id: "e1".into(),
+                timestamp: "2026-12-13T10:00:00Z".into(),
+                client: "anamnesis-desktop".into(),
+                verb: "watched".into(),
+                modality: "video".into(),
+                target: EventTarget {
+                    course_id: Some("german-foundations".into()),
+                    lesson_id: Some("01_Mod/01_Intro".into()),
+                    ..Default::default()
+                },
+                evaluations: vec![],
+                result: EventResult {
+                    position_sec: Some(142),
+                    ..Default::default()
+                },
+                dedupe_key: None,
+            },
+            LearningEvent {
+                id: "e2".into(),
+                timestamp: "2026-12-13T10:05:00Z".into(),
+                client: "anamnesis-desktop".into(),
+                verb: "completed".into(),
+                modality: "reading".into(),
+                target: EventTarget {
+                    course_id: Some("german-foundations".into()),
+                    lesson_id: Some("01_Mod/01_Intro".into()),
+                    title: Some("Intro Lesson".into()),
+                    ..Default::default()
+                },
+                evaluations: vec![],
+                result: EventResult::default(),
+                dedupe_key: None,
+            },
+        ];
+
+        let prog = compute_course_progress(&events, "german-foundations");
+        assert!(prog.completed_lessons.contains(&"01_Mod/01_Intro".to_string()));
+        assert_eq!(prog.video_positions.get("01_Mod/01_Intro"), Some(&142));
     }
 }

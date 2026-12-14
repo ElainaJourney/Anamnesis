@@ -1,0 +1,114 @@
+[gd_scene format=3 uid="uid://bgdmyb0s0em76"]
+
+[ext_resource type="Script" uid="uid://djl0jg83dx6c2" path="res://scripts/heart_library.gd" id="1_library"]
+[ext_resource type="PackedScene" path="res://scenes/player.tscn" id="2_player"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_dream"]
+sky_top_color = Color(0.02, 0.01, 0.06, 1)
+sky_horizon_color = Color(0.28, 0.07, 0.36, 1)
+sky_curve = 0.24
+ground_bottom_color = Color(0.01, 0.01, 0.04, 1)
+ground_horizon_color = Color(0.16, 0.05, 0.26, 1)
+ground_curve = 0.18
+
+[sub_resource type="Sky" id="Sky_dream"]
+sky_material = SubResource("ProceduralSkyMaterial_dream")
+
+[sub_resource type="Environment" id="Environment_cozy"]
+background_mode = 2
+sky = SubResource("Sky_dream")
+ambient_light_source = 3
+ambient_light_color = Color(0.76, 0.72, 0.94, 1)
+ambient_light_energy = 0.65
+glow_enabled = true
+glow_intensity = 0.42
+glow_bloom = 0.05
+glow_hdr_threshold = 1.15
+
+[node name="HeartLibrary" type="Node3D" unique_id=1639281710]
+script = ExtResource("1_library")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1846400255]
+environment = SubResource("Environment_cozy")
+
+[node name="SunLight" type="DirectionalLight3D" parent="." unique_id=1673422748]
+transform = Transform3D(0.866025, -0.353553, 0.353553, 0, 0.707107, 0.707107, -0.5, -0.612372, 0.612372, 0, 12, 0)
+light_color = Color(1, 0.91, 0.76, 1)
+light_energy = 1.15
+shadow_enabled = true
+
+[node name="Player" parent="." unique_id=1696090170 instance=ExtResource("2_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 11.5)
+
+[node name="HudLayer" type="CanvasLayer" parent="." unique_id=847778341]
+
+[node name="TopPanel" type="PanelContainer" parent="HudLayer" unique_id=523757846]
+offset_left = 16.0
+offset_top = 16.0
+offset_right = 640.0
+offset_bottom = 86.0
+
+[node name="Margin" type="MarginContainer" parent="HudLayer/TopPanel" unique_id=2068832057]
+layout_mode = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 8
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 8
+
+[node name="VBox" type="VBoxContainer" parent="HudLayer/TopPanel/Margin" unique_id=1223399517]
+layout_mode = 2
+
+[node name="StatusLabel" type="Label" parent="HudLayer/TopPanel/Margin/VBox" unique_id=931048404]
+layout_mode = 2
+text = "The Library of Loci · Starting..."
+
+[node name="StatsLabel" type="Label" parent="HudLayer/TopPanel/Margin/VBox" unique_id=371219581]
+layout_mode = 2
+text = "WASD · Shift sprint · E inspect · Tab 2D Holo-Tablet · C Avatar Studio · V 3rd-Person"
+
+[node name="PromptLabel" type="Label" parent="HudLayer" unique_id=673912939]
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -260.0
+offset_top = -64.0
+offset_right = 260.0
+offset_bottom = -32.0
+grow_horizontal = 2
+grow_vertical = 0
+text = "[E / A] Inspect UDC Wing"
+horizontal_alignment = 1
+
+[node name="InspectPanel" type="PanelContainer" parent="HudLayer" unique_id=241966282]
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -540.0
+offset_top = -270.0
+offset_right = -18.0
+offset_bottom = -18.0
+grow_horizontal = 0
+grow_vertical = 0
+
+[node name="Margin" type="MarginContainer" parent="HudLayer/InspectPanel" unique_id=1881782531]
+layout_mode = 2
+theme_override_constants/margin_left = 14
+theme_override_constants/margin_top = 10
+theme_override_constants/margin_right = 14
+theme_override_constants/margin_bottom = 10
+
+[node name="VBox" type="VBoxContainer" parent="HudLayer/InspectPanel/Margin" unique_id=767312951]
+layout_mode = 2
+
+[node name="InspectTitle" type="Label" parent="HudLayer/InspectPanel/Margin/VBox" unique_id=1552455518]
+layout_mode = 2
+text = "UDC Wing"
+
+[node name="InspectBody" type="Label" parent="HudLayer/InspectPanel/Margin/VBox" unique_id=1011170262]
+layout_mode = 2
+text = "Details appear here."
+autowrap_mode = 3

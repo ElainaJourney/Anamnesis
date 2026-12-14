@@ -11,9 +11,14 @@
 //!   ├── world/loci/{characters,locations,story-beats}/*.md
 //!   └── state/events.jsonl
 
+pub mod classification;
+pub mod config;
+pub mod decks;
 pub mod events;
 pub mod fsrs;
 pub mod loci;
+pub mod network;
+pub mod social;
 pub mod spec;
 
 use std::path::{Path, PathBuf};
@@ -28,9 +33,9 @@ pub fn default_archive_root() -> PathBuf {
     PathBuf::from("Anamnesis")
 }
 
-/// Ensure the standard SPEC v1.1 root folders exist (`courses/`, `state/`, `quizzes/`).
+/// Ensure the standard SPEC v1.1 root folders exist (`courses/`, `state/`, `quizzes/`, `decks/`).
 pub fn ensure_archive_layout(archive_root: &Path) -> Result<(), String> {
-    for sub in ["courses", "state", "quizzes"] {
+    for sub in ["courses", "state", "quizzes", "decks"] {
         let dir = archive_root.join(sub);
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Failed to create {}: {}", dir.display(), e))?;

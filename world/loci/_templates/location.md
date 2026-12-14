@@ -1,25 +1,32 @@
 ---
 type: location
-id: bakery-square
-title: "Bäckerei am Platz"
-theme: cafe
-subject: language:de
-anchors:
-  - bakery_counter
-  - espresso_machine
-  - chalkboard_menu
-residents:
-  - marta-the-baker
-unlock_concepts:
-  - de:vocab:broetchen
-  - de:grammar:noun-gender
-status: draft
+id: ""                      # Unique kebab-case slug (e.g. "german-courtyard" or "library-of-loci")
+title: ""                   # Display name shown in the Library map & Godot
+udc_code: ""                # Open UDC decimal coordinate (e.g. "811.112.2" German, "004.4" Programming, "78" Music)
+udc_relations: []           # Optional compound UDC links (e.g. ["78"] for Language + Music)
+map_depth: 1                # Distance outward from the Heart Library: 0 = Library, 1 = Inner Wing, 2 = Branch, 3+ = Deep Frontier
+parent_location: library-of-loci   # Slug or [[wiki-link]] leading back toward the Library of Loci
+connected_locations: []     # Neighboring location slugs or [[wiki-links]]
+theme: ""                   # Visual biome / vibe tag (target: solarpunk + cyberpunk edge in a cozy dream)
+anchors: []                 # 3D/VR spatial anchor node names where flashcards & notes attach in Godot
+residents: []               # Character IDs living or studying here
+unlock_concepts: []         # Concept tags or mastery milestones that materialize this tile out of the nebula
+canon_status: inbox         # Workflow: inbox | draft | review | canonical
+author: ""                  # Human creator name or handle
+license: CC-BY-SA-4.0
+ai_generated: false         # Required: 100% human-authored lore & art only
 ---
 
-# Bäckerei am Platz
+# {{title}}
 
 ## Visual Vibe & Atmosphere
-Warm morning light, smell of fresh rye bread. In flat-screen mode, this is a hand-drawn illustrated backdrop; in VR, flashcards float near the physical `anchors` listed above.
+*(Describe the lighting, materials, soundscape, and how it fits the "solarpunk with a cyberpunk edge within a cozy dream" aesthetic.)*
 
-## How Knowledge Floats In
-When the learner masters `de:vocab:broetchen`, the empty display case fills with labeled pastries.
+## Cartography & Connections
+*(Where does this place sit along its UDC decimal branch? What paths lead back toward [[library-of-loci]] and what deeper branches open beyond it?)*
+
+## Spatial Anchors & How Knowledge Appears
+*(List what changes in the environment as the learner maps out this UDC branch—e.g., which `anchors` display flashcards, props, or landmarks.)*
+
+## Notes for Community Environment Artists
+*(Optional references, scale notes, or Godot scene requirements.)*

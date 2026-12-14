@@ -3,21 +3,44 @@
 //! Every `#[tauri::command]` below is callable directly from JavaScript via `invoke(...)`.
 
 mod bridge_server;
+mod p2p_iroh;
 
+use crate::p2p_iroh::{IrohNodeStatus, IrohP2pHandle};
+
+use anamnesis_core::classification::{
+    list_udc_wings, normalize_udc_code, search_udc_catalog, UdcClassification, UdcEntry,
+};
+use anamnesis_core::config::{
+    default_config_path, load_config, save_config, LastOpenedLesson, UserConfig,
+};
+use anamnesis_core::decks::{
+    add_card_to_deck, import_anki_text_file, list_decks, DeckImportResult,
+};
 use anamnesis_core::events::{
-    append_events, compute_streak_summary, load_events, now_iso, LearningEvent, StreakSummary,
+    append_events, compute_course_progress, compute_streak_summary, load_events, now_iso,
+    CourseProgressSnapshot, LearningEvent, StreakSummary,
 };
 use anamnesis_core::fsrs::{derive_card_states, CardMemoryState};
 use anamnesis_core::loci::{load_loci_world, LociWorldSnapshot};
-use anamnesis_core::spec::{
-    list_course_summaries, load_course, read_lesson_markdown, read_quiz_file, resolve_course_file,
-    CourseManifest, CourseSummary, QuizPayload,
+use anamnesis_core::network::{
+    load_network_config, probe_all_transports, save_network_config, NetworkConfig, PeerSyncOutcome,
+    TransportStatus,
 };
-use anamnesis_core::{default_archive_root, ensure_archive_layout};
+use anamnesis_core::social::{
+    create_post, decode_invite_code, load_friends, load_or_create_identity, load_posts,
+    load_social_snapshot, remove_friend, save_identity, send_cheer, upsert_friend_from_card,
+    CommunityPost, SocialSnapshot,
+};
+use anamnesis_core::spec::{
+    list_course_summaries, list_lesson_quizzes, load_course, read_lesson_markdown, read_quiz_file,
+    resolve_course_file, save_course_classification, CourseManifest, CourseSummary,
+    LessonQuizEntry, QuizPayload,
+};
+use anamnesis_core::ensure_archive_layout;
 use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use tauri::State;
 
@@ -26,6 +49,9 @@ use tauri::State;
 pub struct AppState {
     pub archive_root: Arc<RwLock<PathBuf>>,
     pub loci_root: Arc<RwLock<PathBuf>>,
+    pub config: Arc<RwLock<UserConfig>>,
+    pub config_path: PathBuf,
+    pub iroh_p2p: IrohP2pHandle,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +61,10 @@ pub struct AppConfigSnapshot {
     pub loci_root: String,
     pub bridge_url: String,
     pub app_version: String,
+    pub theme: String,
+    pub playback_rate: f64,
+    pub setup_complete: bool,
+    pub last_opened: Option<LastOpenedLesson>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,16 +73,19 @@ pub struct PracticeCard {
     pub card_key: String,
     pub course_id: String,
     pub course_title: String,
+    pub udc_code: String,
     pub lesson_id: String,
+    pub source_type: String,
     pub question: String,
     pub answer: String,
     pub feedback: String,
     pub is_due: bool,
+    pub reps: u32,
     pub stability_days: f64,
 }
 
 /// Auto-discover `world/loci` relative to the archive root or project workspace.
-fn discover_loci_root(archive_root: &PathBuf) -> PathBuf {
+fn discover_loci_root(archive_root: &Path) -> PathBuf {
     let in_archive = archive_root.join("world").join("loci");
     if in_archive.exists() {
         return in_archive;
@@ -69,16 +102,25 @@ fn discover_loci_root(archive_root: &PathBuf) -> PathBuf {
     in_archive
 }
 
-#[tauri::command]
-fn get_app_config(state: State<'_, AppState>) -> Result<AppConfigSnapshot, String> {
+fn snapshot_config(state: &AppState) -> Result<AppConfigSnapshot, String> {
     let archive_root = state.archive_root.read().map_err(|e| e.to_string())?;
     let loci_root = state.loci_root.read().map_err(|e| e.to_string())?;
+    let cfg = state.config.read().map_err(|e| e.to_string())?;
     Ok(AppConfigSnapshot {
         archive_root: archive_root.to_string_lossy().to_string(),
         loci_root: loci_root.to_string_lossy().to_string(),
         bridge_url: format!("http://{}", bridge_server::BRIDGE_ADDR),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        theme: cfg.theme.clone(),
+        playback_rate: cfg.playback_rate,
+        setup_complete: cfg.setup_complete,
+        last_opened: cfg.last_opened.clone(),
     })
+}
+
+#[tauri::command]
+fn get_app_config(state: State<'_, AppState>) -> Result<AppConfigSnapshot, String> {
+    snapshot_config(&state)
 }
 
 #[tauri::command]
@@ -93,7 +135,44 @@ fn set_archive_root(state: State<'_, AppState>, new_path: String) -> Result<AppC
         let mut loci_guard = state.loci_root.write().map_err(|e| e.to_string())?;
         *loci_guard = discover_loci_root(&path);
     }
-    get_app_config(state)
+    {
+        let mut cfg = state.config.write().map_err(|e| e.to_string())?;
+        cfg.archive_root = path.to_string_lossy().to_string();
+        cfg.setup_complete = true;
+        save_config(&state.config_path, &cfg)?;
+    }
+    snapshot_config(&state)
+}
+
+#[tauri::command]
+fn update_user_preferences(
+    state: State<'_, AppState>,
+    theme: Option<String>,
+    playback_rate: Option<f64>,
+    setup_complete: Option<bool>,
+    last_opened: Option<LastOpenedLesson>,
+) -> Result<AppConfigSnapshot, String> {
+    {
+        let mut cfg = state.config.write().map_err(|e| e.to_string())?;
+        if let Some(t) = theme {
+            if t == "dark" || t == "light" {
+                cfg.theme = t;
+            }
+        }
+        if let Some(rate) = playback_rate {
+            if (0.5..=3.0).contains(&rate) {
+                cfg.playback_rate = rate;
+            }
+        }
+        if let Some(done) = setup_complete {
+            cfg.setup_complete = done;
+        }
+        if let Some(last) = last_opened {
+            cfg.last_opened = Some(last);
+        }
+        save_config(&state.config_path, &cfg)?;
+    }
+    snapshot_config(&state)
 }
 
 #[tauri::command]
@@ -106,6 +185,16 @@ fn list_courses(state: State<'_, AppState>) -> Result<Vec<CourseSummary>, String
 fn get_course(state: State<'_, AppState>, course_id: String) -> Result<CourseManifest, String> {
     let root = state.archive_root.read().map_err(|e| e.to_string())?;
     load_course(&root, &course_id)
+}
+
+#[tauri::command]
+fn get_course_progress(
+    state: State<'_, AppState>,
+    course_id: String,
+) -> Result<CourseProgressSnapshot, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let events = load_events(&root)?;
+    Ok(compute_course_progress(&events, &course_id))
 }
 
 #[tauri::command]
@@ -127,6 +216,17 @@ fn get_quiz(
 ) -> Result<QuizPayload, String> {
     let root = state.archive_root.read().map_err(|e| e.to_string())?;
     read_quiz_file(&root, &course_id, &relative_quiz_path)
+}
+
+#[tauri::command]
+fn get_lesson_quizzes(
+    state: State<'_, AppState>,
+    course_id: String,
+    module_id: String,
+    lesson_id: String,
+) -> Result<Vec<LessonQuizEntry>, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    list_lesson_quizzes(&root, &course_id, &module_id, &lesson_id)
 }
 
 #[tauri::command]
@@ -167,25 +267,53 @@ fn record_event(state: State<'_, AppState>, mut event: LearningEvent) -> Result<
     Ok(compute_streak_summary(&events, Local::now().date_naive()))
 }
 
-/// Build FSRS practice flashcards automatically from every archived graded `quiz.json`
-/// across all courses so Loci characters can quiz the learner right away!
 #[tauri::command]
-fn list_practice_cards(state: State<'_, AppState>) -> Result<Vec<PracticeCard>, String> {
+fn add_custom_flashcard(
+    state: State<'_, AppState>,
+    deck_title: String,
+    front: String,
+    back: String,
+    notes: String,
+) -> Result<usize, String> {
     let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    let events = load_events(&root)?;
+    let deck = add_card_to_deck(&root, &deck_title, &front, &back, &notes)?;
+    Ok(deck.cards.len())
+}
+
+#[tauri::command]
+fn import_deck_file(
+    state: State<'_, AppState>,
+    file_path: String,
+    deck_title: Option<String>,
+) -> Result<DeckImportResult, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    import_anki_text_file(&root, Path::new(file_path.trim()), deck_title.as_deref())
+}
+
+/// Shared helper used by BOTH the Desktop Practice UI (`list_practice_cards`) and the
+/// local companion bridge (`GET /api/v1/practice`) so Godot's 3D Hex Flashcard Totems
+/// receive the exact same due FSRS cards & UDC coordinates as the Desktop App!
+pub fn collect_practice_cards(root: &Path) -> Result<Vec<PracticeCard>, String> {
+    let events = load_events(root)?;
     let memory: HashMap<String, CardMemoryState> = derive_card_states(&events, Utc::now());
-    let courses = anamnesis_core::spec::scan_courses(&root)?;
+    let courses = anamnesis_core::spec::scan_courses(root)?;
+    let summaries = list_course_summaries(root).unwrap_or_default();
+    let udc_by_course: HashMap<String, String> = summaries
+        .into_iter()
+        .filter_map(|s| s.classification.map(|c| (s.id, c.code)))
+        .collect();
     let mut cards = Vec::new();
 
+    // 1. Cards derived from archived course quizzes
     for course in courses {
+        let course_udc = udc_by_course.get(&course.id).cloned().unwrap_or_default();
         for module in &course.modules {
             for lesson in &module.lessons {
-                for asset in &lesson.assets {
-                    if asset.asset_type != "quiz" || asset.status != "archived" || asset.file.is_empty() {
-                        continue;
-                    }
-                    let rel = format!("{}/{}/{}", module.id, lesson.id, asset.file);
-                    let Ok(quiz) = read_quiz_file(&root, &course.id, &rel) else {
+                let Ok(quiz_entries) = list_lesson_quizzes(root, &course.id, &module.id, &lesson.id) else {
+                    continue;
+                };
+                for entry in quiz_entries {
+                    let Some(quiz) = entry.quiz else {
                         continue;
                     };
                     for q in quiz.questions {
@@ -199,11 +327,14 @@ fn list_practice_cards(state: State<'_, AppState>) -> Result<Vec<PracticeCard>, 
                             card_key,
                             course_id: course.id.clone(),
                             course_title: course.title.clone(),
+                            udc_code: course_udc.clone(),
                             lesson_id: lesson_key,
+                            source_type: "quiz".to_string(),
                             question: q.question,
                             answer: q.correct.join(" / "),
                             feedback: q.feedback,
                             is_due: mem.map(|m| m.is_due).unwrap_or(true),
+                            reps: mem.map(|m| m.reps).unwrap_or(0),
                             stability_days: mem.map(|m| m.stability_days).unwrap_or(0.0),
                         });
                     }
@@ -212,41 +343,307 @@ fn list_practice_cards(state: State<'_, AppState>) -> Result<Vec<PracticeCard>, 
         }
     }
 
-    // Show due cards first!
-    cards.sort_by(|a, b| b.is_due.cmp(&a.is_due));
+    // 2. Cards from custom & Anki-imported `<archive_root>/decks/*.deck.json`
+    if let Ok(decks) = list_decks(root) {
+        for deck in decks {
+            for c in deck.cards {
+                let card_key = format!("deck/{}/{}", deck.id, c.id);
+                let mem = memory.get(&card_key);
+                cards.push(PracticeCard {
+                    card_key,
+                    course_id: format!("deck:{}", deck.id),
+                    course_title: deck.title.clone(),
+                    udc_code: "8".to_string(),
+                    lesson_id: "deck".to_string(),
+                    source_type: "deck".to_string(),
+                    question: c.front,
+                    answer: c.back,
+                    feedback: c.notes,
+                    is_due: mem.map(|m| m.is_due).unwrap_or(true),
+                    reps: mem.map(|m| m.reps).unwrap_or(0),
+                    stability_days: mem.map(|m| m.stability_days).unwrap_or(0.0),
+                });
+            }
+        }
+    }
+
+    // Show due cards first, then newer/shorter-stability cards first
+    cards.sort_by(|a, b| {
+        b.is_due
+            .cmp(&a.is_due)
+            .then_with(|| a.stability_days.total_cmp(&b.stability_days))
+    });
     Ok(cards)
+}
+
+/// Build FSRS practice flashcards automatically from:
+///   1. Every archived graded `quiz.json` across all courses (disk-first discovery)
+///   2. Every custom & Anki-imported deck in `<archive_root>/decks/*.deck.json`
+#[tauri::command]
+fn list_practice_cards(state: State<'_, AppState>) -> Result<Vec<PracticeCard>, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    collect_practice_cards(&root)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStatusSnapshot {
+    pub config: NetworkConfig,
+    pub transports: Vec<TransportStatus>,
+    pub iroh: IrohNodeStatus,
+}
+
+#[tauri::command]
+fn get_social_snapshot(state: State<'_, AppState>) -> Result<SocialSnapshot, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    load_social_snapshot(&root)
+}
+
+#[tauri::command]
+fn update_local_identity(
+    state: State<'_, AppState>,
+    display_name: Option<String>,
+    avatar_emoji: Option<String>,
+    share_streaks: Option<bool>,
+    p2p_endpoint: Option<String>,
+) -> Result<SocialSnapshot, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let mut id = load_or_create_identity(&root)?;
+    if let Some(name) = display_name {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            id.display_name = trimmed.to_string();
+        }
+    }
+    if let Some(emoji) = avatar_emoji {
+        let trimmed = emoji.trim();
+        if !trimmed.is_empty() {
+            id.avatar_emoji = trimmed.to_string();
+        }
+    }
+    if let Some(share) = share_streaks {
+        id.share_streaks = share;
+    }
+    if let Some(ep) = p2p_endpoint {
+        id.p2p_endpoint = ep.trim().to_string();
+    }
+    id.updated_at = now_iso();
+    save_identity(&root, &id)?;
+    load_social_snapshot(&root)
+}
+
+#[tauri::command]
+fn add_friend_by_invite(
+    state: State<'_, AppState>,
+    invite_code: String,
+) -> Result<SocialSnapshot, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let card = decode_invite_code(&invite_code)?;
+    upsert_friend_from_card(&root, &card, "invite")?;
+    load_social_snapshot(&root)
+}
+
+#[tauri::command]
+fn remove_friend_by_id(
+    state: State<'_, AppState>,
+    peer_id: String,
+) -> Result<SocialSnapshot, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let _ = remove_friend(&root, peer_id.trim())?;
+    load_social_snapshot(&root)
+}
+
+#[tauri::command]
+fn send_friend_cheer(
+    state: State<'_, AppState>,
+    to_peer_id: String,
+    emoji: String,
+    message: String,
+) -> Result<SocialSnapshot, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let _ = send_cheer(&root, to_peer_id.trim(), &emoji, &message)?;
+    // Best-effort instant encrypted `iroh` P2P delivery (non-blocking!) if friend has an iroh ticket
+    if let Ok(friends) = load_friends(&root) {
+        if let Some(friend) = friends.into_iter().find(|f| f.peer_id == to_peer_id.trim()) {
+            if !friend.iroh_node_id.trim().is_empty() {
+                state.iroh_p2p.trigger_friend_sync_async(
+                    friend.iroh_node_id,
+                    friend.iroh_relay_url,
+                    friend.peer_id,
+                );
+            }
+        }
+    }
+    load_social_snapshot(&root)
+}
+
+#[tauri::command]
+fn get_network_status(state: State<'_, AppState>) -> Result<NetworkStatusSnapshot, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let config = load_network_config(&root);
+    let iroh = state.iroh_p2p.status();
+    let mut transports = probe_all_transports(&config);
+    for t in &mut transports {
+        if t.id == "iroh" {
+            t.reachable = iroh.online;
+            if iroh.enabled && iroh.online {
+                t.summary = if iroh.relay_url.is_empty() {
+                    "Encrypted QUIC P2P online (NAT traversal ready — zero port forwarding or VPN needed).".to_string()
+                } else {
+                    "Encrypted QUIC P2P online with relay fallback — friends can sync from any network!".to_string()
+                };
+            } else if iroh.enabled {
+                t.summary = iroh
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "Starting encrypted iroh QUIC endpoint...".to_string());
+            }
+        }
+    }
+    Ok(NetworkStatusSnapshot {
+        config,
+        transports,
+        iroh,
+    })
+}
+
+#[tauri::command]
+fn save_network_settings(
+    state: State<'_, AppState>,
+    new_config: NetworkConfig,
+) -> Result<NetworkStatusSnapshot, String> {
+    {
+        let root = state.archive_root.read().map_err(|e| e.to_string())?;
+        save_network_config(&root, &new_config)?;
+    }
+    state.iroh_p2p.refresh_from_config();
+    get_network_status(state)
+}
+
+#[tauri::command]
+fn get_udc_wings() -> Vec<UdcEntry> {
+    list_udc_wings()
+}
+
+#[tauri::command]
+fn search_udc(query: String) -> Vec<UdcEntry> {
+    search_udc_catalog(&query)
+}
+
+#[tauri::command]
+fn set_course_udc(
+    state: State<'_, AppState>,
+    course_id: String,
+    code: String,
+    label: String,
+) -> Result<UdcClassification, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let clean_code = normalize_udc_code(&code)?;
+    let clean_label = if label.trim().is_empty() {
+        search_udc_catalog(&clean_code)
+            .into_iter()
+            .next()
+            .map(|e| e.label)
+            .unwrap_or_else(|| format!("UDC {}", clean_code))
+    } else {
+        label.trim().to_string()
+    };
+    let entry = UdcClassification {
+        system: "udc".to_string(),
+        code: clean_code,
+        label: clean_label,
+        relations: Vec::new(),
+    };
+    save_course_classification(&root, course_id.trim(), entry.clone())?;
+    Ok(entry)
+}
+
+#[tauri::command]
+fn list_social_posts(
+    state: State<'_, AppState>,
+    channel: Option<String>,
+) -> Result<Vec<CommunityPost>, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    load_posts(&root, channel.as_deref())
+}
+
+#[tauri::command]
+fn create_social_post(
+    state: State<'_, AppState>,
+    channel: String,
+    text: String,
+    udc_code: Option<String>,
+) -> Result<CommunityPost, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    create_post(&root, &channel, &text, udc_code.as_deref().unwrap_or(""))
+}
+
+#[tauri::command]
+fn sync_direct_peers_now(state: State<'_, AppState>) -> Result<PeerSyncOutcome, String> {
+    state.iroh_p2p.sync_all_friends_blocking()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let archive_path = default_archive_root();
+    let config_path = default_config_path();
+    let cfg = load_config(&config_path);
+    let archive_path = PathBuf::from(&cfg.archive_root);
     let _ = ensure_archive_layout(&archive_path);
     let loci_path = discover_loci_root(&archive_path);
 
     let archive_arc = Arc::new(RwLock::new(archive_path));
     let loci_arc = Arc::new(RwLock::new(loci_path));
+    let config_arc = Arc::new(RwLock::new(cfg));
 
-    // Launch the loopback HTTP bridge (`127.0.0.1:47291`) for Firefox Extension & Godot
-    bridge_server::start_bridge_server(Arc::clone(&archive_arc), Arc::clone(&loci_arc));
+    // Start Level 1 zero-config encrypted `iroh` P2P endpoint (zero open HTTP ports!)
+    let iroh_p2p = IrohP2pHandle::start(Arc::clone(&archive_arc));
+
+    // Launch the loopback-only HTTP bridge (`127.0.0.1:47291`) for Firefox Extension & Godot
+    bridge_server::start_bridge_server(
+        Arc::clone(&archive_arc),
+        Arc::clone(&loci_arc),
+        iroh_p2p.clone(),
+    );
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             archive_root: archive_arc,
             loci_root: loci_arc,
+            config: config_arc,
+            config_path,
+            iroh_p2p,
         })
         .invoke_handler(tauri::generate_handler![
             get_app_config,
             set_archive_root,
+            update_user_preferences,
             list_courses,
             get_course,
+            get_course_progress,
             get_lesson_markdown,
             get_quiz,
+            get_lesson_quizzes,
             resolve_asset_path,
             get_loci_world,
             get_streak_summary,
             record_event,
+            add_custom_flashcard,
+            import_deck_file,
             list_practice_cards,
+            get_social_snapshot,
+            update_local_identity,
+            add_friend_by_invite,
+            remove_friend_by_id,
+            send_friend_cheer,
+            list_social_posts,
+            create_social_post,
+            get_network_status,
+            save_network_settings,
+            sync_direct_peers_now,
+            get_udc_wings,
+            search_udc,
+            set_course_udc,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Anamnesis desktop application");

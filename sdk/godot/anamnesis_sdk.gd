@@ -54,6 +54,23 @@ signal summary_loaded(summary: Dictionary, due_cards_count: int)
 ## `world` keys: characters (Array), locations (Array), storyBeats (Array).
 signal loci_loaded(world: Dictionary)
 
+## Emitted after `fetch_friends()` loads paired friends' streaks & progress
+## (used to render Progress-Resonance Digital Echoes on shared UDC tiles!).
+signal friends_loaded(friends: Array)
+
+## Emitted after `send_cheer()` delivers an accountability cheer to a friend.
+signal cheer_sent(to_peer_id: String)
+
+## Emitted after `fetch_social_posts()` loads the Public Study Feed & Neighborhood Channels.
+signal social_posts_loaded(identity: Dictionary, did_key: String, channels: Array, posts: Array)
+
+## Emitted after `create_social_post()` publishes a post from inside 3D Loci.
+signal social_post_created(post: Dictionary)
+
+## Emitted after `fetch_study_data()` returns archived courses (with UDC codes)
+## and due FSRS flashcards/quiz items for 3D Course Screens & Hex Totems.
+signal study_data_loaded(courses: Array, cards: Array)
+
 ## Emitted after `record_learning_event()` is persisted to `state/events.jsonl`.
 signal event_recorded(accepted_ids: Array)
 
@@ -100,6 +117,65 @@ func fetch_loci_world() -> void:
 	_send_json_request("/api/v1/loci", HTTPClient.METHOD_GET, {}, func(data: Dictionary) -> void:
 		var world: Dictionary = data.get("world", {})
 		loci_loaded.emit(world)
+	)
+
+
+## Fetch paired friends' streak & progress snapshots from the Desktop App so
+## Loci can materialize them as Progress-Resonance Digital Echoes on shared tiles.
+func fetch_friends() -> void:
+	_send_json_request("/api/v1/sidebar", HTTPClient.METHOD_GET, {}, func(data: Dictionary) -> void:
+		var friends: Array = data.get("friends", [])
+		friends_loaded.emit(friends)
+	)
+
+
+## Fetch archived courses (with open UDC codes & progress) and due FSRS flashcards
+## from the Desktop App so Loci can populate Library Course Screens & Hex Totems!
+func fetch_study_data() -> void:
+	_send_json_request("/api/v1/practice", HTTPClient.METHOD_GET, {}, func(data: Dictionary) -> void:
+		var courses: Array = data.get("courses", [])
+		var cards: Array = data.get("cards", [])
+		study_data_loaded.emit(courses, cards)
+	)
+
+
+## Send a 1-click accountability cheer to a paired friend (delivered over iroh P2P
+## automatically if their Desktop App is online!).
+func send_cheer(to_peer_id: String, emoji: String = "🔥", message: String = "Met your echo in Loci — keep going!") -> void:
+	var body: Dictionary = {
+		"toPeerId": to_peer_id,
+		"emoji": emoji,
+		"message": message,
+	}
+	_send_json_request("/api/v1/social/cheer", HTTPClient.METHOD_POST, body, func(_data: Dictionary) -> void:
+		cheer_sent.emit(to_peer_id)
+	)
+
+
+## Fetch the Public Study Feed & Neighborhood Channels from `127.0.0.1:47291`.
+func fetch_social_posts(channel: String = "public") -> void:
+	var q: String = ""
+	if not channel.strip_edges().is_empty():
+		q = "?channel=" + channel.strip_edges().replace("#", "%23").replace(" ", "%20")
+	_send_json_request("/api/v1/social/posts" + q, HTTPClient.METHOD_GET, {}, func(data: Dictionary) -> void:
+		var identity: Dictionary = data.get("identity", {})
+		var did_key: String = str(data.get("didKey", ""))
+		var channels: Array = data.get("channels", [])
+		var posts: Array = data.get("posts", [])
+		social_posts_loaded.emit(identity, did_key, channels, posts)
+	)
+
+
+## Publish a new Public Feed post or Neighborhood Channel message directly from 3D Loci!
+func create_social_post(channel: String, text: String, udc_code: String = "") -> void:
+	var body: Dictionary = {
+		"channel": channel,
+		"text": text,
+		"udcCode": udc_code,
+	}
+	_send_json_request("/api/v1/social/posts", HTTPClient.METHOD_POST, body, func(data: Dictionary) -> void:
+		var post: Dictionary = data.get("post", {})
+		social_post_created.emit(post)
 	)
 
 
@@ -226,7 +302,7 @@ func _send_json_request(
 	on_success: Callable
 ) -> void:
 	var req := HTTPRequest.new()
-	req.timeout = 5.0
+	req.timeout = 12.0
 	add_child(req)
 
 	var url: String = bridge_url.trim_suffix("/") + endpoint

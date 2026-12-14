@@ -37,10 +37,93 @@
   const STORE_EVENTS = 'events';   // keyPath: "id" (append-only SPEC v1.1 LearningEvent log)
 
   // Tracks tabs explicitly opened by background.js for opt-in Google Forms auto-progress
-  // (tabId -> { formId, linkEntry, timerId, finish }). Never affects normal user tabs.
+  // (tabId -> job). Supports child tabs opened when Google Forms' "View score" button
+  // spawns a new tab via `window.open` / `target="_blank"`. Never affects normal user tabs.
   const autoProgressTabs = new Map();
   let autoProgressQueueRunning = false;
   const pendingAutoProgressQueue = [];
+
+  // Persistent background download job state (survives popup close/reopen so learners
+  // can always see active progress and never accidentally trigger duplicate downloads).
+  const ACTIVE_JOB_STORAGE_KEY = 'anamnesis_active_job';
+  let activeDownloadJob = null;
+
+  function broadcastJobState() {
+    if (Spec && Spec.storageSet) {
+      Spec.storageSet(ACTIVE_JOB_STORAGE_KEY, activeDownloadJob).catch(() => {});
+    }
+    if (Spec && Spec.extApi && Spec.extApi.runtime && Spec.extApi.runtime.sendMessage) {
+      try {
+        const p = Spec.extApi.runtime.sendMessage({
+          type: 'JOB_STATE_UPDATED',
+          job: activeDownloadJob
+        });
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) {}
+    }
+  }
+
+  function isJobStale(job) {
+    if (!job || !job.active) return true;
+    const ageMs = Date.now() - Number(job.updatedAt || job.startedAt || 0);
+    return ageMs > 20 * 60 * 1000; // Auto-expire after 20 minutes of zero updates
+  }
+
+  function startDownloadJob(meta) {
+    if (activeDownloadJob && activeDownloadJob.active && !isJobStale(activeDownloadJob)) {
+      return { ok: false, alreadyRunning: true, job: activeDownloadJob };
+    }
+    const now = Date.now();
+    activeDownloadJob = {
+      id: 'job_' + now,
+      active: true,
+      kind: (meta && meta.kind) || 'lesson',
+      tabId: meta && meta.tabId != null ? meta.tabId : null,
+      courseTitle: (meta && meta.courseTitle) || '',
+      label: (meta && meta.label) || 'Downloading...',
+      current: 0,
+      total: (meta && meta.total) || 0,
+      percent: 5,
+      statusText: (meta && meta.statusText) || 'Starting download...',
+      startedAt: now,
+      updatedAt: now,
+      finishedAt: null,
+      resultText: '',
+      isError: false
+    };
+    broadcastJobState();
+    return { ok: true, job: activeDownloadJob };
+  }
+
+  function updateDownloadJob(patch) {
+    if (!activeDownloadJob || !activeDownloadJob.active) return;
+    Object.assign(activeDownloadJob, patch || {}, { updatedAt: Date.now() });
+    broadcastJobState();
+  }
+
+  function finishDownloadJob(resultText, isError) {
+    if (!activeDownloadJob) return;
+    activeDownloadJob.active = false;
+    activeDownloadJob.percent = isError ? activeDownloadJob.percent : 100;
+    activeDownloadJob.finishedAt = Date.now();
+    activeDownloadJob.updatedAt = Date.now();
+    activeDownloadJob.resultText = resultText || activeDownloadJob.statusText || 'Finished.';
+    activeDownloadJob.isError = Boolean(isError);
+    broadcastJobState();
+  }
+
+  /**
+   * Enforce SPEC v1.1 nested quiz folder layout (`quiz_01/quiz.json`, `quiz_02/quiz.json`, ...).
+   * Heals any legacy flat quiz filename (like `02_M1_L1_...quiz.json` or loose `quiz.json`)
+   * so quizzes NEVER land directly loose inside a lesson folder!
+   */
+  function normalizeNestedQuizFile(rawFile, fallbackSlot) {
+    const clean = String(rawFile || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (/^quiz_[a-z0-9_-]+\/quiz\.json$/i.test(clean)) {
+      return clean;
+    }
+    return fallbackSlot || 'quiz_01/quiz.json';
+  }
 
   // Tracks which course lesson each open course tab is currently viewing
   // (tabId -> { courseId, courseTitle, moduleId, moduleTitle, lessonId, lessonTitle, lessonUrl }).
@@ -51,10 +134,32 @@
   // Locks a Google Forms tab to its resolved lesson across viewform -> formResponse -> viewscore
   const tabLessonBindings = new Map();
 
+  // If a Google Forms "View score" button inside an auto-progress tab spawns a child tab,
+  // automatically authorize that child tab under the exact same job so it scrapes & closes cleanly!
+  if (Spec && Spec.extApi && Spec.extApi.tabs && Spec.extApi.tabs.onCreated) {
+    Spec.extApi.tabs.onCreated.addListener((tab) => {
+      if (!tab || tab.id == null || tab.openerTabId == null) return;
+      const parentJob = autoProgressTabs.get(tab.openerTabId);
+      if (parentJob) {
+        parentJob.tabIds.add(tab.id);
+        autoProgressTabs.set(tab.id, parentJob);
+      }
+    });
+  }
+
   if (Spec && Spec.extApi && Spec.extApi.tabs && Spec.extApi.tabs.onRemoved) {
     Spec.extApi.tabs.onRemoved.addListener((tabId) => {
       activeLessonByTab.delete(tabId);
       tabLessonBindings.delete(tabId);
+      const job = autoProgressTabs.get(tabId);
+      if (job) {
+        autoProgressTabs.delete(tabId);
+        job.tabIds.delete(tabId);
+        // Only resolve early if ALL tabs belonging to this job have been closed
+        if (job.tabIds.size === 0 && typeof job.finish === 'function') {
+          job.finish('tab-closed');
+        }
+      }
     });
   }
 
@@ -325,29 +430,97 @@
 
   /**
    * Enqueue linked Google Forms for background auto-progress (`viewform` -> `viewscore`).
-   * Strictly gated behind `settings.autoSubmitGoogleFormsForAnswers === true` (OFF by default).
+   * Deduplicates by quiz slot (`courseId/moduleId/lessonId/quizFile`) so alias keys never
+   * open the same form twice.
    */
   function enqueueAutoProgressForms(entries) {
-    if (!Array.isArray(entries) || entries.length === 0) return;
+    if (!Array.isArray(entries) || entries.length === 0) return 0;
+    let added = 0;
     for (const entry of entries) {
       if (!entry || !entry.externalUrl || !Spec.isGoogleFormsUrl(entry.externalUrl)) continue;
-      const alreadyQueued = pendingAutoProgressQueue.some((e) => e.formId === entry.formId);
-      if (!alreadyQueued) pendingAutoProgressQueue.push(entry);
+      // Never auto-submit feedback, survey, or bug-report forms!
+      if (entry.isFeedback || Spec.isFeedbackOrSurveyText(entry.linkLabel || '')) continue;
+      const slotKey =
+        entry.courseId + '/' + entry.moduleId + '/' + entry.lessonId + '/' + normalizeNestedQuizFile(entry.quizFile);
+      const alreadyQueued = pendingAutoProgressQueue.some(
+        (e) =>
+          e.formId === entry.formId ||
+          (e.courseId + '/' + e.moduleId + '/' + e.lessonId + '/' + normalizeNestedQuizFile(e.quizFile)) === slotKey
+      );
+      if (!alreadyQueued) {
+        pendingAutoProgressQueue.push(Object.assign({}, entry, { quizFile: normalizeNestedQuizFile(entry.quizFile) }));
+        added++;
+      }
     }
-    if (!autoProgressQueueRunning) {
+    if (!autoProgressQueueRunning && pendingAutoProgressQueue.length > 0) {
       drainAutoProgressQueue();
     }
+    return added;
   }
 
   async function drainAutoProgressQueue() {
     autoProgressQueueRunning = true;
+    const ownsJob = !(activeDownloadJob && activeDownloadJob.active);
+    let processed = 0;
+    let gradedCount = 0;
+    let totalInitial = pendingAutoProgressQueue.length;
+
+    if (ownsJob && totalInitial > 0) {
+      startDownloadJob({
+        kind: 'quizzes',
+        label: 'Resuming quiz answer capture...',
+        total: totalInitial,
+        statusText: 'Starting quiz capture (0/' + totalInitial + ')...'
+      });
+    }
+
     try {
       while (pendingAutoProgressQueue.length > 0) {
         // Items in `pendingAutoProgressQueue` were explicitly authorized by the user at
-        // export time, so finish the queued batch even after the UI checkbox auto-resets!
+        // export/resume time, so finish the queued batch even after the checkbox auto-resets!
         const entry = pendingAutoProgressQueue.shift();
-        await runSingleAutoProgressTab(entry, 'auto-submit');
-        await new Promise((r) => setTimeout(r, 500));
+        processed++;
+        const totalNow = Math.max(totalInitial, processed + pendingAutoProgressQueue.length);
+        const pct = totalNow > 0 ? Math.round(((processed - 0.5) / totalNow) * 100) : 50;
+        updateDownloadJob({
+          current: processed,
+          total: totalNow,
+          percent: Math.max(5, Math.min(98, pct)),
+          label: 'Quiz ' + processed + ' of ' + totalNow + ': ' + (entry.lessonTitle || 'Google Form'),
+          statusText:
+            'Quiz ' + processed + ' of ' + totalNow + ': ' + (entry.lessonTitle || 'Google Form') + ' (loading form...)'
+        });
+
+        const res = await runSingleAutoProgressTab(entry, 'auto-submit');
+        if (res && res.status === 'saved-graded') gradedCount++;
+        if (res && (res.status === 'skipped-feedback-form' || res.status === 'saved-ungraded')) {
+          // Remember in LINK_REGISTRY so feedback & ungraded forms show clear badges and aren't retried endlessly
+          const reg = await Spec.getLinkRegistry();
+          let changed = false;
+          for (const [k, item] of Object.entries(reg)) {
+            if (
+              item &&
+              item.courseId === entry.courseId &&
+              item.moduleId === entry.moduleId &&
+              item.lessonId === entry.lessonId &&
+              normalizeNestedQuizFile(item.quizFile) === normalizeNestedQuizFile(entry.quizFile)
+            ) {
+              if (res.status === 'skipped-feedback-form') item.isFeedback = true;
+              if (res.status === 'saved-ungraded') item.ungradedForm = true;
+              reg[k] = item;
+              changed = true;
+            }
+          }
+          if (changed) await Spec.storageSet(Spec.STORAGE_KEYS.LINK_REGISTRY, reg);
+        }
+        if (res && res.status === 'cancelled') break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      if (ownsJob && activeDownloadJob && activeDownloadJob.active) {
+        finishDownloadJob(
+          'Quiz capture finished: ' + gradedCount + '/' + processed + ' quiz(zes) saved with answer keys.',
+          false
+        );
       }
     } finally {
       autoProgressQueueRunning = false;
@@ -365,39 +538,62 @@
    */
   function runSingleAutoProgressTab(entry, mode) {
     const effectiveMode = mode || 'auto-submit';
-    const timeoutMs = effectiveMode === 'snapshot-only' ? 18000 : 45000;
+    const timeoutMs = effectiveMode === 'snapshot-only' ? 25000 : 90000;
+    const normalizedEntry = Object.assign({}, entry, {
+      quizFile: normalizeNestedQuizFile(entry && entry.quizFile)
+    });
 
     return new Promise(async (resolve) => {
       const ext = Spec.extApi;
       if (!ext || !ext.tabs || !ext.tabs.create) return resolve({ ok: false, status: 'tabs-api-unavailable' });
 
-      let tabId = null;
+      const tabIds = new Set();
       let settled = false;
+      let timerId = null;
+
+      const resetWatchdog = () => {
+        if (settled) return;
+        clearTimeout(timerId);
+        timerId = setTimeout(() => cleanup('timeout'), timeoutMs);
+      };
+
       const cleanup = async (status, extra) => {
         if (settled) return;
         settled = true;
-        if (tabId != null && autoProgressTabs.has(tabId)) {
-          const job = autoProgressTabs.get(tabId);
-          clearTimeout(job.timerId);
-          autoProgressTabs.delete(tabId);
+        clearTimeout(timerId);
+        const toClose = Array.from(tabIds);
+        tabIds.clear();
+        for (const tid of toClose) {
+          autoProgressTabs.delete(tid);
           try {
-            await ext.tabs.remove(tabId);
+            await ext.tabs.remove(tid);
           } catch (_) {
-            // Tab may already be closed by the user
+            // Tab may already be closed
           }
         }
         resolve(Object.assign({ ok: true, status: status }, extra || {}));
       };
 
       try {
-        const tab = await ext.tabs.create({ url: entry.externalUrl, active: false });
-        tabId = tab.id;
-        const timerId = setTimeout(() => cleanup('timeout'), timeoutMs);
-        autoProgressTabs.set(tabId, {
+        if (activeDownloadJob && activeDownloadJob.active) {
+          updateDownloadJob({
+            statusText:
+              (activeDownloadJob.label ? activeDownloadJob.label + ' — ' : '') +
+              (effectiveMode === 'auto-submit'
+                ? 'Loading Google Form...'
+                : 'Reading linked quiz...')
+          });
+        }
+        const tab = await ext.tabs.create({ url: normalizedEntry.externalUrl, active: false });
+        tabIds.add(tab.id);
+        resetWatchdog();
+        autoProgressTabs.set(tab.id, {
           mode: effectiveMode,
-          formId: entry.formId,
-          linkEntry: entry,
+          formId: normalizedEntry.formId,
+          linkEntry: normalizedEntry,
+          tabIds: tabIds,
           timerId: timerId,
+          resetWatchdog: resetWatchdog,
           finish: cleanup
         });
       } catch (err) {
@@ -539,7 +735,12 @@
         registryChanged = true;
         continue;
       }
-      const qFile = entry.quizFile || 'quiz_01/quiz.json';
+      const normalizedQuizFile = normalizeNestedQuizFile(entry.quizFile);
+      if (entry.quizFile !== normalizedQuizFile) {
+        entry.quizFile = normalizedQuizFile;
+        registryChanged = true;
+      }
+      const qFile = normalizedQuizFile;
       const relQuizPath = curLessonKey + '/' + qFile;
       if (entry.status === 'archived' && !idbPaths.has(relQuizPath) && (!diskScan.verifyDisk || !diskScan.diskPaths.has(relQuizPath))) {
         entry.status = 'pending';
@@ -556,6 +757,29 @@
         registryChanged = true;
       }
     }
+    // Deduplicate leftover duplicate registry slots for the exact same lesson + externalUrl
+    // (keeping the graded/archived copy and pruning older ungraded duplicates like stale quiz_03)
+    const bestByLessonUrl = new Map();
+    for (const [fid, entry] of Object.entries(registry)) {
+      if (!entry || entry.courseId !== cleanCourseId || !entry.externalUrl) continue;
+      const urlKey = entry.moduleId + '/' + entry.lessonId + '::' + entry.externalUrl.trim().toLowerCase();
+      const prev = bestByLessonUrl.get(urlKey);
+      if (!prev) {
+        bestByLessonUrl.set(urlKey, { fid: fid, entry: entry });
+      } else {
+        const curScore = (entry.graded ? 4 : 0) + (entry.status === 'archived' ? 2 : 0) + (entry.quizFile === 'quiz_01/quiz.json' ? 1 : 0);
+        const prevScore = (prev.entry.graded ? 4 : 0) + (prev.entry.status === 'archived' ? 2 : 0) + (prev.entry.quizFile === 'quiz_01/quiz.json' ? 1 : 0);
+        if (curScore > prevScore) {
+          delete registry[prev.fid];
+          bestByLessonUrl.set(urlKey, { fid: fid, entry: entry });
+          registryChanged = true;
+        } else if (entry.quizFile !== prev.entry.quizFile) {
+          delete registry[fid];
+          registryChanged = true;
+        }
+      }
+    }
+
     if (registryChanged) {
       await Spec.storageSet(Spec.STORAGE_KEYS.LINK_REGISTRY, registry);
     }
@@ -644,7 +868,22 @@
     for (const f of (msg.files || [])) {
       // Skip re-saving persistent course-level images that already exist on disk
       if (isAlreadySavedCourseAsset(f.path, f.externalUrl, f.courseLevel)) continue;
-      const content = f.base64 ? base64ToUint8Array(f.base64) : (f.text || '');
+      let content = f.base64 ? base64ToUint8Array(f.base64) : (f.text || '');
+
+      // Never wipe previously captured answers/explanations if the learner re-downloads
+      // a native Thinkific quiz whose GET API omits answer keys!
+      if (!f.base64 && /(?:^|\/)quiz\.json$|\.quiz\.json$/i.test(f.path) && typeof content === 'string') {
+        try {
+          const prevStored = await idbGet(STORE_FILES, courseId + '/' + f.path);
+          if (prevStored && typeof prevStored.content === 'string') {
+            const mergedQuiz = preserveCapturedQuizAnswers(JSON.parse(content), JSON.parse(prevStored.content));
+            content = JSON.stringify(mergedQuiz, null, 2);
+          }
+        } catch (_) {
+          // Keep incoming content if previous file was unreadable
+        }
+      }
+
       fileRecords.push({
         key: courseId + '/' + f.path,
         courseId: courseId,
@@ -723,9 +962,10 @@
           prev.courseId === entry.courseId &&
           prev.moduleId === entry.moduleId &&
           prev.lessonId === entry.lessonId &&
-          prev.quizFile
+          prev.quizFile &&
+          /^quiz_[a-z0-9_-]+\/quiz\.json$/i.test(String(prev.quizFile))
             ? prev.quizFile
-            : entry.quizFile;
+            : normalizeNestedQuizFile(entry.quizFile);
 
         const mergedEntry = Object.assign({}, prev || {}, entry, {
           quizFile: sameLessonPrevSlot,
@@ -784,11 +1024,14 @@
       }
 
       // 3. Direct URL downloads (non-DRM .mp4 videos, cross-origin PDFs/images, course-level branding)
+      //    Smart resume: skip any video/file that ALREADY exists on disk in this course folder!
       const directList = Array.isArray(msg.directDownloads) ? msg.directDownloads : [];
       for (const item of directList) {
         if (!item || !item.url || !item.path) continue;
         // Skip re-downloading course-level assets (logo, cover, banner) once already archived
         if (isAlreadySavedCourseAsset(item.path, item.url, item.courseLevel)) continue;
+        // Skip re-downloading videos/PDFs/images already present on disk from a previous run
+        if (preflight.verifyDisk && preflight.diskPaths.has(item.path)) continue;
         try {
           await downloadDirectUrlToArchiveDisk(archiveFolder, courseId, item.path, item.url);
           // Polite stagger so Firefox never drops back-to-back downloads
@@ -830,8 +1073,9 @@
           storedPayload && storedPayload.meta && storedPayload.meta.graded && counts.total > 0 && counts.known >= counts.total
         );
 
-        const needsCapture = !storedPayload || (useAutoSubmit && !hasFullAnswers);
-        if (needsCapture) {
+        const isFeedbackEntry = Boolean(entry.isFeedback || Spec.isFeedbackOrSurveyText(entry.linkLabel || ''));
+        const needsCapture = !storedPayload || (useAutoSubmit && !hasFullAnswers && !isFeedbackEntry);
+        if (needsCapture && !(useAutoSubmit && isFeedbackEntry)) {
           entriesToCapture.push(entry);
         } else if (storedPayload) {
           // Already captured in IndexedDB -> ensure `quiz.json` + `quiz.html` exist on disk too!
@@ -949,7 +1193,7 @@
     const preflight = await reconcileCourseArchive(courseId, archiveFolder);
     const record = preflight.record || (await idbGet(STORE_COURSES, courseId));
     // SPEC v1.1 nested lesson layout: `<moduleId>/<lessonId>/<quiz_01/quiz.json>`
-    const quizFile = linkEntry.quizFile || 'quiz_01/quiz.json';
+    const quizFile = normalizeNestedQuizFile(linkEntry.quizFile);
     const relPath = linkEntry.moduleId + '/' + linkEntry.lessonId + '/' + quizFile;
     const htmlRelPath = relPath.replace(/\.json$/i, '.html');
     const incomingGraded = Boolean(payload.meta && payload.meta.graded);
@@ -1078,6 +1322,29 @@
         registryChanged = true;
       }
     }
+    // Deduplicate leftover duplicate registry slots for the exact same lesson + externalUrl
+    // (keeping the graded/archived copy and pruning older ungraded duplicates like stale quiz_03)
+    const bestByLessonUrl = new Map();
+    for (const [fid, entry] of Object.entries(registry)) {
+      if (!entry || entry.courseId !== cleanCourseId || !entry.externalUrl) continue;
+      const urlKey = entry.moduleId + '/' + entry.lessonId + '::' + entry.externalUrl.trim().toLowerCase();
+      const prev = bestByLessonUrl.get(urlKey);
+      if (!prev) {
+        bestByLessonUrl.set(urlKey, { fid: fid, entry: entry });
+      } else {
+        const curScore = (entry.graded ? 4 : 0) + (entry.status === 'archived' ? 2 : 0) + (entry.quizFile === 'quiz_01/quiz.json' ? 1 : 0);
+        const prevScore = (prev.entry.graded ? 4 : 0) + (prev.entry.status === 'archived' ? 2 : 0) + (prev.entry.quizFile === 'quiz_01/quiz.json' ? 1 : 0);
+        if (curScore > prevScore) {
+          delete registry[prev.fid];
+          bestByLessonUrl.set(urlKey, { fid: fid, entry: entry });
+          registryChanged = true;
+        } else if (entry.quizFile !== prev.entry.quizFile) {
+          delete registry[fid];
+          registryChanged = true;
+        }
+      }
+    }
+
     if (registryChanged) {
       await Spec.storageSet(Spec.STORAGE_KEYS.LINK_REGISTRY, registry);
     }
@@ -1118,6 +1385,252 @@
       diskPath: diskPath,
       knownAnswers: answerCounts.known,
       totalGradable: answerCounts.total
+    };
+  }
+
+  /**
+   * Strip Markdown formatting (`**bold**`, `*italic*`, `` `code` ``), leading option
+   * labels (`A. `, `B) `), and collapse whitespace/punctuation so DOM `innerText`
+   * reliably matches Markdown-formatted strings stored inside `quiz.json`.
+   */
+  function normalizePlainMatchText(text) {
+    return String(text || '')
+      .replace(/[*_`~#>]/g, ' ')
+      .replace(/^\s*[A-F]\s*[.)]\s+/i, '')
+      .replace(/\s+/g, ' ')
+      .replace(/[^\p{L}\p{N}\s]/gu, '')
+      .trim()
+      .toLowerCase();
+  }
+
+  /**
+   * Match an incoming native quiz question against a `quiz.json` question array,
+   * trying Thinkific's exact `sourceQuestionId` first, then Markdown-stripped text.
+   */
+  function findMatchingQuizQuestion(questions, questionId, questionText) {
+    const list = Array.isArray(questions) ? questions : [];
+    const wantedId = String(questionId || '').trim();
+    if (wantedId) {
+      const byId = list.find(
+        (q) => q && q.context && String(q.context.sourceQuestionId || '') === wantedId
+      );
+      if (byId) return byId;
+    }
+
+    const rawKey = Spec.normalizeQuestionKey(questionText);
+    const plainKey = normalizePlainMatchText(questionText);
+    if (!plainKey && !rawKey) return null;
+
+    return list.find((q) => {
+      if (!q || q.type === 'context') return false;
+      const qRaw = Spec.normalizeQuestionKey(q.question);
+      const qPlain = normalizePlainMatchText(q.question);
+      if (rawKey && qRaw === rawKey) return true;
+      if (plainKey && qPlain === plainKey) return true;
+      if (plainKey.length >= 10 && qPlain.length >= 10 && (qPlain.includes(plainKey) || plainKey.includes(qPlain))) {
+        return true;
+      }
+      return false;
+    }) || null;
+  }
+
+  /**
+   * Snap captured DOM answer labels onto the exact option strings in `match.options`
+   * (so `quiz.html` and the Desktop `QuizPlayer` recognize them even if Markdown
+   * formatting or leading letter badges differed). Falls back to 0-based indices.
+   */
+  function resolveCanonicalCorrectAnswers(match, rawAnswers, rawIndices) {
+    const options = Array.isArray(match && match.options) ? match.options : [];
+    const resolved = [];
+    const addUnique = (val) => {
+      const clean = String(val || '').trim();
+      if (clean && !resolved.includes(clean)) resolved.push(clean);
+    };
+
+    const incoming = Array.isArray(rawAnswers) ? rawAnswers : [];
+    for (const ans of incoming) {
+      const trimmed = String(ans || '').trim();
+      if (!trimmed) continue;
+      if (options.includes(trimmed)) {
+        addUnique(trimmed);
+        continue;
+      }
+      const normAns = normalizePlainMatchText(trimmed);
+      const exactOpt = options.find((opt) => normalizePlainMatchText(opt) === normAns);
+      if (exactOpt) {
+        addUnique(exactOpt);
+        continue;
+      }
+      const partialOpt = normAns.length >= 3
+        ? options.find((opt) => {
+            const normOpt = normalizePlainMatchText(opt);
+            return normOpt && (normOpt.includes(normAns) || normAns.includes(normOpt));
+          })
+        : null;
+      addUnique(partialOpt || trimmed);
+    }
+
+    // Fallback: if DOM text had unexpected badge noise, use the 0-based choice index
+    if (resolved.length === 0 && Array.isArray(rawIndices) && options.length > 0) {
+      for (const idx of rawIndices) {
+        if (typeof idx === 'number' && idx >= 0 && idx < options.length) {
+          addUnique(options[idx]);
+        }
+      }
+    }
+
+    return resolved;
+  }
+
+  /**
+   * Preserve previously captured answers & teacher explanations when re-saving a
+   * quiz payload (e.g., clicking "Download Current Lesson" again on a Thinkific quiz).
+   */
+  function preserveCapturedQuizAnswers(incomingPayload, prevPayload) {
+    if (!incomingPayload || !Array.isArray(incomingPayload.questions) || !prevPayload || !Array.isArray(prevPayload.questions)) {
+      return incomingPayload;
+    }
+    for (const q of incomingPayload.questions) {
+      if (!q || q.type === 'context') continue;
+      const qId = q.context && q.context.sourceQuestionId ? q.context.sourceQuestionId : '';
+      const prevQ = findMatchingQuizQuestion(prevPayload.questions, qId, q.question);
+      if (!prevQ) continue;
+      if ((!Array.isArray(q.correct) || q.correct.length === 0) && Array.isArray(prevQ.correct) && prevQ.correct.length > 0) {
+        q.correct = resolveCanonicalCorrectAnswers(q, prevQ.correct, []);
+      }
+      if (String(prevQ.feedback || '').trim().length > String(q.feedback || '').trim().length) {
+        q.feedback = prevQ.feedback;
+      }
+    }
+    const counts = Spec.countKnownAnswers(incomingPayload);
+    if (counts.known > 0 && incomingPayload.meta) {
+      incomingPayload.meta.graded = true;
+    }
+    return incomingPayload;
+  }
+
+  /**
+   * Merge a single revealed answer key + explanation from a native Thinkific quiz question
+   * (`#explanation` in the Thinkific Course Player DOM) directly into the archived
+   * `quiz_01/quiz.json` & `quiz_01/quiz.html` on disk!
+   */
+  async function mergeNativeQuizAnswer(msg) {
+    if (!msg || !msg.courseId || (!msg.questionText && !msg.questionId)) {
+      return { ok: false, error: 'Missing course or question context' };
+    }
+    const settings = await Spec.getSettings();
+    const archiveFolder = Spec.sanitizeArchiveFolder(settings.archiveFolder);
+    const courseId = Spec.slugify(msg.courseId, msg.courseId);
+    const quizFile = normalizeNestedQuizFile(msg.quizFile || 'quiz_01/quiz.json');
+    let relPath = (msg.moduleId && msg.lessonId) ? (msg.moduleId + '/' + msg.lessonId + '/' + quizFile) : '';
+
+    let stored = relPath ? await idbGet(STORE_FILES, courseId + '/' + relPath) : null;
+    let payload = null;
+    let match = null;
+
+    if (stored && typeof stored.content === 'string') {
+      try {
+        payload = JSON.parse(stored.content);
+        match = findMatchingQuizQuestion(payload.questions, msg.questionId, msg.questionText);
+      } catch (_) {
+        payload = null;
+      }
+    }
+
+    // Fallback: if the exact module/lesson folder key changed (e.g. legacy `#` in folder name),
+    // search all archived `quiz.json` files inside this course for the matching question!
+    if (!match) {
+      const courseFiles = await idbGetFilesByCourse(courseId);
+      for (const rec of (courseFiles || [])) {
+        if (!rec || typeof rec.content !== 'string' || !/(?:^|\/)quiz\.json$|\.quiz\.json$/i.test(rec.path || '')) {
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(rec.content);
+          const candidate = findMatchingQuizQuestion(parsed.questions, msg.questionId, msg.questionText);
+          if (candidate) {
+            stored = rec;
+            relPath = rec.path;
+            payload = parsed;
+            match = candidate;
+            break;
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (!stored || !payload) {
+      return { ok: false, skipped: true, reason: 'quiz-not-archived-yet' };
+    }
+    if (!match) {
+      return { ok: false, skipped: true, reason: 'question-not-found' };
+    }
+
+    const htmlRelPath = relPath.replace(/\.json$/i, '.html');
+    let changed = false;
+
+    const canonicalCorrect = resolveCanonicalCorrectAnswers(match, msg.correctAnswers, msg.correctIndices);
+    if (canonicalCorrect.length > 0) {
+      const prevSet = new Set((match.correct || []).map((s) => String(s).trim().toLowerCase()));
+      const nextSet = new Set(canonicalCorrect.map((s) => s.toLowerCase()));
+      const same = prevSet.size === nextSet.size && Array.from(nextSet).every((v) => prevSet.has(v));
+      if (!same) {
+        match.correct = canonicalCorrect;
+        changed = true;
+      }
+    }
+
+    const incomingExplanation = String(msg.explanation || '').trim();
+    if (incomingExplanation && incomingExplanation.length > String(match.feedback || '').trim().length) {
+      match.feedback = incomingExplanation;
+      changed = true;
+    }
+
+    const counts = Spec.countKnownAnswers(payload);
+    if (counts.known > 0 && payload.meta && !payload.meta.graded) {
+      payload.meta.graded = true;
+      changed = true;
+    }
+
+    if (!changed) {
+      return {
+        ok: true,
+        changed: false,
+        knownAnswers: counts.known,
+        totalGradable: counts.total,
+        capturedAnswer: canonicalCorrect.length > 0,
+        capturedExplanation: Boolean(incomingExplanation)
+      };
+    }
+
+    const jsonText = JSON.stringify(payload, null, 2);
+    await idbPut(STORE_FILES, Object.assign({}, stored, {
+      content: jsonText,
+      scraperVersion: Spec.ARCHIVE_FORMAT_VERSION,
+      updatedAt: new Date().toISOString()
+    }));
+
+    try {
+      await writeFileToArchiveDisk(archiveFolder, courseId, relPath, jsonText, 'application/json;charset=utf-8');
+      if (settings.includeHtmlQuizzesInZip !== false) {
+        await new Promise((r) => setTimeout(r, 80));
+        await writeFileToArchiveDisk(
+          archiveFolder,
+          courseId,
+          htmlRelPath,
+          Exporter.buildStandaloneQuizHTML(payload),
+          'text/html;charset=utf-8'
+        );
+      }
+    } catch (_) {}
+
+    return {
+      ok: true,
+      changed: true,
+      knownAnswers: counts.known,
+      totalGradable: counts.total,
+      capturedAnswer: canonicalCorrect.length > 0,
+      capturedExplanation: Boolean(incomingExplanation)
     };
   }
 
@@ -1287,14 +1800,15 @@
   async function allocateQuizSlotForLesson(registry, lessonCtx, formId) {
     const hasRealFormId = Boolean(formId && formId !== 'unknown_form');
 
-    // 1. Reuse existing slot if this exact formId is already registered for this lesson
+    // 1. Reuse existing nested slot if this exact formId is already registered for this lesson
     const existingForForm = hasRealFormId && registry[formId];
     if (
       existingForForm &&
       existingForForm.courseId === lessonCtx.courseId &&
       existingForForm.moduleId === lessonCtx.moduleId &&
       existingForForm.lessonId === lessonCtx.lessonId &&
-      existingForForm.quizFile
+      existingForForm.quizFile &&
+      /^quiz_[a-z0-9_-]+\/quiz\.json$/i.test(String(existingForForm.quizFile))
     ) {
       return existingForForm.quizFile;
     }
@@ -1339,7 +1853,7 @@
       const lesson = mod ? (mod.lessons || []).find((l) => l.id === lessonCtx.lessonId) : null;
       if (lesson) {
         for (const a of (lesson.assets || [])) {
-          if (a && a.type === 'quiz' && a.file) {
+          if (a && a.type === 'quiz' && a.file && /^quiz_[a-z0-9_-]+\/quiz\.json$/i.test(String(a.file))) {
             if (hasRealFormId && a.externalUrl && a.externalUrl.includes(formId)) {
               return a.file;
             }
@@ -2002,6 +2516,89 @@
     };
   }
 
+  /**
+   * Build the unified data snapshot for the Firefox Native Sidebar (`sidebar/sidebar.html`).
+   * Pulls full live stats, due FSRS flashcards, courses, Loci companion, and friends'
+   * accountability cards from the Desktop App (`127.0.0.1:47291`) when it is running,
+   * and falls back seamlessly to local extension IndexedDB data when offline!
+   */
+  async function getSidebarSnapshot() {
+    const [settings, localSummary, localCourses, registry] = await Promise.all([
+      Spec.getSettings(),
+      getStreakSummary(),
+      listCoursesSummary(),
+      Spec.getLinkRegistry()
+    ]);
+
+    // Count ungraded Google Form quiz slots still waiting for answer keys
+    const seenSlots = new Set();
+    let pendingQuizzesCount = 0;
+    for (const entry of Object.values(registry || {})) {
+      if (!entry || !entry.courseId || entry.isFeedback || entry.ungradedForm) continue;
+      const slot = entry.courseId + '/' + entry.moduleId + '/' + entry.lessonId + '/' + normalizeNestedQuizFile(entry.quizFile);
+      if (seenSlots.has(slot)) continue;
+      seenSlots.add(slot);
+      if (!entry.graded) pendingQuizzesCount++;
+    }
+
+    // Probe the Desktop App for unified stats + due cards + friends (non-fatal if offline)
+    let desktopSnap = null;
+    if (DesktopBridge && typeof DesktopBridge.fetchSidebarSnapshot === 'function') {
+      const res = await DesktopBridge.fetchSidebarSnapshot(settings).catch(() => null);
+      if (res && res.ok && res.summary) {
+        desktopSnap = res;
+        lastDesktopStatus = {
+          connected: true,
+          channel: res.channel || 'http',
+          appVersion: res.appVersion || '',
+          archiveRoot: res.archiveRoot || '',
+          checkedAt: new Date().toISOString()
+        };
+      } else {
+        lastDesktopStatus = Object.assign({}, lastDesktopStatus || {}, {
+          connected: false,
+          channel: 'offline',
+          checkedAt: new Date().toISOString()
+        });
+      }
+    }
+
+    const completedByCourse = (localSummary.stats && localSummary.stats.completedLessonsByCourse) || {};
+    const fallbackCourses = (localCourses || []).map((c) => ({
+      id: c.id,
+      title: c.title,
+      modulesCount: c.modulesCount || 0,
+      lessonsCount: c.lessonsCount || 0,
+      completedLessons: completedByCourse[c.id] || 0,
+      source: 'local'
+    }));
+
+    // Merge desktop courses (authoritative on disk) with any extension-only entries
+    let courses = fallbackCourses;
+    if (desktopSnap && Array.isArray(desktopSnap.courses) && desktopSnap.courses.length > 0) {
+      const desktopIds = new Set(desktopSnap.courses.map((c) => c.id));
+      courses = desktopSnap.courses.concat(fallbackCourses.filter((c) => !desktopIds.has(c.id)));
+    }
+
+    return {
+      ok: true,
+      source: desktopSnap ? 'desktop' : 'local',
+      desktopConnected: Boolean(desktopSnap),
+      appVersion: (desktopSnap && desktopSnap.appVersion) || '',
+      archiveFolder: Spec.sanitizeArchiveFolder(settings.archiveFolder),
+      archiveRoot: (desktopSnap && desktopSnap.archiveRoot) || ('Downloads/' + Spec.sanitizeArchiveFolder(settings.archiveFolder)),
+      stats: (desktopSnap && desktopSnap.summary) || localSummary.stats,
+      dueCardsCount: desktopSnap ? (desktopSnap.dueCardsCount || 0) : null,
+      totalCardsCount: desktopSnap ? (desktopSnap.totalCardsCount || 0) : null,
+      pendingDesktopSync: localSummary.pendingDesktopSync || 0,
+      pendingQuizzesCount: pendingQuizzesCount,
+      courses: courses,
+      friends: (desktopSnap && Array.isArray(desktopSnap.friends)) ? desktopSnap.friends : [],
+      companion: (desktopSnap && desktopSnap.companion) || null,
+      activeJob: activeDownloadJob && !isJobStale(activeDownloadJob) ? activeDownloadJob : null
+    };
+  }
+
   // ===========================================================================
   // 4C. Dynamic Per-Site Opt-In Tracker Registration (Zero `*://*/*` Required!)
   // ===========================================================================
@@ -2094,6 +2691,8 @@
         }
         case 'CAPTURE_LINKED_QUIZ':
           return handleAsync(captureLinkedQuiz(msg));
+        case 'MERGE_NATIVE_QUIZ_ANSWER':
+          return handleAsync(mergeNativeQuizAnswer(msg));
         case 'RESOLVE_LINK_FOR_FORM':
           return handleAsync(resolveLinkForForm(msg, sender));
         case 'SAVE_STANDALONE_QUIZ':
@@ -2106,6 +2705,19 @@
               ? { active: true, mode: job.mode || 'auto-submit', formId: job.formId, linkEntry: job.linkEntry }
               : { active: false }
           );
+          return false;
+        }
+        case 'AUTO_PROGRESS_STAGE': {
+          const tabId = sender && sender.tab ? sender.tab.id : null;
+          const job = tabId != null ? autoProgressTabs.get(tabId) : null;
+          if (job && typeof job.resetWatchdog === 'function') {
+            job.resetWatchdog();
+          }
+          if (activeDownloadJob && activeDownloadJob.active && msg.stage) {
+            const prefix = activeDownloadJob.label ? activeDownloadJob.label + ' — ' : '';
+            updateDownloadJob({ statusText: prefix + msg.stage });
+          }
+          sendResponse({ ok: true });
           return false;
         }
         case 'AUTO_PROGRESS_COMPLETE': {
@@ -2121,15 +2733,62 @@
           return handleAsync(
             (async () => {
               const settings = await Spec.getSettings();
-              if (!settings.autoSubmitGoogleFormsForAnswers) {
-                return { ok: false, error: 'Enable "Auto-submit quizzes in background" in Settings first.' };
+              if (!msg.authorized && !settings.autoSubmitGoogleFormsForAnswers) {
+                return { ok: false, error: 'Check "Auto-progress to View Score" first.' };
               }
+              if (activeDownloadJob && activeDownloadJob.active && !isJobStale(activeDownloadJob)) {
+                return { ok: false, alreadyRunning: true, error: 'A download or quiz capture job is already running.' };
+              }
+
+              // Pre-flight reconcile affected course(s) against disk so we only fetch
+              // quizzes that are genuinely still missing answers on disk!
+              const archiveFolder = Spec.sanitizeArchiveFolder(settings.archiveFolder);
+              const rawRegistry = await Spec.getLinkRegistry();
+              const courseIds = new Set();
+              Object.values(rawRegistry).forEach((e) => {
+                if (e && e.courseId && (!msg.courseId || e.courseId === msg.courseId)) {
+                  courseIds.add(e.courseId);
+                }
+              });
+              for (const cid of courseIds) {
+                await reconcileCourseArchive(cid, archiveFolder);
+              }
+
+              // Reload healed registry and deduplicate by quiz slot so alias keys never double-run
               const registry = await Spec.getLinkRegistry();
-              const pending = Object.values(registry).filter(
-                (e) => (!msg.courseId || e.courseId === msg.courseId) && !e.graded
+              const bySlot = new Map();
+              for (const entry of Object.values(registry)) {
+                if (!entry || !entry.courseId || !entry.externalUrl) continue;
+                if (msg.courseId && entry.courseId !== msg.courseId) continue;
+                if (!Spec.isGoogleFormsUrl(entry.externalUrl)) continue;
+                const qFile = normalizeNestedQuizFile(entry.quizFile);
+                const slotKey = entry.courseId + '/' + entry.moduleId + '/' + entry.lessonId + '/' + qFile;
+                const prev = bySlot.get(slotKey);
+                // Prefer canonical docs.google.com URL or already-graded record when collapsing aliases
+                if (!prev || (entry.graded && !prev.graded) || (/docs\.google\.com/i.test(entry.externalUrl) && !/docs\.google\.com/i.test(prev.externalUrl || ''))) {
+                  bySlot.set(slotKey, Object.assign({}, entry, { quizFile: qFile }));
+                }
+              }
+
+              // Filter strictly to real quizzes still missing graded answer keys
+              // (skip feedback/survey forms and already-confirmed ungraded forms!)
+              const pending = Array.from(bySlot.values()).filter(
+                (e) =>
+                  !e.graded &&
+                  !e.isFeedback &&
+                  !e.ungradedForm &&
+                  !Spec.isFeedbackOrSurveyText(e.linkLabel || '')
               );
-              enqueueAutoProgressForms(pending);
-              return { ok: true, queued: pending.length };
+              const skippedAlreadyDone = bySlot.size - pending.length;
+
+              // Auto-reset the opt-in toggle back to OFF for safety now that this batch is authorized
+              await Spec.storageSet(
+                Spec.STORAGE_KEYS.SETTINGS,
+                Object.assign({}, settings, { autoSubmitGoogleFormsForAnswers: false })
+              );
+
+              const queued = enqueueAutoProgressForms(pending);
+              return { ok: true, queued: queued, skippedAlreadyDone: skippedAlreadyDone };
             })()
           );
         case 'LIST_COURSES':
@@ -2179,6 +2838,14 @@
           return handleAsync(recordLearningEventsBatch(msg.events || []));
         case 'GET_STREAK_SUMMARY':
           return handleAsync(getStreakSummary());
+        case 'GET_SIDEBAR_SNAPSHOT':
+          return handleAsync(getSidebarSnapshot());
+        case 'SEND_FRIEND_CHEER':
+          return handleAsync(
+            Spec.getSettings().then((settings) =>
+              DesktopBridge.sendFriendCheer(msg.toPeerId, msg.emoji, msg.message, settings)
+            )
+          );
         case 'FLUSH_EVENTS_TO_DESKTOP':
           return handleAsync(flushEventsToDesktop());
         case 'PING_DESKTOP_APP':
@@ -2191,6 +2858,77 @@
           );
         case 'EXPORT_EVENTS_JSONL':
           return handleAsync(writeEventsJsonlToArchiveDisk());
+        case 'GET_ACTIVE_JOB':
+          return handleAsync(
+            (async () => {
+              if (!activeDownloadJob && Spec && Spec.storageGet) {
+                const stored = await Spec.storageGet(ACTIVE_JOB_STORAGE_KEY).catch(() => null);
+                if (stored && !isJobStale(stored)) {
+                  activeDownloadJob = stored;
+                }
+              }
+              if (activeDownloadJob && activeDownloadJob.active && isJobStale(activeDownloadJob)) {
+                activeDownloadJob.active = false;
+              }
+              return {
+                ok: true,
+                job: activeDownloadJob,
+                autoProgressPending: pendingAutoProgressQueue.length + (autoProgressTabs.size > 0 ? 1 : 0)
+              };
+            })()
+          );
+        case 'START_DOWNLOAD_JOB': {
+          const tabId = msg.tabId != null ? msg.tabId : (sender && sender.tab ? sender.tab.id : null);
+          const started = startDownloadJob(Object.assign({}, msg.job || {}, { tabId: tabId }));
+          sendResponse(started);
+          return false;
+        }
+        case 'UPDATE_DOWNLOAD_JOB': {
+          updateDownloadJob(msg.patch || {});
+          sendResponse({ ok: true });
+          return false;
+        }
+        case 'SCAN_PROGRESS': {
+          const pct = msg.total > 0 ? Math.round((msg.current / msg.total) * 100) : 10;
+          updateDownloadJob({
+            current: msg.current || 0,
+            total: msg.total || 0,
+            percent: Math.max(5, Math.min(99, pct)),
+            statusText:
+              'Lesson ' + (msg.current || 0) + ' of ' + (msg.total || 0) +
+              (msg.lessonTitle ? ': ' + msg.lessonTitle : '')
+          });
+          return false;
+        }
+        case 'FINISH_DOWNLOAD_JOB': {
+          finishDownloadJob(msg.resultText, Boolean(msg.isError));
+          sendResponse({ ok: true, job: activeDownloadJob });
+          return false;
+        }
+        case 'CANCEL_DOWNLOAD_JOB':
+          return handleAsync(
+            (async () => {
+              // 1. Cancel any active Thinkific tab scan
+              const targetTabId = (activeDownloadJob && activeDownloadJob.tabId) || msg.tabId;
+              if (targetTabId != null && Spec.extApi && Spec.extApi.tabs && Spec.extApi.tabs.sendMessage) {
+                try {
+                  await Spec.extApi.tabs.sendMessage(targetTabId, { type: 'THINKIFIC_CANCEL_SCAN' });
+                } catch (_) {}
+              }
+              // 2. Drain queued Google Forms auto-progress tabs too
+              pendingAutoProgressQueue.length = 0;
+              const activeJobs = new Set(autoProgressTabs.values());
+              for (const j of activeJobs) {
+                if (j && typeof j.finish === 'function') {
+                  j.finish('cancelled');
+                }
+              }
+              if (activeDownloadJob && activeDownloadJob.active) {
+                finishDownloadJob('Download cancelled.', false);
+              }
+              return { ok: true };
+            })()
+          );
         case 'GET_TRACKED_SITES':
           return handleAsync(getTrackedSites().then((sites) => ({ ok: true, trackedSites: sites })));
         case 'SET_SITE_TRACKING':

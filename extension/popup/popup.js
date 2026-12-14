@@ -351,17 +351,64 @@
   }
 
   function setThinkificButtonsDisabled(disabled) {
-    $('btn-archive-lesson').disabled = disabled;
-    $('btn-scan-full').disabled = disabled;
-    $('btn-scan-syllabus').disabled = disabled;
+    if ($('btn-archive-lesson')) $('btn-archive-lesson').disabled = disabled;
+    if ($('btn-scan-full')) $('btn-scan-full').disabled = disabled;
+    if ($('btn-scan-syllabus')) $('btn-scan-syllabus').disabled = disabled;
+  }
+
+  /**
+   * Synchronize the popup progress box & download buttons with `background.js`'s
+   * persistent `activeDownloadJob` so closing and reopening the popup NEVER hides
+   * active work or lets the learner accidentally trigger a duplicate download!
+   */
+  function applyActiveJobUi(job, showRecentCompletion) {
+    const box = $('scan-progress-box');
+    const txt = $('scan-progress-text');
+    const fill = $('scan-progress-fill');
+
+    if (job && job.active) {
+      setThinkificButtonsDisabled(true);
+      if (box) box.classList.remove('hidden');
+      if (txt) txt.textContent = job.statusText || job.label || 'Working in background...';
+      if (fill) fill.style.width = Math.max(5, Math.min(99, Number(job.percent || 10))) + '%';
+      return;
+    }
+
+    setThinkificButtonsDisabled(false);
+    if (box) box.classList.add('hidden');
+    if (
+      showRecentCompletion &&
+      job &&
+      !job.active &&
+      job.resultText &&
+      job.finishedAt &&
+      Date.now() - Number(job.finishedAt) < 5 * 60 * 1000
+    ) {
+      showToast('page-toast', job.resultText, Boolean(job.isError));
+    }
+  }
+
+  async function syncActiveJobFromBackground(showRecentCompletion) {
+    const res = await Spec.sendRuntimeMessage({ type: 'GET_ACTIVE_JOB' });
+    if (res && res.ok) {
+      applyActiveJobUi(res.job || null, showRecentCompletion);
+    }
+  }
+
+  let autoSubmitArmed = false;
+
+  /** Keep both Auto-Progress checkboxes & the Resume button synced in memory (never left armed across sessions!). */
+  function setAutoSubmitArmed(armed) {
+    autoSubmitArmed = Boolean(armed);
+    if ($('opt-auto-submit-quick')) $('opt-auto-submit-quick').checked = autoSubmitArmed;
+    if ($('opt-auto-submit')) $('opt-auto-submit').checked = autoSubmitArmed;
+    if ($('btn-auto-submit-forms')) $('btn-auto-submit-forms').classList.toggle('hidden', !autoSubmitArmed);
   }
 
   /** Reset the opt-in View Score auto-progress toggle back to OFF after an export so nobody leaves it on by mistake. */
   async function resetAutoSubmitToggleAfterExport() {
+    setAutoSubmitArmed(false);
     await savePartialSettings({ autoSubmitGoogleFormsForAnswers: false });
-    if ($('opt-auto-submit-quick')) $('opt-auto-submit-quick').checked = false;
-    if ($('opt-auto-submit')) $('opt-auto-submit').checked = false;
-    if ($('btn-auto-submit-forms')) $('btn-auto-submit-forms').classList.add('hidden');
   }
 
   function bindThinkificButtons() {
@@ -376,7 +423,7 @@
       showToast('page-toast', 'Downloading lesson files & linked quizzes into your archive folder...');
       try {
         const settings = await Spec.getSettings();
-        const useAutoSubmit = Boolean(settings.autoSubmitGoogleFormsForAnswers);
+        const useAutoSubmit = Boolean(autoSubmitArmed);
         // Immediately auto-reset the checkbox back to OFF for safety after capturing the flag
         if (useAutoSubmit) {
           await resetAutoSubmitToggleAfterExport();
@@ -393,6 +440,8 @@
         if (res && res.ok) {
           const parts = [];
           if (res.videosQueued) parts.push(res.videosQueued + ' video');
+          if (res.pdfsSaved) parts.push(res.pdfsSaved + ' PDF(s)');
+          if (res.nativeQuizzesSaved) parts.push(res.nativeQuizzesSaved + ' native quiz(zes)');
           if (res.imagesSaved) parts.push(res.imagesSaved + ' image(s)');
           if (res.hasTranscript) parts.push('transcript');
           if (res.gformsLinked) {
@@ -419,7 +468,7 @@
           showToast('page-toast', 'Download failed: ' + ((res && res.error) || 'Unknown error'), true);
         }
       } finally {
-        setThinkificButtonsDisabled(false);
+        await syncActiveJobFromBackground(false);
       }
     });
 
@@ -433,7 +482,7 @@
 
       try {
         const settings = await Spec.getSettings();
-        const useAutoSubmit = Boolean(settings.autoSubmitGoogleFormsForAnswers);
+        const useAutoSubmit = Boolean(autoSubmitArmed);
         // Immediately auto-reset the checkbox back to OFF for safety after capturing the flag
         if (useAutoSubmit) {
           await resetAutoSubmitToggleAfterExport();
@@ -453,7 +502,9 @@
             (res.cancelled ? 'Stopped early: ' : 'Course downloaded to Downloads/' + (res.diskPath || '') + ': ') +
               res.lessonsArchived + '/' + res.lessonsTotal + ' lessons, ' +
               res.videosQueued + ' video(s), ' +
+              (res.pdfsSaved ? res.pdfsSaved + ' PDF(s), ' : '') +
               res.imagesSaved + ' image(s), ' +
+              (res.nativeQuizzesSaved ? res.nativeQuizzesSaved + ' Thinkific quiz(zes), ' : '') +
               res.gformsLinked + ' linked quiz(zes)' +
               (res.drmCount ? ' (' + res.drmCount + ' DRM video skipped)' : '') + '.'
           );
@@ -461,8 +512,7 @@
           showToast('page-toast', 'Course download failed: ' + ((res && res.error) || 'Unknown error'), true);
         }
       } finally {
-        $('scan-progress-box').classList.add('hidden');
-        setThinkificButtonsDisabled(false);
+        await syncActiveJobFromBackground(false);
       }
     });
 
@@ -487,9 +537,11 @@
     });
 
     $('btn-cancel-scan').addEventListener('click', async () => {
-      if (!activeTab) return;
-      await sendTabMessage(activeTab.id, { type: 'THINKIFIC_CANCEL_SCAN' });
-      $('scan-progress-text').textContent = 'Stopping...';
+      if ($('scan-progress-text')) $('scan-progress-text').textContent = 'Stopping...';
+      await Spec.sendRuntimeMessage({
+        type: 'CANCEL_DOWNLOAD_JOB',
+        tabId: activeTab ? activeTab.id : null
+      });
     });
 
     // Per-site opt-in automatic streak & completion tracking (requests permission ONLY for this origin!)
@@ -672,11 +724,7 @@
     $('opt-include-html').checked = Boolean(settings.includeHtmlQuizzesInZip);
     if ($('opt-track-streaks')) $('opt-track-streaks').checked = settings.trackActivityForStreaks !== false;
     if ($('opt-sync-events-disk')) $('opt-sync-events-disk').checked = settings.syncEventsToDiskFile !== false;
-    $('opt-auto-submit').checked = Boolean(settings.autoSubmitGoogleFormsForAnswers);
-    if ($('opt-auto-submit-quick')) {
-      $('opt-auto-submit-quick').checked = Boolean(settings.autoSubmitGoogleFormsForAnswers);
-    }
-    $('btn-auto-submit-forms').classList.toggle('hidden', !settings.autoSubmitGoogleFormsForAnswers);
+    setAutoSubmitArmed(autoSubmitArmed);
 
     // Render Desktop App & Streak Sync summary
     if (streakRes && streakRes.stats && $('desktop-stats-summary') && $('desktop-badges')) {
@@ -725,7 +773,18 @@
       });
     }
 
-    const entries = Object.values(registry || {});
+    // Deduplicate alias keys (e.g. `short_*` + canonical `1FAIpQL*` pointing to the exact same quiz slot)
+    const bySlot = new Map();
+    Object.values(registry || {}).forEach((entry) => {
+      if (!entry || !entry.courseId) return;
+      const slotKey = entry.courseId + '/' + entry.moduleId + '/' + entry.lessonId + '/' + (entry.quizFile || 'quiz_01/quiz.json');
+      const prev = bySlot.get(slotKey);
+      if (!prev || (entry.graded && !prev.graded) || (entry.status === 'archived' && prev.status !== 'archived')) {
+        bySlot.set(slotKey, entry);
+      }
+    });
+
+    const entries = Array.from(bySlot.values());
     if (entries.length === 0) {
       empty.classList.remove('hidden');
       return;
@@ -750,6 +809,10 @@
       badges.className = 'badge-row';
       if (entry.status === 'archived' && entry.graded) {
         badges.appendChild(makeBadge('Answers Saved', 'ok'));
+      } else if (entry.isFeedback) {
+        badges.appendChild(makeBadge('Feedback / Survey (Skipped)', ''));
+      } else if (entry.status === 'archived' && entry.ungradedForm) {
+        badges.appendChild(makeBadge('Saved (Ungraded Form)', 'ok'));
       } else if (entry.status === 'archived') {
         badges.appendChild(makeBadge('Questions Saved (Take for Answers)', 'warn'));
       } else {
@@ -793,12 +856,16 @@
     });
 
     $('btn-auto-submit-forms').addEventListener('click', async () => {
-      const res = await Spec.sendRuntimeMessage({ type: 'RUN_AUTO_PROGRESS_FORMS' });
+      if (!autoSubmitArmed) return;
+      await resetAutoSubmitToggleAfterExport();
+      const res = await Spec.sendRuntimeMessage({ type: 'RUN_AUTO_PROGRESS_FORMS', authorized: true });
       if (res && res.ok) {
+        await syncActiveJobFromBackground(false);
+        const skippedNote = res.skippedAlreadyDone > 0 ? ' (skipped ' + res.skippedAlreadyDone + ' already done)' : '';
         showToast(
           'bridge-toast',
           res.queued > 0
-            ? 'Auto-capturing ' + res.queued + ' quiz(zes) in hidden background tabs...'
+            ? 'Resuming answer capture for ' + res.queued + ' remaining quiz(zes)' + skippedNote + '...'
             : 'All linked quizzes already have answers saved!'
         );
       } else {
@@ -817,37 +884,29 @@
       showToast('bridge-toast', 'Archive folder updated to Downloads/' + folder + '/courses/');
     });
 
-    const syncAutoSubmitToggle = async (enabled, toastElId) => {
-      const updated = await savePartialSettings({ autoSubmitGoogleFormsForAnswers: Boolean(enabled) });
-      if ($('opt-auto-submit')) $('opt-auto-submit').checked = Boolean(updated.autoSubmitGoogleFormsForAnswers);
-      if ($('opt-auto-submit-quick')) $('opt-auto-submit-quick').checked = Boolean(updated.autoSubmitGoogleFormsForAnswers);
-      if ($('btn-auto-submit-forms')) {
-        $('btn-auto-submit-forms').classList.toggle('hidden', !updated.autoSubmitGoogleFormsForAnswers);
-      }
+    const syncAutoSubmitToggle = (enabled, toastElId) => {
+      setAutoSubmitArmed(Boolean(enabled));
       if (toastElId) {
         showToast(
           toastElId,
-          updated.autoSubmitGoogleFormsForAnswers
-            ? 'Auto-progress to View Score enabled (will capture answer keys on download).'
+          autoSubmitArmed
+            ? 'Auto-progress armed for your next action (will auto-reset to OFF immediately after).'
             : 'Auto-progress to View Score turned off (read-only quiz capture).'
         );
       }
     };
 
     const saveToggles = async () => {
-      const updated = await savePartialSettings({
+      await savePartialSettings({
         downloadVideosAutomatically: $('opt-download-videos').checked,
         autoCaptureLinkedForms: $('opt-auto-capture').checked,
         bundlePdfsInZip: $('opt-bundle-pdfs').checked,
         includeHtmlQuizzesInZip: $('opt-include-html').checked,
         trackActivityForStreaks: $('opt-track-streaks') ? $('opt-track-streaks').checked : true,
         syncEventsToDiskFile: $('opt-sync-events-disk') ? $('opt-sync-events-disk').checked : true,
-        autoSubmitGoogleFormsForAnswers: $('opt-auto-submit').checked
+        // Never persist auto-submit as true across popup sessions!
+        autoSubmitGoogleFormsForAnswers: false
       });
-      if ($('opt-auto-submit-quick')) {
-        $('opt-auto-submit-quick').checked = Boolean(updated.autoSubmitGoogleFormsForAnswers);
-      }
-      $('btn-auto-submit-forms').classList.toggle('hidden', !updated.autoSubmitGoogleFormsForAnswers);
       showToast('bridge-toast', 'Settings saved.');
     };
 
@@ -857,7 +916,9 @@
     $('opt-include-html').addEventListener('change', saveToggles);
     if ($('opt-track-streaks')) $('opt-track-streaks').addEventListener('change', saveToggles);
     if ($('opt-sync-events-disk')) $('opt-sync-events-disk').addEventListener('change', saveToggles);
-    $('opt-auto-submit').addEventListener('change', saveToggles);
+    $('opt-auto-submit').addEventListener('change', () => {
+      syncAutoSubmitToggle($('opt-auto-submit').checked, 'bridge-toast');
+    });
     if ($('opt-auto-submit-quick')) {
       $('opt-auto-submit-quick').addEventListener('change', () => {
         syncAutoSubmitToggle($('opt-auto-submit-quick').checked, 'page-toast');
@@ -913,6 +974,23 @@
         }
       });
     }
+
+    // One-click Firefox Native Sidebar toggle in the popup header
+    if ($('btn-open-sidebar')) {
+      $('btn-open-sidebar').addEventListener('click', async () => {
+        try {
+          if (ext && ext.sidebarAction && ext.sidebarAction.toggle) {
+            await ext.sidebarAction.toggle();
+            window.close();
+          } else if (ext && ext.sidebarAction && ext.sidebarAction.open) {
+            await ext.sidebarAction.open();
+            window.close();
+          }
+        } catch (_) {
+          // Non-fatal if browser doesn't expose sidebarAction
+        }
+      });
+    }
   }
 
   // ===========================================================================
@@ -921,11 +999,17 @@
 
   if (ext && ext.runtime && ext.runtime.onMessage) {
     ext.runtime.onMessage.addListener((msg) => {
-      if (msg && msg.type === 'SCAN_PROGRESS') {
+      if (!msg) return;
+      if (msg.type === 'JOB_STATE_UPDATED') {
+        applyActiveJobUi(msg.job || null, true);
+      } else if (msg.type === 'SCAN_PROGRESS') {
         const pct = msg.total > 0 ? Math.round((msg.current / msg.total) * 100) : 0;
-        $('scan-progress-text').textContent =
-          'Lesson ' + msg.current + ' of ' + msg.total + ': ' + (msg.lessonTitle || '');
-        $('scan-progress-fill').style.width = pct + '%';
+        if ($('scan-progress-box')) $('scan-progress-box').classList.remove('hidden');
+        if ($('scan-progress-text')) {
+          $('scan-progress-text').textContent =
+            'Lesson ' + msg.current + ' of ' + msg.total + ': ' + (msg.lessonTitle || '');
+        }
+        if ($('scan-progress-fill')) $('scan-progress-fill').style.width = pct + '%';
       }
     });
   }
@@ -941,15 +1025,19 @@
       Spec.getSettings(),
       refreshHostPermissionStatus()
     ]);
+    // Safety: always start with Auto-Progress UNCHECKED when opening the popup
+    setAutoSubmitArmed(false);
+    if (settings.autoSubmitGoogleFormsForAnswers) {
+      await savePartialSettings({ autoSubmitGoogleFormsForAnswers: false });
+    }
     if (!settings.archiveSetupComplete) {
       showOnboarding(settings.archiveFolder);
     } else {
-      if ($('opt-auto-submit-quick')) {
-        $('opt-auto-submit-quick').checked = Boolean(settings.autoSubmitGoogleFormsForAnswers);
-      }
       showMainView(settings.archiveFolder);
       refreshStreakStrip();
-      inspectCurrentTab();
+      await inspectCurrentTab();
+      // Restore any in-flight or just-finished background download after inspecting the tab
+      await syncActiveJobFromBackground(true);
     }
   }
 

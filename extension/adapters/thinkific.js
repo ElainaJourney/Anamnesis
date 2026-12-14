@@ -460,34 +460,123 @@
     return Array.from(found.values());
   }
 
-  /** Find all PDF or attachment download URLs inside lesson HTML and/or DOM. */
-  function extractPdfsFromHtmlAndDom(htmlString, domRoot, baseUrl) {
+  /**
+   * Find all PDF or attachment download URLs inside lesson HTML, serialized API JSON,
+   * structured Thinkific attachment objects, and/or the live DOM.
+   */
+  function extractPdfsFromHtmlAndDom(htmlString, domRoot, baseUrl, apiPayload) {
     const found = new Map();
 
-    const addPdf = (rawUrl, label) => {
-      if (!rawUrl) return;
-      let abs = rawUrl;
+    const addPdf = (rawUrl, label, forceAccept) => {
+      if (!rawUrl || typeof rawUrl !== 'string') return;
+      const cleaned = rawUrl.replace(/\\\//g, '/').replace(/&amp;/g, '&').trim();
+      if (!cleaned || cleaned.startsWith('javascript:') || cleaned.startsWith('mailto:')) return;
+      let abs = cleaned;
       try {
-        abs = new URL(rawUrl, baseUrl || window.location.href).href;
+        abs = new URL(cleaned, baseUrl || window.location.href).href;
       } catch (_) {}
-      if (!/\.pdf(\?|$|#)/i.test(abs) && !/\/downloads?\//i.test(abs)) return;
+
+      // Unwrap PDF.js viewer iframes (e.g. `viewer.html?file=https%3A%2F%2F...%2Fworksheet.pdf`)
+      try {
+        const parsed = new URL(abs);
+        const embeddedFile = parsed.searchParams.get('file');
+        if (embeddedFile && /^https?:\/\//i.test(embeddedFile)) {
+          abs = embeddedFile;
+        }
+      } catch (_) {}
+
+      const looksLikePdfOrDownload =
+        Boolean(forceAccept) ||
+        /\.pdf(\?|$|#)/i.test(abs) ||
+        /\/downloads?\//i.test(abs) ||
+        /\/file_uploads\//i.test(abs) ||
+        /\/attachments\//i.test(abs);
+      if (!looksLikePdfOrDownload) return;
+      // Ignore images/videos/captions that happen to live under `/file_uploads/`
+      if (/\.(png|jpe?g|webp|gif|svg|mp4|m4v|webm|m3u8|vtt|srt|js|css)(\?|$|#)/i.test(abs)) return;
+
       if (!found.has(abs)) {
-        const cleanLabel = (label || '').trim() || decodeURIComponent(abs.split('/').pop().split('?')[0] || 'document.pdf');
+        let fallbackName = 'document.pdf';
+        try {
+          fallbackName = decodeURIComponent(new URL(abs).pathname.split('/').pop() || 'document.pdf');
+        } catch (_) {}
+        const rawLabel = String(label || '').trim();
+        // If anchor text is generic ("Click here to download the workbook"), prefer the real PDF filename from the URL
+        const isGenericLabel = !rawLabel || /^(click\s+here|download(\s+the|\s+this|\s+here|\s+now)?|here|link|pdf|workbook|worksheet)\b/i.test(rawLabel);
+        const cleanLabel = (!isGenericLabel ? rawLabel : (/\.pdf$/i.test(fallbackName) ? fallbackName : (rawLabel || fallbackName)));
         found.set(abs, { url: abs, label: cleanLabel });
       }
     };
 
-    if (htmlString) {
-      const pdfRe = /https?:\/\/[^\s"'<>)]+\.pdf(?:\?[^\s"'<>)]*)?/gi;
-      let m;
-      while ((m = pdfRe.exec(htmlString)) !== null) addPdf(m[0], '');
+    // 1. Inspect structured Thinkific API attachment/PDF fields when available
+    if (apiPayload && typeof apiPayload === 'object') {
+      const scanAttachmentList = (list) => {
+        if (!Array.isArray(list)) return;
+        for (const item of list) {
+          if (!item) continue;
+          if (typeof item === 'string') {
+            addPdf(item, '', true);
+          } else if (typeof item === 'object') {
+            const u = item.download_url || item.file_url || item.pdf_url || item.url || item.source_url || item.src || item.link;
+            const lbl = item.label || item.name || item.title || item.filename || item.file_name || '';
+            if (u) addPdf(u, lbl, true);
+          }
+        }
+      };
+
+      const containers = [
+        apiPayload,
+        apiPayload.lesson,
+        apiPayload.content,
+        apiPayload.pdf,
+        apiPayload.download,
+        apiPayload.multimedia
+      ].filter((c) => c && typeof c === 'object');
+
+      for (const obj of containers) {
+        scanAttachmentList(obj.download_files);
+        scanAttachmentList(obj.downloadable_files);
+        scanAttachmentList(obj.downloadables);
+        scanAttachmentList(obj.downloads);
+        scanAttachmentList(obj.attachments);
+        scanAttachmentList(obj.files);
+        scanAttachmentList(obj.resources);
+        if (obj.pdf_url) addPdf(obj.pdf_url, obj.name || obj.title || 'document.pdf', true);
+        if (obj.file_url) addPdf(obj.file_url, obj.name || obj.title || 'document.pdf', true);
+        if (obj.download_url) addPdf(obj.download_url, obj.name || obj.title || 'document.pdf', true);
+        // Dedicated Thinkific PDF/Download lesson object (`apiPayload.pdf.url` / `apiPayload.download.url`)
+        if ((obj === apiPayload.pdf || obj === apiPayload.download) && (obj.url || obj.source_url || obj.src)) {
+          addPdf(obj.url || obj.source_url || obj.src, obj.name || obj.title || 'document.pdf', true);
+        }
+      }
     }
 
+    // 2. Scan raw HTML / serialized API JSON (unescaping `\/` slashes & `&amp;`)
+    if (htmlString) {
+      const normalized = String(htmlString).replace(/\\\//g, '/').replace(/&amp;/g, '&');
+      const pdfRe = /https?:\/\/[^\s"'<>\\)]+(?:\.pdf|\/file_uploads\/[^\s"'<>\\)]+|\/downloads\/[^\s"'<>\\)]+)(?:\?[^\s"'<>\\)]*)?/gi;
+      let m;
+      while ((m = pdfRe.exec(normalized)) !== null) {
+        addPdf(m[0].replace(/[.,;]+$/, ''), '', false);
+      }
+    }
+
+    // 3. Scan live DOM links, download buttons, and embedded PDF/PDF.js viewers (skipping sidebar/footer chrome)
     if (domRoot) {
       domRoot.querySelectorAll('a[href], iframe[src], embed[src], object[data]').forEach((el) => {
+        if (el.closest('footer, nav, [class*="chapters-menu"], [class*="sidebar"], [class*="course-player__footer"]')) {
+          return;
+        }
         const u = el.getAttribute('href') || el.getAttribute('src') || el.getAttribute('data') || '';
-        const isDownload = el.hasAttribute('download') || /\.pdf(\?|$|#)/i.test(u);
-        if (isDownload) addPdf(u, el.textContent || el.getAttribute('title') || '');
+        const isDownload =
+          el.hasAttribute('download') ||
+          /\.pdf(\?|$|#)/i.test(u) ||
+          /\/downloads?\//i.test(u) ||
+          /\/file_uploads\//i.test(u) ||
+          /[?&]file=[^&]+\.pdf/i.test(u);
+        if (isDownload) {
+          addPdf(u, el.textContent || el.getAttribute('title') || el.getAttribute('download') || '', el.hasAttribute('download'));
+        }
       });
     }
 
@@ -929,44 +1018,158 @@
   // 5. Native Thinkific Quiz & Lesson API Helpers
   // ===========================================================================
 
-  /** Convert a Thinkific `/api/course_player/v2/quizzes/<id>` response into SPEC v1.0 `*.quiz.json`. */
+  /**
+   * Determine whether a Thinkific quiz choice is marked correct in the API payload.
+   * Thinkific's Course Player v2 API returns one of:
+   *   - Boolean `correct` / `is_correct` / `credited`
+   *   - Matching ID inside `question.correct_choice_ids`
+   *   - Base64-encoded `choice.credited` token wrapping `"true"`/`"false"` in random
+   *     digits (e.g., `atob("ODl0cnVlNzI=") -> "89true72"`, `atob("NDlmYWxzZTIy") -> "49false22"`).
+   */
+  function isThinkificChoiceCorrect(choice, correctIdSet) {
+    if (!choice) return false;
+    if (choice.correct === true || choice.is_correct === true || choice.credited === true) {
+      return true;
+    }
+    if (correctIdSet && correctIdSet.has(String(choice.id))) {
+      return true;
+    }
+    if (typeof choice.credited === 'string' && choice.credited.trim()) {
+      const raw = choice.credited.trim();
+      if (/^\d*true\d*$/i.test(raw)) return true;
+      if (/^\d*false\d*$/i.test(raw)) return false;
+      try {
+        const decoded = atob(raw).trim();
+        if (/^\d*true\d*$/i.test(decoded)) return true;
+        if (/^\d*false\d*$/i.test(decoded)) return false;
+      } catch (_) {
+        // Ignore malformed Base64 strings
+      }
+    }
+    return false;
+  }
+
+  /** Convert a Thinkific `/api/course_player/v2/quizzes/<id>` response into SPEC v1.1 `quiz.json`. */
   function parseThinkificQuizPayload(quizData, meta) {
+    if (!quizData || typeof quizData !== 'object') return null;
+
     const questionsRaw =
-      (quizData && (quizData.questions || (quizData.quiz && quizData.quiz.questions))) || [];
+      quizData.questions ||
+      (quizData.quiz && quizData.quiz.questions) ||
+      (quizData.survey && quizData.survey.questions) ||
+      [];
     if (!Array.isArray(questionsRaw) || questionsRaw.length === 0) return null;
 
-    const choicesAll = Array.isArray(quizData.choices) ? quizData.choices : [];
-    const questions = questionsRaw.map((q) => {
-      const qChoices = Array.isArray(q.choices)
-        ? q.choices
-        : choicesAll.filter((c) => String(c.question_id) === String(q.id));
+    const choicesAll = Array.isArray(quizData.choices)
+      ? quizData.choices
+      : (Array.isArray(quizData.answers) ? quizData.answers : []);
+    const choiceById = new Map();
+    choicesAll.forEach((c) => {
+      if (c && c.id != null) choiceById.set(String(c.id), c);
+    });
 
-      const options = qChoices
-        .map((c) => Md.htmlToMarkdown(c.text || c.body || c.label || ''))
+    // Respect `quiz.question_ids` ordering if present, else `position`
+    const sortedQuestions = [...questionsRaw];
+    const orderIds = quizData.quiz && Array.isArray(quizData.quiz.question_ids)
+      ? quizData.quiz.question_ids.map(String)
+      : null;
+    if (orderIds && orderIds.length > 0) {
+      sortedQuestions.sort((a, b) => {
+        const ia = orderIds.indexOf(String(a.id));
+        const ib = orderIds.indexOf(String(b.id));
+        return (ia === -1 ? 9999 : ia) - (ib === -1 ? 9999 : ib);
+      });
+    } else {
+      sortedQuestions.sort((a, b) => (a.position || 0) - (b.position || 0));
+    }
+
+    const extractChoiceText = (c) =>
+      Md.htmlToMarkdown(c.text || c.body || c.label || c.answer || c.content || c.title || '');
+
+    const questions = sortedQuestions.map((q) => {
+      let qChoices = [];
+      if (Array.isArray(q.choices) && q.choices.length > 0) {
+        qChoices = q.choices;
+      } else if (Array.isArray(q.answers) && q.answers.length > 0) {
+        qChoices = q.answers;
+      } else if (Array.isArray(q.choice_ids) && q.choice_ids.length > 0) {
+        qChoices = q.choice_ids.map((cid) => choiceById.get(String(cid))).filter(Boolean);
+      } else {
+        qChoices = choicesAll
+          .filter((c) => String(c.question_id) === String(q.id))
+          .sort((a, b) => (a.position || 0) - (b.position || 0));
+      }
+
+      const correctIdSet = new Set(
+        (Array.isArray(q.correct_choice_ids) ? q.correct_choice_ids : []).map(String)
+      );
+
+      const options = qChoices.map(extractChoiceText).filter(Boolean);
+      let correct = qChoices
+        .filter((c) => isThinkificChoiceCorrect(c, correctIdSet))
+        .map(extractChoiceText)
         .filter(Boolean);
-      const correct = qChoices
-        .filter((c) => c.correct === true || c.is_correct === true)
-        .map((c) => Md.htmlToMarkdown(c.text || c.body || c.label || ''))
-        .filter(Boolean);
+
+      if (correct.length === 0 && typeof q.correct_answer === 'string' && q.correct_answer.trim()) {
+        correct = [Md.htmlToMarkdown(q.correct_answer)];
+      }
 
       const isMulti =
+        q.display_type === 'checkbox' ||
         q.question_type === 'multiple_response' ||
+        q.type === 'multiple_response' ||
         q.multi_select === true ||
+        q.allow_multiple === true ||
         correct.length > 1;
 
+      // Thinkific Course Player v2 stores teacher explanations in `text_explanation`
+      const feedbackParts = [
+        q.text_explanation,
+        q.explanation,
+        q.explanation_text,
+        q.feedback,
+        q.answer_explanation
+      ]
+        .map((s) => Md.htmlToMarkdown(s || ''))
+        .filter(Boolean);
+
+      const sourceQId = q.id != null ? String(q.id) : '';
+      const qMd = Md.htmlToMarkdown(q.prompt || q.question || q.text || q.body || q.title || '');
+      const sessionHit =
+        (sourceQId && sessionCapturedNativeAnswers.get('id:' + sourceQId)) ||
+        sessionCapturedNativeAnswers.get('txt:' + qMd.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()) ||
+        null;
+
+      let finalCorrect = correct;
+      if (finalCorrect.length === 0 && sessionHit && Array.isArray(sessionHit.correctAnswers) && sessionHit.correctAnswers.length > 0) {
+        finalCorrect = sessionHit.correctAnswers.slice();
+      }
+      let finalFeedback = feedbackParts.join('\n\n');
+      if (sessionHit && sessionHit.explanation && sessionHit.explanation.length > finalFeedback.length) {
+        finalFeedback = sessionHit.explanation;
+      }
+
       return {
-        question: Md.htmlToMarkdown(q.prompt || q.text || q.body || q.title || ''),
+        question: qMd,
         type: options.length > 0 ? (isMulti ? 'checkbox' : 'radio') : 'text',
         options: options,
-        correct: correct,
-        feedback: Md.htmlToMarkdown(q.explanation || q.feedback || ''),
-        images: []
+        correct: finalCorrect,
+        feedback: finalFeedback,
+        images: [],
+        // Preserve Thinkific's numeric question ID (`div#question-<id>`) so passive
+        // answer capture matches 100% deterministically even with rich Markdown prompts!
+        context: sourceQId ? { sourceQuestionId: sourceQId } : undefined
       };
     });
 
     const hasAnyCorrect = questions.some((q) => q.correct && q.correct.length > 0);
+    const quizTitle =
+      (quizData.quiz && (quizData.quiz.name || quizData.quiz.title)) ||
+      (meta && meta.title) ||
+      'Thinkific Quiz';
+
     return Spec.buildQuizPayload({
-      meta: Object.assign({ sourcePlatform: 'thinkific', graded: hasAnyCorrect }, meta),
+      meta: Object.assign({ sourcePlatform: 'thinkific', graded: hasAnyCorrect }, meta, { title: quizTitle }),
       questions: questions
     });
   }
@@ -1075,6 +1278,14 @@
     }
   }
 
+  /** Extract Thinkific's numeric content ID from ANY player route (`/lessons/`, `/quizzes/`, `/pdfs/`, `/downloads/`, etc.). */
+  function extractThinkificContentIdFromUrl(url) {
+    const m = String(url || '').match(
+      /\/(?:lessons|quizzes|pdfs|downloads|surveys|multimedia|assignments|texts|discussions)\/(\d+)/i
+    );
+    return m ? m[1] : null;
+  }
+
   /** Match the active browser URL to its module/lesson slot inside a scanned manifest. */
   function locateLessonInManifest(manifest, currentUrl) {
     const normCurrent = String(currentUrl || '').split('?')[0].replace(/\/+$/, '');
@@ -1085,12 +1296,13 @@
       }
     }
 
-    // Thinkific lesson URLs look like `/lessons/37123092-m1-l1-what-is-noun-gender`
-    const idMatch = normCurrent.match(/\/lessons\/(\d+)/);
-    if (idMatch) {
+    // Thinkific URLs use `/lessons/<id>`, `/quizzes/<id>`, `/pdfs/<id>`, `/downloads/<id>`, etc.
+    const currentContentId = extractThinkificContentIdFromUrl(normCurrent);
+    if (currentContentId) {
       for (const mod of (manifest.modules || [])) {
         for (const lesson of (mod.lessons || [])) {
-          if (lesson.sourceUrl && lesson.sourceUrl.includes('/lessons/' + idMatch[1])) {
+          const lessonContentId = extractThinkificContentIdFromUrl(lesson.sourceUrl);
+          if (lessonContentId && lessonContentId === currentContentId) {
             return { module: mod, lesson: lesson };
           }
         }
@@ -1143,8 +1355,12 @@
    * Locate the main lesson content wrapper (preferring the outer `.course-player__content`
    * so text/quiz links placed below an embedded video player are always included).
    */
+  const TRACKER_PIXEL_RE = /(deadlinefunnel\.com\/pixel|\/pixel\/|facebook\.com\/tr\b|doubleclick\.net|google-analytics\.com|googletagmanager\.com|bat\.bing\.com|px\.ads\.linkedin)/i;
+
   function findActiveLessonDomContainer() {
     const selectors = [
+      '.content-surface',
+      '[class*="content-surface"]',
       '.course-player__content',
       '[class*="take-lesson"]',
       '.course-player__content-inner',
@@ -1155,7 +1371,7 @@
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
-      if (el && (el.innerText || '').trim().length > 20) return el;
+      if (el && (el.innerText || '').trim().length > 10) return el;
     }
     return document.body;
   }
@@ -1220,11 +1436,42 @@
       .filter((s) => s.kind !== 'pdf')
       .concat(wistiaResolved.streams);
 
-    // Scan BOTH the lesson DOM container AND the non-chrome body (skipping sidebar/footer)
-    // so quiz links placed in sibling lesson sections below the video player are always caught!
-    const gforms = extractGoogleFormsFromHtmlAndDom(container.innerHTML || '', document.body, window.location.href);
-    const pdfs = extractPdfsFromHtmlAndDom(container.innerHTML || '', container, window.location.href);
-    const images = extractImagesFromHtmlAndDom(container.innerHTML || '', container, window.location.href);
+    // Also query Thinkific's same-origin lesson/quiz API when available so native Thinkific
+    // quizzes, PDF lessons, and Downloads-tab attachments are always captured completely!
+    let currentApiPayload = null;
+    const matchedMeta = (syllabusResult.internalLessons || []).find(
+      (m) => m.moduleId === mod.id && m.lessonId === lesson.id
+    );
+    if (matchedMeta && (matchedMeta.contentId || matchedMeta.contentableId)) {
+      currentApiPayload = await fetchThinkificLessonApi(matchedMeta).catch(() => null);
+    } else {
+      const urlContentId = extractThinkificContentIdFromUrl(window.location.href);
+      if (urlContentId) {
+        const isQuizRoute = /\/(?:quizzes|surveys)\//i.test(window.location.pathname);
+        currentApiPayload = await fetchThinkificLessonApi({
+          contentId: urlContentId,
+          contentableId: urlContentId,
+          contentableType: isQuizRoute ? 'Quiz' : 'Lesson'
+        }).catch(() => null);
+      }
+    }
+    const currentApiJson = currentApiPayload ? JSON.stringify(currentApiPayload) : '';
+
+    // Scan BOTH the lesson DOM container AND the non-chrome body/API payload
+    // so quiz links & PDF attachments placed in sibling lesson sections are always caught!
+    const gforms = extractGoogleFormsFromHtmlAndDom(
+      (container.innerHTML || '') + ' ' + currentApiJson,
+      document.body,
+      window.location.href
+    );
+    const pdfs = extractPdfsFromHtmlAndDom(
+      (container.innerHTML || '') + ' ' + currentApiJson,
+      document.body,
+      window.location.href,
+      currentApiPayload
+    );
+    const images = extractImagesFromHtmlAndDom(container.innerHTML || '', container, window.location.href)
+      .filter((img) => img && img.url && !TRACKER_PIXEL_RE.test(img.url));
 
     const files = [];
     const directDownloads = []; // URLs downloaded directly by background.js into SPEC v1.1 folders
@@ -1271,7 +1518,7 @@
 
       let fetched = null;
       if (opts.bundlePdfs !== false) fetched = await tryFetchBinaryAsBase64(pdf.url);
-      if (fetched) {
+      if (fetched && !/^text\/html/i.test(fetched.mime || '')) {
         files.push({ path: lessonDir + '/' + pdfRel, mime: 'application/pdf', base64: fetched.base64 });
         assets.push({ type: 'pdf', file: pdfRel, externalUrl: pdf.url, status: 'archived' });
       } else {
@@ -1309,16 +1556,56 @@
         lessonTitle: lesson.title,
         quizFile: quizFile,
         externalUrl: gf.url,
+        linkLabel: gf.label || '',
+        isFeedback: Spec.isFeedbackOrSurveyText(gf.label || ''),
         status: 'pending'
       });
     });
 
+    // 3B. Native Thinkific Quiz (`<lessonDir>/quiz_01/quiz.{json,html}`)
+    let nativeQuizzesSaved = 0;
+    if (currentApiPayload) {
+      const nativeQuizPayload = parseThinkificQuizPayload(currentApiPayload, {
+        title: lesson.title,
+        courseId: manifest.id,
+        lessonId: mod.id + '/' + lesson.id,
+        sourceUrl: window.location.href
+      });
+      if (nativeQuizPayload && nativeQuizPayload.questions.length > 0) {
+        const qFolder = gforms.length === 0 ? 'quiz_01' : 'quiz_native';
+        const qFile = qFolder + '/quiz.json';
+        const qHtmlFile = qFolder + '/quiz.html';
+        files.push({
+          path: lessonDir + '/' + qFile,
+          mime: 'application/json;charset=utf-8',
+          text: JSON.stringify(nativeQuizPayload, null, 2)
+        });
+        quizMdList.push({
+          label: nativeQuizPayload.meta.title || (lesson.title + ' — Quiz'),
+          htmlFile: './' + qHtmlFile,
+          jsonFile: './' + qFile
+        });
+        assets.push({
+          type: 'quiz',
+          file: qFile,
+          htmlFile: qHtmlFile,
+          sourcePlatform: 'thinkific',
+          status: 'archived'
+        });
+        nativeQuizzesSaved++;
+      }
+    }
+
     // 4. Lesson Markdown (`<lessonDir>/lesson.md`) with local links + optional Wistia transcript
-    const bodyMd = Md.elementToMarkdown(container, {
-      baseUrl: window.location.href,
-      linkMap: urlMap,
-      imageMap: imageMap
-    });
+    //    For native Thinkific quiz pages where we archived the full interactive quiz above,
+    //    keep `lesson.md` clean instead of dumping a single currently-displayed question fragment.
+    const bodyMd = nativeQuizzesSaved > 0
+      ? ('Interactive Thinkific quiz archived below (' + lesson.title + ').')
+      : Md.elementToMarkdown(container, {
+          baseUrl: window.location.href,
+          linkMap: urlMap,
+          imageMap: imageMap
+        });
     const fullMd = Md.buildLessonMarkdown({
       title: lesson.title,
       courseTitle: manifest.title,
@@ -1399,6 +1686,15 @@
       autoSubmitForms: Boolean(opts.autoSubmitForms)
     });
 
+    // If a native Thinkific `#explanation` is already visible on screen right now,
+    // reset the capture signature and merge it immediately into the freshly saved quiz!
+    if (saveRes && saveRes.ok && nativeQuizzesSaved > 0) {
+      lastNativeQuizCaptureSig = '';
+      setTimeout(() => {
+        inspectNativeThinkificExplanation().catch(() => {});
+      }, 200);
+    }
+
     return {
       ok: Boolean(saveRes && saveRes.ok),
       courseId: manifest.id,
@@ -1407,7 +1703,9 @@
       lessonId: lesson.id,
       lessonTitle: lesson.title,
       filesSaved: files.length,
+      pdfsSaved: pdfs.length,
       imagesSaved: images.length,
+      nativeQuizzesSaved: nativeQuizzesSaved,
       videosQueued: directDownloads.filter((d) => d.kind === 'video').length,
       gformsLinked: linkEntries.length,
       streamsFound: pageStreams.length,
@@ -1426,7 +1724,12 @@
     const cid = lessonMeta.contentableId || lessonMeta.contentId;
     const candidates = [];
 
-    if (type.includes('quiz')) candidates.push('/api/course_player/v2/quizzes/' + cid);
+    if (type.includes('quiz') || type.includes('survey')) {
+      candidates.push('/api/course_player/v2/quizzes/' + cid);
+      if (lessonMeta.contentId && String(lessonMeta.contentId) !== String(cid)) {
+        candidates.push('/api/course_player/v2/quizzes/' + lessonMeta.contentId);
+      }
+    }
     if (type.includes('pdf')) candidates.push('/api/course_player/v2/pdfs/' + cid);
     if (type.includes('download')) candidates.push('/api/course_player/v2/downloads/' + cid);
     if (type.includes('multimedia')) candidates.push('/api/course_player/v2/multimedia/' + cid);
@@ -1437,7 +1740,21 @@
     for (const endpoint of [...new Set(candidates)]) {
       try {
         const data = await fetchJsonSameOrigin(endpoint);
-        if (data) return data;
+        if (data) {
+          // If `/contents/<id>` returned a content envelope pointing to a quiz `contentable_id`,
+          // follow it straight to `/api/course_player/v2/quizzes/<contentable_id>`!
+          const innerContent = data.content || data;
+          if (
+            endpoint.includes('/contents/') &&
+            innerContent &&
+            /quiz|survey/i.test(String(innerContent.contentable_type || '')) &&
+            innerContent.contentable_id
+          ) {
+            const quizJson = await fetchJsonSameOrigin('/api/course_player/v2/quizzes/' + innerContent.contentable_id).catch(() => null);
+            if (quizJson) return quizJson;
+          }
+          return data;
+        }
       } catch (_) {
         // Try next candidate endpoint
       }
@@ -1466,6 +1783,8 @@
     let drmCount = 0;
     let transcriptsSaved = 0;
     let imagesSaved = 0;
+    let pdfsSaved = 0;
+    let nativeQuizzesSaved = 0;
 
     // 0. Persistent course-wide images (header logo, cover, banner) -> `<course>/assets/` (saved once!)
     await collectCourseLevelAssets(syllabus.courseImages, manifest, files, directDownloads);
@@ -1523,11 +1842,14 @@
         meta.sourceUrl
       );
       const pdfs = extractPdfsFromHtmlAndDom(
-        htmlBody + ' ' + externalSourceUrl + ' ' + JSON.stringify(lessonObj.download_files || lessonObj.attachments || []),
+        htmlBody + ' ' + externalSourceUrl + ' ' + rawApiJson,
         null,
-        meta.sourceUrl
+        meta.sourceUrl,
+        apiPayload
       );
-      const images = extractImagesFromHtmlAndDom(htmlBody, null, meta.sourceUrl);
+      const images = extractImagesFromHtmlAndDom(htmlBody, null, meta.sourceUrl)
+        .filter((img) => img && img.url && !TRACKER_PIXEL_RE.test(img.url));
+      pdfsSaved += pdfs.length;
       const mediaInfo = extractMediaFromApiPayload(apiPayload, meta.sourceUrl);
       let nonPdfStreams = mediaInfo.streams.filter((s) => s.kind !== 'pdf');
       const allWistiaIds = new Set(mediaInfo.wistiaIds);
@@ -1592,7 +1914,7 @@
 
         let fetched = null;
         if (opts.bundlePdfs !== false) fetched = await tryFetchBinaryAsBase64(pdf.url);
-        if (fetched) {
+        if (fetched && !/^text\/html/i.test(fetched.mime || '')) {
           files.push({ path: lessonDir + '/' + pdfRel, mime: 'application/pdf', base64: fetched.base64 });
           assets.push({ type: 'pdf', file: pdfRel, externalUrl: pdf.url, status: 'archived' });
         } else {
@@ -1630,12 +1952,21 @@
           lessonTitle: lesson.title,
           quizFile: qFile,
           externalUrl: gf.url,
+          linkLabel: gf.label || '',
+          isFeedback: Spec.isFeedbackOrSurveyText(gf.label || ''),
           status: 'pending'
         });
       });
 
-      // 4. Native Thinkific Quiz (`<lessonDir>/quiz_native/quiz.json`)
-      if (String(meta.contentableType || '').toLowerCase().includes('quiz') && apiPayload) {
+      // 4. Native Thinkific Quiz (`<lessonDir>/quiz_01/quiz.{json,html}`)
+      //    Includes decoded answer keys (`choice.credited`) & full explanations (`q.text_explanation`)
+      //    read-only from Thinkific's API — zero quiz submissions and zero impact on course scores!
+      if (
+        apiPayload &&
+        (String(meta.contentableType || '').toLowerCase().includes('quiz') ||
+          String(meta.contentableType || '').toLowerCase().includes('survey') ||
+          Array.isArray(apiPayload.questions))
+      ) {
         const quizPayload = parseThinkificQuizPayload(apiPayload, {
           title: lesson.title,
           courseId: manifest.id,
@@ -1653,6 +1984,7 @@
           });
           quizMdList.push({ label: lesson.title + ' — Quiz', htmlFile: './' + qHtmlFile, jsonFile: './' + qFile });
           assets.push({ type: 'quiz', file: qFile, htmlFile: qHtmlFile, sourcePlatform: 'thinkific', status: 'archived' });
+          nativeQuizzesSaved++;
         }
       }
 
@@ -1758,9 +2090,11 @@
       lessonsTotal: total,
       lessonsArchived: lessonsArchived,
       filesSaved: files.length,
+      pdfsSaved: pdfsSaved,
       imagesSaved: imagesSaved,
       videosQueued: directDownloads.filter((d) => d.kind === 'video').length,
       transcriptsSaved: transcriptsSaved,
+      nativeQuizzesSaved: nativeQuizzesSaved,
       gformsLinked: linkEntries.length,
       drmCount: drmCount,
       diskPath: saveRes && saveRes.diskRoot,
@@ -1840,11 +2174,390 @@
   }
 
   // ===========================================================================
+  // 7B. Passive Native Thinkific Quiz Answer & Explanation Capturer
+  // ===========================================================================
+  //
+  // Thinkific's GET `/api/course_player/v2/quizzes/<id>` intentionally omits
+  // `correct` flags and explanations until you answer a question. Watching
+  // `p#explanation` (plus remembering whichever choice you clicked right before
+  // hitting Confirm) lets us merge revealed answer keys & teacher explanations
+  // directly into `quiz_01/quiz.{json,html}` as you naturally take the quiz!
+
+  let lastNativeQuizCaptureSig = '';
+  let nativeQuizMergeInFlight = false;
+  // Session memory of answers revealed before clicking "Download Current Lesson"
+  const sessionCapturedNativeAnswers = new Map();
+  // Click-tracked selections per question ID so we still know what the learner
+  // picked even if Thinkific uses custom CSS-Module classes after Confirm.
+  const lastSelectedByQuestionKey = new Map();
+
+  function cleanThinkificChoiceLabel(raw) {
+    return String(raw || '')
+      .replace(/\b(correct|incorrect|your answer|selected)\b/gi, '')
+      .replace(/^\s*[A-F]\s*(?:[.)]|\n+)\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  /**
+   * Read the clean choice label from a Thinkific choice row, preferring
+   * `.course-player__interactive-checkbox__choice-text` so the A/B/C/D badge
+   * is cleanly excluded before normalizing.
+   */
+  function readChoiceItemText(item) {
+    if (!item) return '';
+    const textSpan = item.querySelector && item.querySelector(
+      '.course-player__interactive-checkbox__choice-text, [class*="choice-text"]'
+    );
+    if (textSpan) {
+      return cleanThinkificChoiceLabel(textSpan.innerText || textSpan.textContent || '');
+    }
+    return cleanThinkificChoiceLabel(item.innerText || item.textContent || '');
+  }
+
+  /** Resolve the linked `<input>` for a choice element (supports both nested inputs and sibling `label[for="..."]`). */
+  function findLinkedChoiceInput(el) {
+    if (!el) return null;
+    if (el.matches && el.matches('input[type="radio"], input[type="checkbox"]')) return el;
+    const nested = el.querySelector ? el.querySelector('input[type="radio"], input[type="checkbox"]') : null;
+    if (nested) return nested;
+    const labelEl = el.tagName === 'LABEL' ? el : (el.querySelector ? el.querySelector('label[for]') : null);
+    const forId = labelEl ? labelEl.getAttribute('for') : '';
+    if (forId) {
+      const byId = document.getElementById(forId);
+      if (byId && (byId.type === 'radio' || byId.type === 'checkbox')) return byId;
+    }
+    return null;
+  }
+
+  /** Read human choice text for a checked `<input>` even when `<label for="...">` is a sibling! */
+  function readTextForChoiceInput(inp) {
+    if (!inp) return '';
+    if (inp.id) {
+      const linkedLabel = document.querySelector('label[for="' + CSS.escape(inp.id) + '"]');
+      if (linkedLabel) {
+        const t = cleanThinkificChoiceLabel(linkedLabel.innerText || linkedLabel.textContent || '');
+        if (t) return t;
+      }
+    }
+    const holder = inp.closest('label, li, [class*="choice"]') || inp.parentElement;
+    return cleanThinkificChoiceLabel(holder ? (holder.innerText || holder.textContent || '') : '');
+  }
+
+  /** Find the ordered list of individual choice containers inside `.course-player__quiz__choices`. */
+  function getThinkificChoiceItems(choicesRoot) {
+    if (!choicesRoot) return [];
+    const candidates = Array.from(
+      choicesRoot.querySelectorAll('li, label, [role="radio"], [role="checkbox"], [class*="quiz__choice"], [class*="_choice_"], [class*="__choice"]')
+    ).filter((el) => {
+      if (el === choicesRoot) return false;
+      // Skip wrapper containers that enclose multiple choice rows
+      const nestedChoices = el.querySelectorAll('input[type="radio"], input[type="checkbox"]');
+      return nestedChoices.length <= 1 && (el.innerText || el.textContent || '').trim().length > 0;
+    });
+    if (candidates.length > 0) {
+      // Keep top-most non-nested items (avoid returning both <li> and its child <label>)
+      return candidates.filter((el) => !candidates.some((other) => other !== el && other.contains(el)));
+    }
+    return Array.from(choicesRoot.children).filter((el) => (el.innerText || el.textContent || '').trim().length > 0);
+  }
+
+  /** Show a subtle, auto-fading confirmation pill on the quiz page when an answer is saved. */
+  function showNativeQuizToast(text) {
+    try {
+      let el = document.getElementById('anamnesis-native-quiz-toast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'anamnesis-native-quiz-toast';
+        el.style.cssText =
+          'position:fixed;right:18px;bottom:18px;z-index:2147483647;' +
+          'background:#1a1b26;color:#e5e7eb;border:1px solid #6366f1;' +
+          'border-radius:10px;padding:9px 14px;font:500 13px/1.3 system-ui,-apple-system,sans-serif;' +
+          'box-shadow:0 8px 24px rgba(0,0,0,0.35);transition:opacity 0.25s ease;pointer-events:none;';
+        document.body.appendChild(el);
+      }
+      el.textContent = text;
+      el.style.opacity = '1';
+      clearTimeout(el.__hideTimer);
+      el.__hideTimer = setTimeout(() => {
+        el.style.opacity = '0';
+      }, 3200);
+    } catch (_) {}
+  }
+
+  /** Remember whichever choice(s) the learner clicks inside a Thinkific quiz question. */
+  function snapshotSelectedThinkificChoices(targetEl) {
+    const choicesRoot = targetEl && targetEl.closest ? targetEl.closest('[class*="quiz__choices"]') : null;
+    if (!choicesRoot) return;
+    const quizRoot = choicesRoot.closest('[class*="quiz-inner"], .course-player__quiz, main') || document;
+    const qEl = quizRoot.querySelector('div[id^="question-"], [class*="quiz__question"]');
+    const qId = qEl && qEl.id ? qEl.id.replace(/^question-/i, '').trim() : '';
+    const qTxt = qEl ? (qEl.innerText || qEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const qKey = qId || qTxt;
+    if (!qKey) return;
+
+    const items = getThinkificChoiceItems(choicesRoot);
+    const labels = [];
+    const indices = [];
+
+    // 1. Direct scan of checked `<input>` elements (handles sibling `<input>` + `<label for="...">`!)
+    const allInputs = Array.from(choicesRoot.querySelectorAll('input[type="radio"], input[type="checkbox"]'));
+    allInputs.forEach((inp, idx) => {
+      if (inp.checked) {
+        const txt = readTextForChoiceInput(inp);
+        if (txt && !labels.includes(txt)) labels.push(txt);
+        if (!indices.includes(idx)) indices.push(idx);
+      }
+    });
+
+    // 2. Read checked items via linked input or ARIA/selected classes
+    if (labels.length === 0) {
+      items.forEach((item, idx) => {
+        const inp = findLinkedChoiceInput(item);
+        const isChecked = Boolean(
+          (inp && inp.checked) ||
+          item.getAttribute('aria-checked') === 'true' ||
+          item.getAttribute('aria-pressed') === 'true' ||
+          /--selected(?:[^a-z]|$)/i.test(String(item.className || ''))
+        );
+        if (isChecked) {
+          const txt = cleanThinkificChoiceLabel(item.innerText || item.textContent || '');
+          if (txt && !labels.includes(txt)) labels.push(txt);
+          if (!indices.includes(idx)) indices.push(idx);
+        }
+      });
+    }
+
+    // 3. Fallback: the exact choice row the user just clicked
+    if (labels.length === 0 && targetEl) {
+      const clickedIdx = items.findIndex((item) => item === targetEl || item.contains(targetEl));
+      if (clickedIdx >= 0) {
+        const txt = cleanThinkificChoiceLabel(items[clickedIdx].innerText || items[clickedIdx].textContent || '');
+        if (txt) labels.push(txt);
+        indices.push(clickedIdx);
+      }
+    }
+
+    if (labels.length > 0 || indices.length > 0) {
+      lastSelectedByQuestionKey.set(qKey, { labels: labels, indices: indices });
+    }
+  }
+
+  async function inspectNativeThinkificExplanation() {
+    if (nativeQuizMergeInFlight) return;
+    const explanationEl = document.querySelector('p#explanation, [class*="quiz__explanation"]');
+    if (!explanationEl) return;
+
+    const quizRoot = explanationEl.closest('[class*="quiz-inner"], .course-player__quiz, main') || document;
+    const qEl = quizRoot.querySelector('div[id^="question-"], [class*="quiz__question"]');
+    const questionId = qEl && qEl.id ? qEl.id.replace(/^question-/i, '').trim() : '';
+    const questionText = qEl ? (qEl.innerText || qEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    if (!questionText && !questionId) return;
+
+    const expTextEl = explanationEl.querySelector('[class*="quiz__explanation-text"]') || explanationEl;
+    const explanation = Md.elementToMarkdown
+      ? Md.elementToMarkdown(expTextEl, { baseUrl: window.location.href })
+      : (expTextEl.innerText || '').trim();
+
+    const resultEl = explanationEl.querySelector('[class*="quiz__result"]');
+    const resultClasses = resultEl ? String(resultEl.className || '') : '';
+    const resultText = resultEl ? (resultEl.innerText || '').trim() : '';
+    // Note: Thinkific CSS Modules appends a hash like `_quiz__result--correct_1ut282`.
+    // Because `_` is a regex word character, avoid `\b` after `correct`!
+    const answeredCorrectly =
+      /--correct(?:[^a-z]|$)/i.test(resultClasses) ||
+      /^(correct|richtig|right|✓)/i.test(resultText);
+
+    // Collect revealed correct choices:
+    //   1) Any choice explicitly styled `--correct` / `is-correct` / `data-correct="true"`
+    //   2) If the learner got it right (`answeredCorrectly`), direct checked `<input>`s
+    //      (handling sibling `<input id>` + `<label for>`) and selected choice rows
+    //   3) Click-tracked selection recorded right before the learner clicked Confirm
+    const choicesRoot = quizRoot.querySelector('[class*="quiz__choices"]');
+    const items = getThinkificChoiceItems(choicesRoot);
+    const correctAnswers = [];
+    const correctIndices = [];
+
+    if (choicesRoot) {
+      items.forEach((item, idx) => {
+        const cls = String(item.className || '');
+        const hasExplicitCorrect =
+          /--correct(?:[^a-z]|$)/i.test(cls) ||
+          /is-correct/i.test(cls) ||
+          item.getAttribute('data-correct') === 'true' ||
+          Boolean(item.querySelector('[class*="--correct"], [class*="is-correct"], [data-correct="true"]'));
+        if (hasExplicitCorrect) {
+          const txt = readChoiceItemText(item);
+          if (txt && !correctAnswers.includes(txt)) correctAnswers.push(txt);
+          if (!correctIndices.includes(idx)) correctIndices.push(idx);
+        }
+      });
+
+      if (correctAnswers.length === 0 && answeredCorrectly) {
+        const allInputs = Array.from(choicesRoot.querySelectorAll('input[type="radio"], input[type="checkbox"]'));
+        allInputs.forEach((inp, idx) => {
+          if (inp.checked) {
+            const txt = readTextForChoiceInput(inp);
+            if (txt && !correctAnswers.includes(txt)) correctAnswers.push(txt);
+            if (!correctIndices.includes(idx)) correctIndices.push(idx);
+          }
+        });
+      }
+
+      if (correctAnswers.length === 0 && answeredCorrectly) {
+        items.forEach((item, idx) => {
+          const inp = findLinkedChoiceInput(item);
+          const isSelected = Boolean(
+            (inp && inp.checked) ||
+            item.getAttribute('aria-checked') === 'true' ||
+            item.getAttribute('aria-pressed') === 'true' ||
+            /--selected(?:[^a-z]|$)/i.test(String(item.className || '')) ||
+            item.querySelector('input:checked, [aria-checked="true"], [class*="--selected"]')
+          );
+          if (isSelected) {
+            const txt = readChoiceItemText(item);
+            if (txt && !correctAnswers.includes(txt)) correctAnswers.push(txt);
+            if (!correctIndices.includes(idx)) correctIndices.push(idx);
+          }
+        });
+      }
+
+      // 3) Fallback to whatever choice(s) the user clicked right before hitting Confirm
+      if (correctAnswers.length === 0 && answeredCorrectly) {
+        const tracked =
+          (questionId && lastSelectedByQuestionKey.get(questionId)) ||
+          lastSelectedByQuestionKey.get(questionText) ||
+          null;
+        if (tracked) {
+          (tracked.labels || []).forEach((t) => {
+            if (t && !correctAnswers.includes(t)) correctAnswers.push(t);
+          });
+          (tracked.indices || []).forEach((i) => {
+            if (!correctIndices.includes(i)) correctIndices.push(i);
+          });
+        }
+      }
+    }
+
+    if (correctAnswers.length === 0 && !explanation) return;
+
+    // Cache in session memory so answering BEFORE clicking "Download Current Lesson" still works!
+    const cacheObj = { correctAnswers: correctAnswers.slice(), explanation: explanation };
+    if (questionId) sessionCapturedNativeAnswers.set('id:' + questionId, cacheObj);
+    if (questionText) {
+      sessionCapturedNativeAnswers.set(
+        'txt:' + questionText.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(),
+        cacheObj
+      );
+    }
+
+    const sig = (questionId || questionText) + '||' + correctAnswers.join('|') + '||' + explanation.slice(0, 60);
+    if (sig === lastNativeQuizCaptureSig) return;
+
+    if (!cachedSyllabusManifest) {
+      try {
+        const syllabus = await scanSyllabus();
+        if (syllabus && syllabus.manifest) cachedSyllabusManifest = syllabus.manifest;
+      } catch (_) {}
+    }
+    const courseInfo = detectThinkific();
+    const courseId = (cachedSyllabusManifest && cachedSyllabusManifest.id) || courseInfo.courseSlug || '';
+    if (!courseId) return;
+    const matched = cachedSyllabusManifest ? locateLessonInManifest(cachedSyllabusManifest, window.location.href) : null;
+
+    nativeQuizMergeInFlight = true;
+    let mergeRes = null;
+    try {
+      mergeRes = await Spec.sendRuntimeMessage({
+        type: 'MERGE_NATIVE_QUIZ_ANSWER',
+        courseId: courseId,
+        moduleId: matched && matched.module ? matched.module.id : '',
+        lessonId: matched && matched.lesson ? matched.lesson.id : '',
+        quizFile: 'quiz_01/quiz.json',
+        questionId: questionId,
+        questionText: questionText,
+        correctAnswers: correctAnswers,
+        correctIndices: correctIndices,
+        explanation: explanation
+      }).catch((err) => ({ ok: false, error: err ? err.message : String(err) }));
+    } finally {
+      nativeQuizMergeInFlight = false;
+    }
+
+    try {
+      console.info('[Anamnesis Native Quiz]', {
+        questionId: questionId,
+        answeredCorrectly: answeredCorrectly,
+        correctAnswers: correctAnswers,
+        correctIndices: correctIndices,
+        explanationLen: explanation.length,
+        mergeRes: mergeRes
+      });
+    } catch (_) {}
+
+    // Only remember `sig` once the merge actually succeeded so we automatically retry
+    // after the user clicks "Download Current Lesson"!
+    if (mergeRes && mergeRes.ok) {
+      lastNativeQuizCaptureSig = sig;
+      if (mergeRes.changed) {
+        const label = mergeRes.capturedAnswer
+          ? 'Anamnesis: Saved answer & explanation (' + mergeRes.knownAnswers + '/' + mergeRes.totalGradable + ')'
+          : 'Anamnesis: Saved explanation (' + mergeRes.knownAnswers + '/' + mergeRes.totalGradable + ' answers)';
+        showNativeQuizToast(label);
+      }
+    }
+  }
+
+  function startNativeQuizAnswerObserver() {
+    let debounceTimer = null;
+    const schedule = () => {
+      if (!/\/(?:quizzes|surveys)\//i.test(window.location.pathname || '')) return;
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        inspectNativeThinkificExplanation().catch(() => {});
+      }, 250);
+    };
+
+    // Track clicks/changes inside `.course-player__quiz__choices` before the learner hits Confirm
+    document.addEventListener('click', (e) => {
+      if (!/\/(?:quizzes|surveys)\//i.test(window.location.pathname || '')) return;
+      snapshotSelectedThinkificChoices(e.target);
+      setTimeout(() => snapshotSelectedThinkificChoices(e.target), 50);
+    }, true);
+    document.addEventListener('change', (e) => {
+      if (!/\/(?:quizzes|surveys)\//i.test(window.location.pathname || '')) return;
+      snapshotSelectedThinkificChoices(e.target);
+    }, true);
+
+    try {
+      const obs = new MutationObserver(schedule);
+      if (document.body) {
+        obs.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class', 'aria-checked', 'aria-pressed', 'checked'],
+          characterData: true
+        });
+      }
+    } catch (_) {}
+
+    // Lightweight 1.5s fallback poll while on a Thinkific quiz page
+    setInterval(() => {
+      if (/\/(?:quizzes|surveys)\//i.test(window.location.pathname || '')) {
+        inspectNativeThinkificExplanation().catch(() => {});
+      }
+    }, 1500);
+    schedule();
+  }
+
+  // ===========================================================================
   // 8. Initialization & Popup Message Router
   // ===========================================================================
 
   startStreamObserver();
   startActiveLessonTracker();
+  startNativeQuizAnswerObserver();
 
   if (Spec.extApi && Spec.extApi.runtime && Spec.extApi.runtime.onMessage) {
     Spec.extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -1901,17 +2614,118 @@
         return true;
       }
 
+      // In-tab mutex prevents accidental double downloads if the user re-opens the popup
       if (msg.type === 'THINKIFIC_ARCHIVE_LESSON') {
-        scrapeCurrentLesson(msg.options)
-          .then((res) => sendResponse(res))
-          .catch((err) => sendResponse({ ok: false, error: err ? err.message : String(err) }));
+        if (globalThis.__ANAMNESIS_DOWNLOAD_LOCK__) {
+          sendResponse({ ok: false, alreadyRunning: true, error: 'A download is already in progress.' });
+          return false;
+        }
+        globalThis.__ANAMNESIS_DOWNLOAD_LOCK__ = true;
+        const pageInfo = detectThinkific();
+        Spec.sendRuntimeMessage({
+          type: 'START_DOWNLOAD_JOB',
+          job: {
+            kind: 'lesson',
+            courseTitle: pageInfo.title || '',
+            label: 'Downloading current lesson...',
+            statusText: 'Saving lesson files, video & linked quizzes...'
+          }
+        })
+          .then(async (lockRes) => {
+            if (lockRes && lockRes.alreadyRunning) {
+              globalThis.__ANAMNESIS_DOWNLOAD_LOCK__ = false;
+              sendResponse({ ok: false, alreadyRunning: true, error: 'A download is already running in the background.' });
+              return;
+            }
+            try {
+              const res = await scrapeCurrentLesson(msg.options);
+              if (res && res.ok) {
+                const parts = [];
+                if (res.videosQueued) parts.push(res.videosQueued + ' video');
+                if (res.pdfsSaved) parts.push(res.pdfsSaved + ' PDF(s)');
+                if (res.imagesSaved) parts.push(res.imagesSaved + ' image(s)');
+                if (res.hasTranscript) parts.push('transcript');
+                if (res.nativeQuizzesSaved) parts.push(res.nativeQuizzesSaved + ' Thinkific quiz(zes)');
+                if (res.gformsLinked) {
+                  const qf = res.quizFetch;
+                  if (qf && qf.queuedAutoSubmit) parts.push(qf.queuedAutoSubmit + ' quiz(zes) capturing in background');
+                  else if (qf && qf.gradedFetched > 0) parts.push(qf.gradedFetched + '/' + qf.total + ' quiz(zes) with answers');
+                  else if (qf && qf.fetched > 0) parts.push(qf.fetched + '/' + qf.total + ' quiz(zes) saved');
+                }
+                const summary =
+                  'Saved "' + res.lessonTitle + '" to Downloads/' + (res.diskPath || '') +
+                  (parts.length ? ' (' + parts.join(', ') + ')' : '') + '.';
+                await Spec.sendRuntimeMessage({ type: 'FINISH_DOWNLOAD_JOB', resultText: summary, isError: false });
+              } else {
+                await Spec.sendRuntimeMessage({
+                  type: 'FINISH_DOWNLOAD_JOB',
+                  resultText: 'Download failed: ' + ((res && res.error) || 'Unknown error'),
+                  isError: true
+                });
+              }
+              sendResponse(res);
+            } catch (err) {
+              const msgText = 'Download failed: ' + (err ? err.message : String(err));
+              await Spec.sendRuntimeMessage({ type: 'FINISH_DOWNLOAD_JOB', resultText: msgText, isError: true });
+              sendResponse({ ok: false, error: err ? err.message : String(err) });
+            } finally {
+              globalThis.__ANAMNESIS_DOWNLOAD_LOCK__ = false;
+            }
+          });
         return true;
       }
 
       if (msg.type === 'THINKIFIC_SCAN_FULL_COURSE') {
-        scanFullCourse(msg.options)
-          .then((res) => sendResponse(res))
-          .catch((err) => sendResponse({ ok: false, error: err ? err.message : String(err) }));
+        if (globalThis.__ANAMNESIS_DOWNLOAD_LOCK__) {
+          sendResponse({ ok: false, alreadyRunning: true, error: 'A course download is already in progress.' });
+          return false;
+        }
+        globalThis.__ANAMNESIS_DOWNLOAD_LOCK__ = true;
+        const pageInfo = detectThinkific();
+        Spec.sendRuntimeMessage({
+          type: 'START_DOWNLOAD_JOB',
+          job: {
+            kind: 'course',
+            courseTitle: pageInfo.title || '',
+            label: 'Downloading full course...',
+            statusText: 'Reading course outline...'
+          }
+        })
+          .then(async (lockRes) => {
+            if (lockRes && lockRes.alreadyRunning) {
+              globalThis.__ANAMNESIS_DOWNLOAD_LOCK__ = false;
+              sendResponse({ ok: false, alreadyRunning: true, error: 'A download is already running in the background.' });
+              return;
+            }
+            try {
+              const res = await scanFullCourse(msg.options);
+              if (res && res.ok) {
+                const summary =
+                  (res.cancelled ? 'Stopped early: ' : 'Course downloaded to Downloads/' + (res.diskPath || '') + ': ') +
+                  res.lessonsArchived + '/' + res.lessonsTotal + ' lessons, ' +
+                  res.videosQueued + ' video(s), ' +
+                  (res.pdfsSaved ? res.pdfsSaved + ' PDF(s), ' : '') +
+                  res.imagesSaved + ' image(s), ' +
+                  (res.nativeQuizzesSaved ? res.nativeQuizzesSaved + ' Thinkific quiz(zes), ' : '') +
+                  res.gformsLinked + ' linked quiz(zes)' +
+                  (res.drmCount ? ' (' + res.drmCount + ' DRM video skipped)' : '') + '.';
+                await Spec.sendRuntimeMessage({ type: 'FINISH_DOWNLOAD_JOB', resultText: summary, isError: false });
+              } else {
+                await Spec.sendRuntimeMessage({
+                  type: 'FINISH_DOWNLOAD_JOB',
+                  resultText: 'Course download failed: ' + ((res && res.error) || 'Unknown error'),
+                  isError: true
+                });
+              }
+              sendResponse(res);
+            } catch (err) {
+              const msgText = 'Course download failed: ' + (err ? err.message : String(err));
+              await Spec.sendRuntimeMessage({ type: 'FINISH_DOWNLOAD_JOB', resultText: msgText, isError: true });
+              sendResponse({ ok: false, error: err ? err.message : String(err) });
+            } finally {
+              globalThis.__ANAMNESIS_DOWNLOAD_LOCK__ = false;
+            }
+          });
         return true;
       }
 

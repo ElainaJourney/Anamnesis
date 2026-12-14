@@ -15,7 +15,10 @@
         <p class="subtitle">Offline Course &amp; Quiz Archiver</p>
       </div>
     </div>
-    <span class="version-pill">v2.0</span>
+    <div class="header-actions">
+      <button id="btn-open-sidebar" class="sidebar-btn" title="Open persistent Anamnesis Sidebar">Sidebar</button>
+      <span class="version-pill">v2.0</span>
+    </div>
   </header>
 
   <!-- FIRST-LAUNCH ARCHIVE SETUP SCREEN -->
@@ -60,6 +63,17 @@
 
   <!-- MAIN APPLICATION VIEW -->
   <div id="main-view" class="hidden">
+    <!-- Global Active Job Banner: pinned at the top across ALL tabs so progress & Stop are always visible -->
+    <div id="scan-progress-box" class="progress-box progress-banner hidden">
+      <div class="progress-row">
+        <span id="scan-progress-text">Downloading course...</span>
+        <button id="btn-cancel-scan" class="btn tiny danger">Stop</button>
+      </div>
+      <div class="progress-track">
+        <div id="scan-progress-fill" class="progress-fill"></div>
+      </div>
+    </div>
+
     <div class="archive-strip">
       <span id="archive-strip-path">Saving to: Downloads/Anamnesis/courses/</span>
       <button id="btn-change-folder" class="link-btn">Change</button>
@@ -101,16 +115,6 @@
               <input type="checkbox" id="opt-track-current-site">
               <span><strong>Track streaks &amp; progress on <code id="track-site-host"></code></strong> — logs completed lessons, watch time &amp; quiz grades automatically for the Desktop App.</span>
             </label>
-          </div>
-
-          <div id="scan-progress-box" class="progress-box hidden">
-            <div class="progress-row">
-              <span id="scan-progress-text">Downloading course...</span>
-              <button id="btn-cancel-scan" class="btn tiny danger">Stop</button>
-            </div>
-            <div class="progress-track">
-              <div id="scan-progress-fill" class="progress-fill"></div>
-            </div>
           </div>
 
           <details class="advanced-box">

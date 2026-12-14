@@ -34,6 +34,13 @@ build-dir/
 __pycache__/
 *.pyc
 
+# Godot 4 local import cache & upgrade backup folders
+.godot/
+the-world-of-loci-(anamnesis)-(4.3)/
+
+# Obsidian local workspace window state (keep templates.json & core config!)
+**/.obsidian/workspace*.json
+
 # Local personal learning archives / event logs if ever placed inside repo
 /courses/
 /state/

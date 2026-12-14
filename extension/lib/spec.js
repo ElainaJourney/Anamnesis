@@ -99,7 +99,7 @@
     const cleaned = String(text || '')
       .replace(/[\uD800-\uDFFF]/g, '')              // Surrogate-pair emojis (👋, 📝, 🎉)
       .replace(/[\u2600-\u27BF\uFE0F]/g, '')        // BMP symbols & dingbats (✏️, ✅)
-      .replace(/[®™©,;!\u2018\u2019]/g, '')         // Trademark symbols, commas & shell-noisy punctuation
+      .replace(/[®™©,;!\u2018\u2019#%]/g, '')       // Trademark symbols, commas, `#` & `%` (which break URL/asset paths!)
       .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')        // OS-illegal path chars
       .replace(/\s+/g, '_')
       .replace(/_+/g, '_')
@@ -189,6 +189,17 @@
   function isGoogleFormsUrl(url) {
     if (!url) return false;
     return /^https?:\/\/(docs\.google\.com\/forms\/|forms\.gle\/)/i.test(String(url).trim());
+  }
+
+  /**
+   * Detect feedback, survey, evaluation, testimonial, or bug-report forms across
+   * EN/DE/ES/FR/IT/PT/NL so opt-in auto-progress NEVER submits placeholder answers
+   * to an instructor's feedback form!
+   */
+  const FEEDBACK_SURVEY_RE = /\b(feedback|survey|evaluation|course\s+review|lesson\s+review|rate\s+this|tell\s+us\s+what\s+you\s+think|how\s+did\s+we\s+do|share\s+your\s+thoughts|suggestions?|testimonials?|report\s+(?:a\s+)?(?:bug|problem|issue|typo|mistake)|contact\s+us|umfrage|r[uü]ckmeldung|bewertung|encuesta|comentarios|sondage)\b/i;
+
+  function isFeedbackOrSurveyText(text) {
+    return FEEDBACK_SURVEY_RE.test(String(text || ''));
   }
 
   /** Normalize a question title for fuzzy matching between viewform cache and viewscore. */
@@ -711,6 +722,7 @@
     formatOrderedId: formatOrderedId,
     extractGoogleFormId: extractGoogleFormId,
     isGoogleFormsUrl: isGoogleFormsUrl,
+    isFeedbackOrSurveyText: isFeedbackOrSurveyText,
     normalizeQuestionKey: normalizeQuestionKey,
     normalizeQuestion: normalizeQuestion,
     buildQuizPayload: buildQuizPayload,

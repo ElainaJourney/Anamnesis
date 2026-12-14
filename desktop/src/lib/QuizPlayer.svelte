@@ -1,0 +1,692 @@
+<script>
+  /**
+   * QuizPlayer.svelte — Interactive Offline SPEC v1.1 Quiz Runner.
+   *
+   * Renders archived `quiz.json` files directly inside `CoursesView.svelte` so learners
+   * can take lesson quizzes without leaving the app or hitting broken `file://` links.
+   *
+   * Supported SPEC v1.1 question types:
+   *   - `context` (read-only reading passage / instructions)
+   *   - `radio` (multiple choice)
+   *   - `checkbox` (multiple selection)
+   *   - `select` (dropdown)
+   *   - `text` (short answer)
+   *   - `grid-radio` & `grid-checkbox` (matrix grids)
+   *
+   * Grading rules (matching offline `quiz.html`):
+   *   - Questions with known `correct` answers are graded green/red with feedback.
+   *   - Questions where the instructor hid the answer key (`correct` is empty) are
+   *     graded NEUTRALLY ("Self-check / Notes only") — never marked wrong!
+   *   - Submitting logs a SPEC v1.1 `LearningEvent` into `state/events.jsonl` so
+   *     streaks, quiz averages, and FSRS cards update immediately.
+   */
+  import { recordEvent } from './api.js';
+
+  let {
+    quiz,
+    courseId = '',
+    lessonId = '',
+    platform = 'local',
+    onCompleted = () => {}
+  } = $props();
+
+  // Displayed question order (can be shuffled or filtered to missed-only)
+  let visibleQuestions = $state([]);
+  // Map of questionId -> user answer (string for radio/select/text, string[] for checkbox, Record<rowIdx, string[]> for grids)
+  let answers = $state({});
+  let submitted = $state(false);
+  let showAnswers = $state(false);
+  let retryMissedMode = $state(false);
+  let scoreSummary = $state(null);
+  let savedMessage = $state('');
+
+  // Reset local quiz state whenever a different quiz object is passed in
+  $effect(() => {
+    const qs = (quiz && quiz.questions) ? [...quiz.questions] : [];
+    visibleQuestions = qs;
+    answers = {};
+    submitted = false;
+    showAnswers = false;
+    retryMissedMode = false;
+    scoreSummary = null;
+    savedMessage = '';
+  });
+
+  /** Normalize strings for forgiving short-answer comparison (case/whitespace insensitive). */
+  function norm(str) {
+    return String(str || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  /** Determine if a question has a known answer key (or is self-check / unknown). */
+  function hasKnownAnswer(q) {
+    if (q.type === 'grid-radio' || q.type === 'grid-checkbox') {
+      return (q.rows || []).some((r) => r.correct && r.correct.length > 0);
+    }
+    return Array.isArray(q.correct) && q.correct.length > 0;
+  }
+
+  /**
+   * Grade a single question:
+   *   returns `'context' | 'unknown' | 'correct' | 'incorrect'`
+   */
+  function gradeQuestion(q) {
+    if (q.type === 'context') return 'context';
+    if (!hasKnownAnswer(q)) return 'unknown';
+
+    const userAns = answers[q.id];
+
+    if (q.type === 'radio' || q.type === 'select') {
+      const picked = norm(userAns);
+      return q.correct.some((c) => norm(c) === picked) ? 'correct' : 'incorrect';
+    }
+
+    if (q.type === 'text') {
+      const typed = norm(userAns);
+      return typed && q.correct.some((c) => norm(c) === typed) ? 'correct' : 'incorrect';
+    }
+
+    if (q.type === 'checkbox') {
+      const picked = Array.isArray(userAns) ? userAns.map(norm).sort() : [];
+      const expected = q.correct.map(norm).sort();
+      return (
+        picked.length === expected.length &&
+        picked.every((val, i) => val === expected[i])
+      )
+        ? 'correct'
+        : 'incorrect';
+    }
+
+    if (q.type === 'grid-radio' || q.type === 'grid-checkbox') {
+      const gridAns = (userAns && typeof userAns === 'object') ? userAns : {};
+      const gradableRows = (q.rows || [])
+        .map((r, idx) => ({ r, idx }))
+        .filter(({ r }) => r.correct && r.correct.length > 0);
+      if (gradableRows.length === 0) return 'unknown';
+
+      const allMatch = gradableRows.every(({ r, idx }) => {
+        const picked = Array.isArray(gridAns[idx]) ? gridAns[idx].map(norm).sort() : [];
+        const expected = r.correct.map(norm).sort();
+        return (
+          picked.length === expected.length &&
+          picked.every((val, i) => val === expected[i])
+        );
+      });
+      return allMatch ? 'correct' : 'incorrect';
+    }
+
+    return 'unknown';
+  }
+
+  function setSingleAnswer(qId, value) {
+    answers = { ...answers, [qId]: value };
+  }
+
+  function toggleCheckboxAnswer(qId, option) {
+    const current = Array.isArray(answers[qId]) ? [...answers[qId]] : [];
+    const idx = current.indexOf(option);
+    if (idx >= 0) {
+      current.splice(idx, 1);
+    } else {
+      current.push(option);
+    }
+    answers = { ...answers, [qId]: current };
+  }
+
+  function setGridRadio(qId, rowIdx, col) {
+    const prev = (answers[qId] && typeof answers[qId] === 'object') ? { ...answers[qId] } : {};
+    prev[rowIdx] = [col];
+    answers = { ...answers, [qId]: prev };
+  }
+
+  function toggleGridCheckbox(qId, rowIdx, col) {
+    const prev = (answers[qId] && typeof answers[qId] === 'object') ? { ...answers[qId] } : {};
+    const rowArr = Array.isArray(prev[rowIdx]) ? [...prev[rowIdx]] : [];
+    const idx = rowArr.indexOf(col);
+    if (idx >= 0) rowArr.splice(idx, 1);
+    else rowArr.push(col);
+    prev[rowIdx] = rowArr;
+    answers = { ...answers, [qId]: prev };
+  }
+
+  async function submitQuiz() {
+    submitted = true;
+    let earned = 0;
+    let possible = 0;
+    let unknownCount = 0;
+    const evaluations = [];
+
+    for (const q of visibleQuestions) {
+      const verdict = gradeQuestion(q);
+      if (verdict === 'context') continue;
+
+      if (verdict === 'unknown') {
+        unknownCount++;
+        continue;
+      }
+
+      possible++;
+      if (verdict === 'correct') earned++;
+
+      evaluations.push({
+        concept: (q.concepts && q.concepts[0]) || (quiz.meta && quiz.meta.title) || 'quiz',
+        itemId: `${courseId}/${lessonId}/${q.id}`,
+        outcome: verdict,
+        fsrsRating: verdict === 'correct' ? 3 : 1
+      });
+    }
+
+    const pct = possible > 0 ? Math.round((earned / possible) * 100) : null;
+    scoreSummary = { earned, possible, unknownCount, pct };
+
+    // Record SPEC v1.1 LearningEvent so streaks, grades & FSRS states update immediately
+    try {
+      await recordEvent({
+        id: '',
+        timestamp: '',
+        client: 'anamnesis-desktop',
+        verb: 'completed',
+        modality: 'reading',
+        target: {
+          courseId,
+          lessonId,
+          itemId: (quiz.meta && quiz.meta.title) || 'quiz',
+          platform: (quiz.meta && quiz.meta.sourcePlatform) || platform,
+          title: (quiz.meta && quiz.meta.title) || 'Lesson Quiz'
+        },
+        evaluations,
+        result: {
+          score: possible > 0 ? earned / possible : null,
+          pointsEarned: earned,
+          pointsPossible: possible,
+          graded: possible > 0
+        }
+      });
+      savedMessage = 'Score & streak saved to events.jsonl!';
+      onCompleted();
+    } catch (_) {
+      savedMessage = '';
+    }
+  }
+
+  function resetQuiz() {
+    visibleQuestions = (quiz && quiz.questions) ? [...quiz.questions] : [];
+    answers = {};
+    submitted = false;
+    retryMissedMode = false;
+    scoreSummary = null;
+    savedMessage = '';
+  }
+
+  function shuffleQuestions() {
+    const arr = [...visibleQuestions];
+    for (let i = arr.length - 1; i > 0; i--) {
+      // Keep context cards in place if desired, or shuffle all non-context items
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    visibleQuestions = arr;
+    answers = {};
+    submitted = false;
+    scoreSummary = null;
+    savedMessage = '';
+  }
+
+  function retryMissedOnly() {
+    const missed = visibleQuestions.filter((q) => gradeQuestion(q) === 'incorrect');
+    if (missed.length === 0) return;
+    visibleQuestions = missed;
+    answers = {};
+    submitted = false;
+    retryMissedMode = true;
+    scoreSummary = null;
+    savedMessage = '';
+  }
+
+  function formatCorrectSummary(q) {
+    if (q.type === 'grid-radio' || q.type === 'grid-checkbox') {
+      return (q.rows || [])
+        .map((r) => `${r.label}: ${r.correct && r.correct.length ? r.correct.join(', ') : 'Self-check'}`)
+        .join(' · ');
+    }
+    return q.correct && q.correct.length ? q.correct.join(' / ') : '';
+  }
+
+  const gradableCount = $derived(
+    visibleQuestions.filter((q) => q.type !== 'context').length
+  );
+  const missedCount = $derived(
+    submitted ? visibleQuestions.filter((q) => gradeQuestion(q) === 'incorrect').length : 0
+  );
+</script>
+
+<div class="quiz-shell">
+  <div class="quiz-header">
+    <div>
+      <h3>{(quiz && quiz.meta && quiz.meta.title) || 'Lesson Quiz'}</h3>
+      {#if quiz && quiz.meta && quiz.meta.description}
+        <p class="muted quiz-desc">{quiz.meta.description}</p>
+      {/if}
+      <p class="muted quiz-meta-line">
+        {gradableCount} question{gradableCount === 1 ? '' : 's'}
+        {#if retryMissedMode}· <strong>Retrying missed questions</strong>{/if}
+      </p>
+    </div>
+
+    <div class="quiz-toolbar">
+      <button type="button" class="secondary small" onclick={shuffleQuestions}>Shuffle</button>
+      <button type="button" class="secondary small" onclick={() => (showAnswers = !showAnswers)}>
+        {showAnswers ? 'Hide Answers' : 'Show Answers'}
+      </button>
+      <button type="button" class="secondary small" onclick={resetQuiz}>Reset</button>
+    </div>
+  </div>
+
+  {#if submitted && scoreSummary}
+    <div class="score-banner" class:perfect={scoreSummary.possible > 0 && scoreSummary.earned === scoreSummary.possible}>
+      <div>
+        {#if scoreSummary.possible > 0}
+          <strong>Score: {scoreSummary.earned} / {scoreSummary.possible} ({scoreSummary.pct}%)</strong>
+        {:else}
+          <strong>Submitted — Review Teacher Notes Below</strong>
+        {/if}
+        {#if scoreSummary.unknownCount > 0}
+          <span class="muted">
+            · {scoreSummary.unknownCount} self-check item{scoreSummary.unknownCount === 1 ? '' : 's'} (not marked wrong)
+          </span>
+        {/if}
+        {#if savedMessage}
+          <span class="saved-pill">✓ {savedMessage}</span>
+        {/if}
+      </div>
+
+      {#if missedCount > 0}
+        <button type="button" class="small" onclick={retryMissedOnly}>
+          Retry {missedCount} Missed
+        </button>
+      {/if}
+    </div>
+  {/if}
+
+  <div class="question-list">
+    {#each visibleQuestions as q, idx (q.id + '-' + idx)}
+      {@const verdict = submitted ? gradeQuestion(q) : null}
+
+      {#if q.type === 'context'}
+        <div class="q-card q-context">
+          <h4>{q.question}</h4>
+          {#if q.body}
+            <p class="q-body">{q.body}</p>
+          {/if}
+          {#each q.images || [] as img}
+            <img class="q-img" src={img} alt="Quiz reference" />
+          {/each}
+        </div>
+      {:else}
+        <div
+          class="q-card"
+          class:q-correct={verdict === 'correct'}
+          class:q-incorrect={verdict === 'incorrect'}
+          class:q-neutral={verdict === 'unknown'}
+        >
+          <div class="q-prompt-row">
+            <span class="q-num">Q{idx + 1}</span>
+            <div class="q-prompt">{q.question}</div>
+            {#if verdict === 'correct'}
+              <span class="badge ok">✓ Correct</span>
+            {:else if verdict === 'incorrect'}
+              <span class="badge bad">✗ Review</span>
+            {:else if verdict === 'unknown'}
+              <span class="badge neutral">ℹ Self-Check</span>
+            {/if}
+          </div>
+
+          {#each q.images || [] as img}
+            <img class="q-img" src={img} alt="Question illustration" />
+          {/each}
+
+          <!-- Multiple Choice (radio) -->
+          {#if q.type === 'radio'}
+            <div class="opt-list">
+              {#each q.options || [] as opt}
+                <label class="opt-row">
+                  <input
+                    type="radio"
+                    name={`q-${q.id}-${idx}`}
+                    value={opt}
+                    checked={answers[q.id] === opt}
+                    onchange={() => setSingleAnswer(q.id, opt)}
+                  />
+                  <span>{opt}</span>
+                </label>
+              {/each}
+            </div>
+
+          <!-- Checkboxes (multi-select) -->
+          {:else if q.type === 'checkbox'}
+            <div class="opt-list">
+              {#each q.options || [] as opt}
+                <label class="opt-row">
+                  <input
+                    type="checkbox"
+                    checked={Array.isArray(answers[q.id]) && answers[q.id].includes(opt)}
+                    onchange={() => toggleCheckboxAnswer(q.id, opt)}
+                  />
+                  <span>{opt}</span>
+                </label>
+              {/each}
+            </div>
+
+          <!-- Dropdown (select) -->
+          {:else if q.type === 'select'}
+            <select
+              class="q-select"
+              value={answers[q.id] || ''}
+              onchange={(e) => setSingleAnswer(q.id, e.currentTarget.value)}
+            >
+              <option value="">-- Choose an answer --</option>
+              {#each q.options || [] as opt}
+                <option value={opt}>{opt}</option>
+              {/each}
+            </select>
+
+          <!-- Short Answer (text) -->
+          {:else if q.type === 'text'}
+            <input
+              type="text"
+              class="q-input"
+              placeholder="Type your answer..."
+              value={answers[q.id] || ''}
+              oninput={(e) => setSingleAnswer(q.id, e.currentTarget.value)}
+            />
+
+          <!-- Grid Questions (grid-radio / grid-checkbox) -->
+          {:else if q.type === 'grid-radio' || q.type === 'grid-checkbox'}
+            <div class="grid-wrap">
+              <table class="q-grid">
+                <thead>
+                  <tr>
+                    <th></th>
+                    {#each q.columns || [] as col}
+                      <th>{col}</th>
+                    {/each}
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each q.rows || [] as row, rIdx}
+                    <tr>
+                      <td class="row-label">{row.label}</td>
+                      {#each q.columns || [] as col}
+                        {@const selected = Array.isArray(answers[q.id]?.[rIdx]) && answers[q.id][rIdx].includes(col)}
+                        <td class="grid-cell">
+                          {#if q.type === 'grid-radio'}
+                            <input
+                              type="radio"
+                              name={`grid-${q.id}-${rIdx}`}
+                              checked={selected}
+                              onchange={() => setGridRadio(q.id, rIdx, col)}
+                            />
+                          {:else}
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              onchange={() => toggleGridCheckbox(q.id, rIdx, col)}
+                            />
+                          {/if}
+                        </td>
+                      {/each}
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+
+          <!-- Revealed Answer Key & Teacher Notes -->
+          {#if submitted || showAnswers}
+            {@const answerText = formatCorrectSummary(q)}
+            {#if answerText || q.feedback}
+              <div class="q-feedback">
+                {#if answerText}
+                  <div><strong>Answer:</strong> {answerText}</div>
+                {/if}
+                {#if q.feedback}
+                  <div class="teacher-note"><strong>Teacher Notes:</strong> {q.feedback}</div>
+                {/if}
+              </div>
+            {/if}
+          {/if}
+        </div>
+      {/if}
+    {/each}
+  </div>
+
+  <div class="quiz-footer">
+    <button type="button" onclick={submitQuiz}>
+      {submitted ? 'Re-Check Answers' : 'Check Answers'}
+    </button>
+    {#if submitted}
+      <button type="button" class="secondary" onclick={resetQuiz}>Try Again</button>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .quiz-shell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+
+  .quiz-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  .quiz-header h3 {
+    margin: 0 0 0.25rem;
+  }
+
+  .quiz-desc,
+  .quiz-meta-line {
+    margin: 0.15rem 0;
+  }
+
+  .quiz-toolbar {
+    display: flex;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .score-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding: 0.8rem 1rem;
+    border-radius: 8px;
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .score-banner.perfect {
+    border-color: var(--ok);
+  }
+
+  .saved-pill {
+    display: inline-block;
+    margin-left: 0.5rem;
+    color: var(--ok);
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+
+  .question-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .q-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.95rem 1.05rem;
+  }
+
+  .q-context {
+    border-left: 4px solid var(--accent);
+  }
+
+  .q-context h4 {
+    margin: 0 0 0.35rem;
+  }
+
+  .q-body {
+    margin: 0;
+    white-space: pre-wrap;
+  }
+
+  .q-correct {
+    border-color: var(--ok);
+  }
+
+  .q-incorrect {
+    border-color: var(--bad, #ef4444);
+  }
+
+  .q-neutral {
+    border-color: var(--accent);
+  }
+
+  .q-prompt-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.55rem;
+    margin-bottom: 0.65rem;
+  }
+
+  .q-num {
+    font-size: 0.78rem;
+    font-weight: 700;
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+    background: var(--hover);
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .q-prompt {
+    font-weight: 600;
+    flex: 1;
+    line-height: 1.4;
+  }
+
+  .badge {
+    font-size: 0.76rem;
+    font-weight: 700;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  .badge.ok {
+    background: rgba(34, 197, 94, 0.16);
+    color: var(--ok);
+  }
+
+  .badge.bad {
+    background: rgba(239, 68, 68, 0.16);
+    color: #ef4444;
+  }
+
+  .badge.neutral {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .q-img {
+    max-width: 100%;
+    max-height: 280px;
+    border-radius: 6px;
+    margin: 0.4rem 0 0.7rem;
+    display: block;
+  }
+
+  .opt-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .opt-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    cursor: pointer;
+  }
+
+  .opt-row:hover {
+    background: var(--hover);
+  }
+
+  .q-select,
+  .q-input {
+    width: 100%;
+    max-width: 420px;
+    padding: 0.5rem 0.65rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    font-size: 0.92rem;
+  }
+
+  .grid-wrap {
+    overflow-x: auto;
+  }
+
+  .q-grid {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88rem;
+  }
+
+  .q-grid th,
+  .q-grid td {
+    padding: 0.45rem 0.55rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .grid-cell {
+    text-align: center;
+  }
+
+  .q-feedback {
+    margin-top: 0.75rem;
+    padding: 0.65rem 0.8rem;
+    border-radius: 6px;
+    background: var(--hover);
+    font-size: 0.88rem;
+    line-height: 1.45;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .teacher-note {
+    white-space: pre-wrap;
+  }
+
+  .quiz-footer {
+    display: flex;
+    gap: 0.6rem;
+    align-items: center;
+  }
+</style>

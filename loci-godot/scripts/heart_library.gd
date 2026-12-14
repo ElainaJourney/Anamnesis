@@ -1,0 +1,2300 @@
+# =============================================================================
+# heart_library.gd — The Grand Enclosed Library of Loci, Solarpunk Garden &
+#                    Massive Hexagonal Mind Tiles in the Dream Nebula
+# =============================================================================
+# Spatial layout from the center outward:
+#   1. Zone 1 (0m – 26m):  Grand Enclosed Glass-Domed Library Rotunda
+#      - Curved timber & stone walls, 2-tier bookshelves, glowing glass skylight
+#        dome looking up into the cosmic nebula, central reading astrolabe,
+#        Social Portals (Shared Commons + Friends' Libraries), and 9 wide arched
+#        doorways leading outside.
+#   2. Zone 2 (26m – 48m): Lush Solarpunk Garden Ring
+#      - Terraced emerald lawns surrounding the Library building, 9 radiating
+#        stone walkways, stylized solarpunk trees, glowing garden lanterns,
+#        planter beds, and the 9 Open UDC Wing Archways at the garden overlook.
+#   3. Zone 3 (50m – 140m+): Massive Hexagonal Mind Tiles (18m across!)
+#      - Huge 6-sided floating hexagonal islands extending outward into the
+#        dream nebula along every UDC branch—big enough for entire cafés,
+#        courtyards, and community Blender scenes!
+#      - Inner hexagons are solid & connected by bridges; outer frontier
+#        hexagons softly hover and fade/materialize into existence as you learn.
+#   4. Digital Echoes with Progress Resonance shimmer on shared UDC hexagons!
+# =============================================================================
+
+@tool
+extends Node3D
+
+const UDC_WAYPOST_SCRIPT := preload("res://scripts/udc_waypost.gd")
+const DIGITAL_ECHO_SCRIPT := preload("res://scripts/digital_echo.gd")
+const COURSE_SCREEN_SCRIPT := preload("res://scripts/course_screen.gd")
+const FLASHCARD_TOTEM_SCRIPT := preload("res://scripts/flashcard_totem.gd")
+const ASSET_LOADER_SCRIPT := preload("res://scripts/asset_loader.gd")
+const AVATAR_RIG_SCRIPT := preload("res://scripts/avatar_rig.gd")
+const AVATAR_WARDROBE_UI_SCRIPT := preload("res://scripts/avatar_wardrobe_ui.gd")
+const HOLO_TABLET_UI_SCRIPT := preload("res://scripts/holo_tablet_ui.gd")
+const LOCI_THEME_SCRIPT := preload("res://scripts/loci_theme.gd")
+const DREAM_NEBULA_SHADER := preload("res://shaders/dream_nebula_sky.gdshader")
+
+# Key architectural radii & heights (100% Gapless 3-Hex Trefoil + Infinite Honeycomb!)
+#   - Every tile in Loci (both the 3-Hex Solarpunk Garden AND all infinite UDC Mind Tiles)
+#     shares ONE exact pointy-top axial hex grid (`rotation.y = 0`, zero gaps, zero overlaps!).
+#   - `HEX_RADIUS = 62.0m` gives giant 124m-wide hexes and a sprawling garden around the 28m Library!
+const SQRT3: float = 1.7320508
+const LIBRARY_RADIUS: float = 28.0
+const STORY_HEIGHT: float = 6.2
+const LIBRARY_WALL_HEIGHT: float = 19.2    # 3 full stories!
+const HEX_RADIUS: float = 62.0             # Spacious 124m corner-to-corner / 107.4m flat-to-flat Mega-Hexes!
+const HEX_APOTHEM: float = 53.6936         # 62.0 * sqrt(3)/2
+
+# The 3 mutually touching center Hexagons forming the lush Trefoil Solarpunk Garden!
+# Their shared triple-vertex sits at exact world origin `(0, 0, 0)` right under the Library!
+const GARDEN_HEXES: Array[Vector2i] = [
+	Vector2i(0, 0),
+	Vector2i(1, 0),
+	Vector2i(0, 1),
+]
+
+# The 6 axial neighbor steps on a pointy-top hex grid
+const HEX_DIRS: Array[Vector2i] = [
+	Vector2i(1, 0),
+	Vector2i(1, -1),
+	Vector2i(0, -1),
+	Vector2i(-1, 0),
+	Vector2i(-1, 1),
+	Vector2i(0, 1),
+]
+
+# The 9 active open UDC main classes mapped 1:1 onto the EXACT 9 neighbor hexes
+# ringing the 3-Hex Trefoil Garden! (Angles sit within 0.9° of a perfect 40° Nonagon!)
+const UDC_WINGS: Array = [
+	{"code": "0", "title": "Computing & Knowledge", "deg": 0.0, "q": 1, "r": -1, "q2": 1, "r2": -2, "cove": true, "color": Color(0.35, 0.85, 0.95)},
+	{"code": "1", "title": "Philosophy & Psychology", "deg": 40.893, "q": 2, "r": -1, "q2": 3, "r2": -2, "cove": false, "color": Color(0.75, 0.52, 0.96)},
+	{"code": "2", "title": "Religion & Traditions", "deg": 79.107, "q": 2, "r": 0, "q2": 3, "r2": 0, "cove": false, "color": Color(0.96, 0.78, 0.36)},
+	{"code": "3", "title": "Social Sciences & Law", "deg": 120.0, "q": 1, "r": 1, "q2": 2, "r2": 1, "cove": true, "color": Color(0.95, 0.56, 0.42)},
+	{"code": "5", "title": "Math & Natural Sciences", "deg": 160.893, "q": 0, "r": 2, "q2": 0, "r2": 3, "cove": false, "color": Color(0.28, 0.88, 0.62)},
+	{"code": "6", "title": "Applied Tech & Crafts", "deg": 199.107, "q": -1, "r": 2, "q2": -2, "r2": 3, "cove": false, "color": Color(0.94, 0.68, 0.28)},
+	{"code": "7", "title": "Arts, Music & Design", "deg": 240.0, "q": -1, "r": 1, "q2": -2, "r2": 2, "cove": true, "color": Color(0.95, 0.45, 0.72)},
+	{"code": "8", "title": "Languages & Literature", "deg": 280.893, "q": -1, "r": 0, "q2": -2, "r2": 0, "cove": false, "color": Color(0.49, 0.43, 0.96)},
+	{"code": "9", "title": "Geography & History", "deg": 319.107, "q": 0, "r": -1, "q2": 0, "r2": -2, "cove": false, "color": Color(0.42, 0.82, 0.52)},
+]
+
+
+## Universal axial `(q, r)` -> 3D world center for our 100% gapless Trefoil Honeycomb!
+static func hex_to_world(q: int, r: int) -> Vector3:
+	var x: float = SQRT3 * HEX_RADIUS * (float(q) + float(r) * 0.5 - 0.5)
+	var z: float = HEX_RADIUS * (1.5 * float(r) - 0.5)
+	return Vector3(x, 0.0, z)
+
+
+static func _hex_key(coord: Vector2i) -> String:
+	return "%d,%d" % [coord.x, coord.y]
+
+@onready var player: CharacterBody3D = $Player
+@onready var status_label: Label = $HudLayer/TopPanel/Margin/VBox/StatusLabel
+@onready var stats_label: Label = $HudLayer/TopPanel/Margin/VBox/StatsLabel
+@onready var prompt_label: Label = $HudLayer/PromptLabel
+@onready var inspect_panel: PanelContainer = $HudLayer/InspectPanel
+@onready var inspect_title: Label = $HudLayer/InspectPanel/Margin/VBox/InspectTitle
+@onready var inspect_body: Label = $HudLayer/InspectPanel/Margin/VBox/InspectBody
+
+var _loci_locations: Array = []
+var _loci_characters: Array = []
+var _nebula_motes: Array = []          # Gently drifting starlight/nebula particles
+var _frontier_tiles: Array = []        # Giant hex tiles fading/materializing out of the void
+var _gantry_units: Array = []          # Animated robotic book-retrieval gantries on the upper rail!
+var _astrolabe_rings: Array = []       # Slowly rotating holo-rings above the Central Info Desk
+var _holo_pages: Array = []            # Gently drifting cyan/pink/purple holographic book ribbons!
+var _echo_nodes: Array = []            # Live or preview Digital Echoes on shared UDC hexagons
+var _echo_container: Node3D = null
+var _course_screens_root: Node3D = null
+var _totems_root: Node3D = null
+var _mirror_avatar: Node3D = null
+var _studio_camera: Camera3D = null
+var _studio_light: OmniLight3D = null
+var _studio_dist: float = 2.75
+var _studio_height: float = 1.15
+var _studio_dragging: bool = false
+var _wardrobe_ui: PanelContainer = null
+var _holo_tablet_ui: PanelContainer = null
+var _active_tablet_channel: String = "public"
+var _active_totem: Node = null         # Currently open Flashcard/Quiz Totem in the HUD
+var _active_card_revealed: bool = false
+var _completed_lessons_total: int = 0
+var _time_elapsed: float = 0.0
+
+
+func _ready() -> void:
+	# Clean up any previously generated preview root (prevents duplicates in `@tool` Editor mode)
+	for child in get_children():
+		if child.name in [
+			"EnclosedLibraryBuilding",
+			"SolarpunkGarden",
+			"NebulaStarfield",
+			"UdcWingsAndHexes",
+			"SocialPortals",
+			"DigitalEchoes",
+			"LibraryCourseScreens",
+			"HexFlashcardTotems",
+			"AvatarMirrorAlcove",
+		]:
+			child.queue_free()
+
+	_echo_container = Node3D.new()
+	_echo_container.name = "DigitalEchoes"
+	add_child(_echo_container)
+
+	_course_screens_root = Node3D.new()
+	_course_screens_root.name = "LibraryCourseScreens"
+	add_child(_course_screens_root)
+
+	_totems_root = Node3D.new()
+	_totems_root.name = "HexFlashcardTotems"
+	add_child(_totems_root)
+
+	_nebula_motes.clear()
+	_frontier_tiles.clear()
+	_gantry_units.clear()
+	_astrolabe_rings.clear()
+	_holo_pages.clear()
+
+	# 0. Apply the Painterly Cosmic Dream Nebula & Starfield Sky Shader!
+	_apply_dream_nebula_sky()
+
+	# 1. Build the 3 concentric realms: Enclosed Library -> Solarpunk Garden -> Giant Hex Tiles
+	_build_enclosed_library_building()
+	_build_solarpunk_garden_ring()
+	_spawn_nebula_starfield()
+	_spawn_udc_wings_and_giant_hex_tiles()
+	_spawn_social_portals()
+	_spawn_library_course_screens([])
+	_spawn_hex_flashcard_totems([])
+	_spawn_digital_echoes([])
+	_build_avatar_mirror_alcove()
+
+	# In the Godot 3D Editor preview (`@tool`), stop here so you can fly around
+	# and inspect the 3-story Library, Garden & Giant Hexes without running game HUD/network logic!
+	if Engine.is_editor_hint():
+		return
+
+	# 2. Apply unified Cozy Cosmic HUD theme (matching the 2D Desktop App!) & mount Wardrobe (`C`)
+	var cosmic_theme: Theme = LOCI_THEME_SCRIPT.build_cosmic_theme()
+	for hud_child in $HudLayer.get_children():
+		if hud_child is Control:
+			(hud_child as Control).theme = cosmic_theme
+	var saved_avatar_cfg: Dictionary = AVATAR_RIG_SCRIPT.load_avatar_recipe(Anamnesis.last_archive_root)
+	_apply_avatar_config_everywhere(saved_avatar_cfg)
+	_wardrobe_ui = AVATAR_WARDROBE_UI_SCRIPT.new()
+	_wardrobe_ui.theme = cosmic_theme
+	$HudLayer.add_child(_wardrobe_ui)
+	_wardrobe_ui.setup_wardrobe(saved_avatar_cfg, Anamnesis.last_archive_root)
+	_wardrobe_ui.config_changed.connect(_on_wardrobe_config_changed)
+	_wardrobe_ui.expression_changed.connect(_on_wardrobe_expression_changed)
+	_wardrobe_ui.camera_preset_requested.connect(_on_studio_camera_preset)
+	_wardrobe_ui.closed.connect(_close_wardrobe)
+
+	# 2b. Mount the In-World 2D Holo-Tablet (`Tab` key) synced 1-to-1 with 2D Desktop!
+	_holo_tablet_ui = HOLO_TABLET_UI_SCRIPT.new()
+	_holo_tablet_ui.theme = cosmic_theme
+	$HudLayer.add_child(_holo_tablet_ui)
+	_holo_tablet_ui.setup_tablet()
+	_holo_tablet_ui.channel_selected.connect(func(ch_id: String) -> void:
+		_active_tablet_channel = ch_id
+		Anamnesis.fetch_social_posts(ch_id)
+	)
+	_holo_tablet_ui.post_submitted.connect(func(ch_id: String, txt: String, udc: String) -> void:
+		_active_tablet_channel = ch_id
+		Anamnesis.create_social_post(ch_id, txt, udc)
+	)
+	_holo_tablet_ui.cheer_requested.connect(func(peer_id: String) -> void:
+		Anamnesis.send_cheer(peer_id)
+	)
+	_holo_tablet_ui.refresh_requested.connect(func() -> void:
+		Anamnesis.fetch_study_data()
+		Anamnesis.fetch_friends()
+		Anamnesis.fetch_social_posts(_active_tablet_channel)
+	)
+	_holo_tablet_ui.closed.connect(_close_holo_tablet)
+
+	# 3. Wire player look/interact signals to the HUD
+	player.waypost_focused.connect(_on_waypost_focused)
+	player.waypost_interacted.connect(_on_waypost_interacted)
+	prompt_label.visible = false
+	inspect_panel.visible = false
+
+	# 3. Connect to the live Anamnesis Desktop App bridge (127.0.0.1:47291)
+	Anamnesis.connected.connect(_on_anamnesis_connected)
+	Anamnesis.summary_loaded.connect(_on_summary_loaded)
+	Anamnesis.loci_loaded.connect(_on_loci_loaded)
+	Anamnesis.friends_loaded.connect(_on_friends_loaded)
+	Anamnesis.study_data_loaded.connect(_on_study_data_loaded)
+	Anamnesis.cheer_sent.connect(_on_cheer_sent)
+	Anamnesis.social_posts_loaded.connect(_on_social_posts_loaded)
+	Anamnesis.social_post_created.connect(_on_social_post_created)
+	Anamnesis.bridge_error.connect(_on_bridge_error)
+
+	if Anamnesis.is_connected_to_bridge:
+		_on_anamnesis_connected(Anamnesis.last_app_version, Anamnesis.last_archive_root)
+	else:
+		status_label.text = "Your Library of Loci  ·  Offline Mode (start Anamnesis Desktop for live sync)"
+
+
+func _process(delta: float) -> void:
+	_time_elapsed += delta
+
+	# Gently float & shimmer frontier giant hexagons as they materialize out of the nebula!
+	var player_pos: Vector3 = Vector3.ZERO
+	if not Engine.is_editor_hint() and is_instance_valid(player):
+		player_pos = player.global_position
+	for tile_info in _frontier_tiles:
+		var node: Node3D = tile_info["node"]
+		var mat: StandardMaterial3D = tile_info["material"]
+		var rim_mat: StandardMaterial3D = tile_info["rim_material"]
+		var base_y: float = tile_info["base_y"]
+		var base_alpha: float = tile_info["base_alpha"]
+		var phase: float = tile_info["phase"]
+
+		var dist: float = player_pos.distance_to(node.global_position)
+		var proximity_boost: float = clampf(1.0 - (dist - 12.0) / 28.0, 0.0, 0.65)
+		var target_alpha: float = clampf(base_alpha + proximity_boost, 0.08, 0.95)
+		var hover_amp: float = lerpf(0.45, 0.05, target_alpha)
+
+		node.position.y = base_y + sin(_time_elapsed * 0.95 + phase) * hover_amp
+		mat.albedo_color.a = target_alpha
+		mat.emission_energy_multiplier = 0.18 + target_alpha * 0.35
+		rim_mat.albedo_color.a = clampf(target_alpha + 0.15, 0.18, 0.95)
+		rim_mat.emission_energy_multiplier = 0.35 + target_alpha * 0.55
+
+	# Subtle slow drift for nebula light motes in the cosmic void
+	for mote in _nebula_motes:
+		var m_node: Node3D = mote["node"]
+		m_node.position.y = mote["base_y"] + sin(_time_elapsed * 0.4 + mote["phase"]) * 0.9
+
+	# Gently rotate the holographic astrolabe above the Central Information & Discovery Desk
+	for i in range(_astrolabe_rings.size()):
+		var ring: Node3D = _astrolabe_rings[i]
+		ring.rotate_y(delta * (0.35 if i % 2 == 0 else -0.28))
+		ring.rotate_x(delta * (0.15 if i % 2 == 0 else -0.18))
+
+	# Animate the Robotic Gantry Book Retrieval System gliding smoothly around all 3 stories!
+	for g in _gantry_units:
+		var pivot: Node3D = g["pivot"]
+		var carriage: Node3D = g["carriage"]
+		var arm: Node3D = g["arm"]
+		var speed: float = g["orbit_speed"]
+		var phase: float = g["phase"]
+
+		# Smooth orbit around the circular dome track
+		pivot.rotate_y(delta * speed)
+		# Book-retriever shuttle glides smoothly up & down across Stories 1, 2, and 3
+		var wave: float = 0.5 + 0.5 * sin(_time_elapsed * 0.55 + phase)
+		carriage.position.y = lerpf(2.8, 15.2, wave)
+		# Robotic picker arm gently reaches out toward shelves & retracts
+		arm.position.z = lerpf(-0.9, -2.0, 0.5 + 0.5 * sin(_time_elapsed * 1.3 + phase))
+
+	# Gently float the cyan/pink/purple holographic book ribbons inside the Library!
+	for hp in _holo_pages:
+		var p_node: Node3D = hp["node"]
+		if is_instance_valid(p_node):
+			p_node.position.y = float(hp["base_y"]) + sin(_time_elapsed * 0.85 + float(hp["phase"])) * 0.45
+
+
+## Handle C (Avatar Wardrobe), Space (flip flashcard), and 1-4 (FSRS recall rating)!
+func _unhandled_input(event: InputEvent) -> void:
+	if Engine.is_editor_hint():
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_TAB:
+			if _holo_tablet_ui and _holo_tablet_ui.visible:
+				_close_holo_tablet()
+			else:
+				_open_holo_tablet()
+			get_viewport().set_input_as_handled()
+			return
+		if event.keycode == KEY_ESCAPE and _holo_tablet_ui and _holo_tablet_ui.visible:
+			_close_holo_tablet()
+			get_viewport().set_input_as_handled()
+			return
+		if _holo_tablet_ui and _holo_tablet_ui.visible:
+			# Let LineEdit typing inside the Holo-Tablet work without triggering C/Space hotkeys!
+			return
+		if event.keycode == KEY_C:
+			if _wardrobe_ui and _wardrobe_ui.visible:
+				_close_wardrobe()
+			else:
+				_open_wardrobe()
+			get_viewport().set_input_as_handled()
+			return
+		if event.keycode == KEY_ESCAPE and _wardrobe_ui and _wardrobe_ui.visible:
+			_close_wardrobe()
+			get_viewport().set_input_as_handled()
+			return
+	# 360° Avatar Turntable Drag + Mouse Wheel Zoom while Studio Wardrobe is open!
+	if _wardrobe_ui and _wardrobe_ui.visible:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.position.x > 438.0:
+				if mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
+					_studio_dragging = mb.pressed
+				elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+					_studio_dist = clampf(_studio_dist - 0.18, 0.95, 4.4)
+					_update_studio_camera_transform()
+					get_viewport().set_input_as_handled()
+				elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+					_studio_dist = clampf(_studio_dist + 0.18, 0.95, 4.4)
+					_update_studio_camera_transform()
+					get_viewport().set_input_as_handled()
+		elif event is InputEventMouseMotion and _studio_dragging:
+			var mm := event as InputEventMouseMotion
+			if _mirror_avatar and is_instance_valid(_mirror_avatar):
+				_mirror_avatar.rotate_y(mm.relative.x * 0.012)
+			_studio_height = clampf(_studio_height + mm.relative.y * 0.0035, 0.55, 2.05)
+			_update_studio_camera_transform()
+			get_viewport().set_input_as_handled()
+		return
+	if _active_totem == null or not inspect_panel.visible:
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_SPACE:
+			if not _active_card_revealed:
+				_reveal_active_flashcard()
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_Q:
+			_close_active_flashcard()
+			get_viewport().set_input_as_handled()
+		elif _active_card_revealed and event.keycode in [KEY_1, KEY_2, KEY_3, KEY_4]:
+			var rating: int = 1
+			if event.keycode == KEY_2:
+				rating = 2
+			elif event.keycode == KEY_3:
+				rating = 3
+			elif event.keycode == KEY_4:
+				rating = 4
+			_rate_active_flashcard(rating)
+			get_viewport().set_input_as_handled()
+
+
+# =============================================================================
+# ZONE 1: Grand 3-Story Enclosed Library, Spiral Staircases, Central Info &
+#         Discovery Desk & Robotic Gantry Book Retrieval System (0m – 28m)
+# =============================================================================
+
+func _build_enclosed_library_building() -> void:
+	var lib_root := Node3D.new()
+	lib_root.name = "EnclosedLibraryBuilding"
+	add_child(lib_root)
+
+	# --- Shared Cozy Timber, Warm Stone, Brass, Glass & Cyberpunk Glow Mats ---
+	var floor_mat := StandardMaterial3D.new()
+	floor_mat.albedo_color = Color(0.28, 0.21, 0.16)
+	floor_mat.roughness = 0.72
+
+	var wall_mat := StandardMaterial3D.new()
+	wall_mat.albedo_color = Color(0.22, 0.19, 0.23)
+	wall_mat.roughness = 0.80
+
+	var timber_mat := StandardMaterial3D.new()
+	timber_mat.albedo_color = Color(0.36, 0.24, 0.17)
+	timber_mat.roughness = 0.68
+
+	var brass_mat := StandardMaterial3D.new()
+	brass_mat.albedo_color = Color(0.76, 0.62, 0.34)
+	brass_mat.metallic = 0.72
+	brass_mat.roughness = 0.28
+
+	var rail_glass_mat := StandardMaterial3D.new()
+	rail_glass_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rail_glass_mat.albedo_color = Color(0.55, 0.88, 0.84, 0.24)
+	rail_glass_mat.roughness = 0.12
+
+	var glass_dome_mat := StandardMaterial3D.new()
+	glass_dome_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass_dome_mat.albedo_color = Color(0.46, 0.72, 0.86, 0.18)
+	glass_dome_mat.emission_enabled = true
+	glass_dome_mat.emission = Color(0.28, 0.56, 0.74)
+	glass_dome_mat.emission_energy_multiplier = 0.35
+	glass_dome_mat.roughness = 0.12
+	glass_dome_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	var warm_glow_mat := StandardMaterial3D.new()
+	warm_glow_mat.albedo_color = Color(0.99, 0.82, 0.46)
+	warm_glow_mat.emission_enabled = true
+	warm_glow_mat.emission = Color(0.99, 0.76, 0.36)
+	warm_glow_mat.emission_energy_multiplier = 2.2
+
+	var holo_cyan_mat := StandardMaterial3D.new()
+	holo_cyan_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	holo_cyan_mat.albedo_color = Color(0.09, 0.91, 0.89, 0.78)   # Signature #17e8e2 Electric Cyan
+	holo_cyan_mat.emission_enabled = true
+	holo_cyan_mat.emission = Color(0.09, 0.91, 0.89)
+	holo_cyan_mat.emission_energy_multiplier = 1.4
+
+	var neon_pink_mat := StandardMaterial3D.new()
+	neon_pink_mat.albedo_color = Color(0.96, 0.18, 0.69)         # Signature #f42eb1 Hot Pink
+	neon_pink_mat.emission_enabled = true
+	neon_pink_mat.emission = Color(0.96, 0.18, 0.69)
+	neon_pink_mat.emission_energy_multiplier = 1.5
+
+	var neon_purple_mat := StandardMaterial3D.new()
+	neon_purple_mat.albedo_color = Color(0.80, 0.0, 1.0)         # Signature #cc00ff Cosmic Purple
+	neon_purple_mat.emission_enabled = true
+	neon_purple_mat.emission = Color(0.80, 0.0, 1.0)
+	neon_purple_mat.emission_energy_multiplier = 1.35
+
+	# --- 1. Grand Circular Interior Hardwood Floor (Radius 28.5m) ------------
+	var floor_body := StaticBody3D.new()
+	var floor_mesh := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = LIBRARY_RADIUS + 0.5
+	cyl.bottom_radius = LIBRARY_RADIUS + 0.5
+	cyl.height = 0.8
+	cyl.radial_segments = 48
+	floor_mesh.mesh = cyl
+	floor_mesh.material_override = floor_mat
+	floor_mesh.position = Vector3(0.0, -0.35, 0.0)
+	floor_body.add_child(floor_mesh)
+
+	var floor_col := CollisionShape3D.new()
+	var col_shape := CylinderShape3D.new()
+	col_shape.radius = LIBRARY_RADIUS + 0.5
+	col_shape.height = 0.8
+	floor_col.shape = col_shape
+	floor_col.position = Vector3(0.0, -0.35, 0.0)
+	floor_body.add_child(floor_col)
+	lib_root.add_child(floor_body)
+
+	# --- 2. Central Information & Discovery Desk (Interactive Hub!) ----------
+	_build_central_info_desk(lib_root, timber_mat, brass_mat, warm_glow_mat, holo_cyan_mat)
+
+	# Warm soaring chandelier lights illuminating all 3 floors
+	for light_y in [6.5, 14.5]:
+		var main_light := OmniLight3D.new()
+		main_light.light_color = Color(1.0, 0.87, 0.65)
+		main_light.light_energy = 3.8
+		main_light.omni_range = 46.0
+		main_light.position = Vector3(0.0, light_y, 0.0)
+		lib_root.add_child(main_light)
+
+	# --- 3. 3-Story Enclosed Rotunda Walls, Bookshelves & Walkable Galleries -
+	var book_colors: Array[Color] = [
+		Color(0.58, 0.24, 0.24),
+		Color(0.22, 0.44, 0.36),
+		Color(0.28, 0.34, 0.56),
+		Color(0.66, 0.48, 0.22),
+		Color(0.46, 0.28, 0.52),
+	]
+
+	for i in range(9):
+		var wing: Dictionary = UDC_WINGS[i]
+		var next_wing: Dictionary = UDC_WINGS[(i + 1) % 9]
+		var door_deg: float = float(wing["deg"])
+		var next_deg: float = float(next_wing["deg"])
+		if next_deg <= door_deg:
+			next_deg += 360.0
+		var wall_deg: float = (door_deg + next_deg) * 0.5
+
+		# A) Solid 3-Story Wall Bay + 3-Tier Cozy Bookshelves + Walkable Gallery Segments
+		var wall_rad: float = deg_to_rad(wall_deg)
+		var wall_dir := Vector3(sin(wall_rad), 0.0, -cos(wall_rad))
+		var wall_pos: Vector3 = wall_dir * LIBRARY_RADIUS
+
+		var wall_bay := StaticBody3D.new()
+		wall_bay.name = "LibraryWallBay_%d" % i
+		wall_bay.position = wall_pos
+		lib_root.add_child(wall_bay)
+		wall_bay.look_at(Vector3(0.0, 0.0, 0.0), Vector3.UP)
+
+		# Outer curved-segment rotunda wall (12.8m wide x 19.2m tall = 3 full stories!)
+		var panel := MeshInstance3D.new()
+		var p_box := BoxMesh.new()
+		p_box.size = Vector3(12.8, LIBRARY_WALL_HEIGHT, 1.0)
+		panel.mesh = p_box
+		panel.material_override = wall_mat
+		panel.position = Vector3(0.0, LIBRARY_WALL_HEIGHT * 0.5, 0.0)
+		wall_bay.add_child(panel)
+
+		var panel_col := CollisionShape3D.new()
+		var p_shape := BoxShape3D.new()
+		p_shape.size = Vector3(12.8, LIBRARY_WALL_HEIGHT, 1.0)
+		panel_col.shape = p_shape
+		panel_col.position = Vector3(0.0, LIBRARY_WALL_HEIGHT * 0.5, 0.0)
+		wall_bay.add_child(panel_col)
+
+		# Three full stories of towering bookshelves!
+		for tier in range(3):
+			var base_y: float = float(tier) * STORY_HEIGHT
+			var shelf_frame := MeshInstance3D.new()
+			var sf_box := BoxMesh.new()
+			sf_box.size = Vector3(10.6, 5.1, 0.95)
+			shelf_frame.mesh = sf_box
+			shelf_frame.material_override = timber_mat
+			shelf_frame.position = Vector3(0.0, base_y + 2.55, -0.9)
+			wall_bay.add_child(shelf_frame)
+
+			# Colorful rows of books on every story
+			for row in range(4):
+				var book_strip := MeshInstance3D.new()
+				var b_box := BoxMesh.new()
+				b_box.size = Vector3(9.8, 0.68, 0.35)
+				book_strip.mesh = b_box
+				var b_mat := StandardMaterial3D.new()
+				b_mat.albedo_color = book_colors[(i + tier * 2 + row) % book_colors.size()]
+				b_mat.roughness = 0.75
+				book_strip.material_override = b_mat
+				book_strip.position = Vector3(0.0, base_y + 0.85 + float(row) * 1.15, -1.25)
+				wall_bay.add_child(book_strip)
+
+		# Walkable Floor 2 (`y = 6.2m`) & Floor 3 (`y = 12.4m`) Ring Galleries with Glass Railings!
+		for floor_idx in [1, 2]:
+			var fy: float = float(floor_idx) * STORY_HEIGHT
+			var gallery_deck := MeshInstance3D.new()
+			var gd_box := BoxMesh.new()
+			gd_box.size = Vector3(13.2, 0.38, 4.4)
+			gallery_deck.mesh = gd_box
+			gallery_deck.material_override = timber_mat
+			gallery_deck.position = Vector3(0.0, fy - 0.19, -2.6)
+			wall_bay.add_child(gallery_deck)
+
+			var gallery_col := CollisionShape3D.new()
+			var gc_shape := BoxShape3D.new()
+			gc_shape.size = Vector3(13.2, 0.38, 4.4)
+			gallery_col.shape = gc_shape
+			gallery_col.position = Vector3(0.0, fy - 0.19, -2.6)
+			wall_bay.add_child(gallery_col)
+
+			# Glass safety balustrade + brass top rail on inner gallery edge
+			var glass_rail := MeshInstance3D.new()
+			var gr_box := BoxMesh.new()
+			gr_box.size = Vector3(13.0, 1.05, 0.08)
+			glass_rail.mesh = gr_box
+			glass_rail.material_override = rail_glass_mat
+			glass_rail.position = Vector3(0.0, fy + 0.55, -4.7)
+			wall_bay.add_child(glass_rail)
+
+			var brass_rail := MeshInstance3D.new()
+			var br_box := BoxMesh.new()
+			br_box.size = Vector3(13.2, 0.10, 0.14)
+			brass_rail.mesh = br_box
+			brass_rail.material_override = brass_mat
+			brass_rail.position = Vector3(0.0, fy + 1.1, -4.7)
+			wall_bay.add_child(brass_rail)
+
+			# Signature Cyberpunk-Edge Neon Trim Strip tucked under each gallery edge
+			# (Floor 2 = #17e8e2 Electric Cyan, Floor 3 = #f42eb1 Hot Pink!)
+			var neon_strip := MeshInstance3D.new()
+			var ns_box := BoxMesh.new()
+			ns_box.size = Vector3(13.0, 0.09, 0.09)
+			neon_strip.mesh = ns_box
+			neon_strip.material_override = holo_cyan_mat if floor_idx == 1 else neon_pink_mat
+			neon_strip.position = Vector3(0.0, fy - 0.05, -4.75)
+			wall_bay.add_child(neon_strip)
+
+			# Warm lantern sconce tucked under each balcony level
+			var sconce := MeshInstance3D.new()
+			var s_sphere := SphereMesh.new()
+			s_sphere.radius = 0.24
+			s_sphere.height = 0.48
+			sconce.mesh = s_sphere
+			sconce.material_override = warm_glow_mat
+			sconce.position = Vector3(0.0, fy - 0.55, -4.5)
+			wall_bay.add_child(sconce)
+
+		# B) Grand Open Ground-Floor Doorway + Bridging Upper-Story Walkways at every `door_deg`
+		var door_rad: float = deg_to_rad(door_deg)
+		var door_dir := Vector3(sin(door_rad), 0.0, -cos(door_rad))
+		var door_frame := StaticBody3D.new()
+		door_frame.name = "LibraryDoorway_%s" % wing["code"]
+		door_frame.position = door_dir * LIBRARY_RADIUS
+		lib_root.add_child(door_frame)
+		door_frame.look_at(Vector3(0.0, 0.0, 0.0), Vector3.UP)
+
+		# Upper wall header above the 5.8m-tall open doorway (keeps floors 2 & 3 enclosed!)
+		var transom := MeshInstance3D.new()
+		var tr_box := BoxMesh.new()
+		tr_box.size = Vector3(7.6, LIBRARY_WALL_HEIGHT - 5.8, 1.1)
+		transom.mesh = tr_box
+		transom.material_override = wall_mat
+		transom.position = Vector3(0.0, 5.8 + (LIBRARY_WALL_HEIGHT - 5.8) * 0.5, 0.0)
+		door_frame.add_child(transom)
+
+		# Continue the walkable Floor 2 & Floor 3 gallery bridges cleanly across every doorway!
+		for floor_idx in [1, 2]:
+			var fy: float = float(floor_idx) * STORY_HEIGHT
+			var bridge_deck := MeshInstance3D.new()
+			var bd_box := BoxMesh.new()
+			bd_box.size = Vector3(8.0, 0.38, 4.4)
+			bridge_deck.mesh = bd_box
+			bridge_deck.material_override = timber_mat
+			bridge_deck.position = Vector3(0.0, fy - 0.19, -2.6)
+			door_frame.add_child(bridge_deck)
+
+			var bridge_col := CollisionShape3D.new()
+			var bc_shape := BoxShape3D.new()
+			bc_shape.size = Vector3(8.0, 0.38, 4.4)
+			bridge_col.shape = bc_shape
+			bridge_col.position = Vector3(0.0, fy - 0.19, -2.6)
+			door_frame.add_child(bridge_col)
+
+			var b_rail := MeshInstance3D.new()
+			var br2_box := BoxMesh.new()
+			br2_box.size = Vector3(8.0, 0.10, 0.14)
+			b_rail.mesh = br2_box
+			b_rail.material_override = brass_mat
+			b_rail.position = Vector3(0.0, fy + 1.1, -4.7)
+			door_frame.add_child(b_rail)
+
+		# Glowing UDC doorway lintel sign inside the Library
+		var door_glow := StandardMaterial3D.new()
+		door_glow.albedo_color = wing["color"]
+		door_glow.emission_enabled = true
+		door_glow.emission = wing["color"]
+		door_glow.emission_energy_multiplier = 1.6
+
+		var door_trim := MeshInstance3D.new()
+		var dt_box := BoxMesh.new()
+		dt_box.size = Vector3(7.0, 0.26, 1.3)
+		door_trim.mesh = dt_box
+		door_trim.material_override = door_glow
+		door_trim.position = Vector3(0.0, 5.75, 0.0)
+		door_frame.add_child(door_trim)
+
+		var door_sign := Label3D.new()
+		door_sign.text = "WING %s · %s" % [wing["code"], wing["title"]]
+		door_sign.font_size = 34
+		door_sign.outline_size = 6
+		door_sign.modulate = Color(0.98, 0.96, 1.0)
+		door_sign.position = Vector3(0.0, 6.85, -4.85)
+		door_frame.add_child(door_sign)
+
+		# Structural timber rib arching from top of the 3-story wall up to the glass skylight!
+		var rib := MeshInstance3D.new()
+		var rib_box := BoxMesh.new()
+		rib_box.size = Vector3(0.6, 0.85, LIBRARY_RADIUS)
+		rib.mesh = rib_box
+		rib.material_override = timber_mat
+		rib.position = Vector3(0.0, LIBRARY_WALL_HEIGHT + 3.4, -LIBRARY_RADIUS * 0.5)
+		rib.rotation_degrees = Vector3(-16.0, 0.0, 0.0)
+		door_frame.add_child(rib)
+
+	# --- 4. Two Grand Walkable Spiral Staircases (Ground -> Floor 2 -> Floor 3) -
+	_build_spiral_staircase(lib_root, Vector3(19.5, 0.0, 0.0), 0.0, timber_mat, brass_mat)
+	_build_spiral_staircase(lib_root, Vector3(-19.5, 0.0, 0.0), PI, timber_mat, brass_mat)
+
+	# --- 5. Overhead Robotic Gantry Book Retrieval System --------------------
+	_build_robotic_gantry_system(lib_root, brass_mat, holo_cyan_mat, warm_glow_mat)
+
+	# --- 5b. Floating Cyan / Hot-Pink / Cosmic-Purple Holographic Book Ribbons!
+	var holo_mats: Array[StandardMaterial3D] = [holo_cyan_mat, neon_pink_mat, neon_purple_mat]
+	for h_i in range(18):
+		var h_angle: float = float(h_i) * (TAU / 18.0)
+		var h_radius: float = 16.5 + (float(h_i % 3) * 1.4)
+		var h_y: float = 4.2 + float(h_i % 6) * 2.2
+		var holo_page := MeshInstance3D.new()
+		var hp_box := BoxMesh.new()
+		hp_box.size = Vector3(0.95, 1.25, 0.04)
+		holo_page.mesh = hp_box
+		holo_page.material_override = holo_mats[h_i % holo_mats.size()]
+		holo_page.position = Vector3(sin(h_angle) * h_radius, h_y, -cos(h_angle) * h_radius)
+		holo_page.rotation_degrees = Vector3(0.0, -rad_to_deg(h_angle), 8.0 if (h_i % 2 == 0) else -8.0)
+		lib_root.add_child(holo_page)
+		_holo_pages.append({"node": holo_page, "base_y": h_y, "phase": float(h_i) * 0.75})
+
+	# --- 6. Enclosed Conservatory Glass Skylight Dome Overhead ---------------
+	var dome_mesh_inst := MeshInstance3D.new()
+	var dome := SphereMesh.new()
+	dome.radius = LIBRARY_RADIUS + 0.6
+	dome.height = 19.0
+	dome.is_hemisphere = true
+	dome.radial_segments = 36
+	dome.rings = 14
+	dome_mesh_inst.mesh = dome
+	dome_mesh_inst.material_override = glass_dome_mat
+	dome_mesh_inst.position = Vector3(0.0, LIBRARY_WALL_HEIGHT - 0.2, 0.0)
+	lib_root.add_child(dome_mesh_inst)
+
+	var cornice := MeshInstance3D.new()
+	var c_torus := TorusMesh.new()
+	c_torus.inner_radius = LIBRARY_RADIUS - 0.5
+	c_torus.outer_radius = LIBRARY_RADIUS + 0.9
+	c_torus.rings = 48
+	cornice.mesh = c_torus
+	cornice.material_override = timber_mat
+	cornice.position = Vector3(0.0, LIBRARY_WALL_HEIGHT, 0.0)
+	lib_root.add_child(cornice)
+
+
+## Build the Central Information & Discovery Desk with glowing holographic UDC terminals.
+func _build_central_info_desk(
+	parent: Node3D,
+	timber_mat: StandardMaterial3D,
+	brass_mat: StandardMaterial3D,
+	warm_glow_mat: StandardMaterial3D,
+	holo_cyan_mat: StandardMaterial3D
+) -> void:
+	var desk_body: StaticBody3D = UDC_WAYPOST_SCRIPT.new()
+	desk_body.name = "CentralInfoDesk"
+	desk_body.position = Vector3(0.0, 0.0, 0.0)
+	parent.add_child(desk_body)
+	# Register clean metadata so looking at the desk & pressing E / A opens Discovery Info!
+	desk_body.set("udc_code", "INFO_DESK")
+	desk_body.set("wing_title", "Central Information & Discovery Desk")
+	desk_body.set("compass_deg", 0.0)
+
+	# Drop-in Blender override: drop `assets/models/library/info_desk.glb` to replace the desk!
+	var custom_desk: Node3D = ASSET_LOADER_SCRIPT.try_instantiate_slot("library/info_desk")
+	if custom_desk != null:
+		desk_body.add_child(custom_desk)
+	else:
+		# Circular walnut reception desk ring (outer radius 4.4m)
+		var counter := MeshInstance3D.new()
+		var c_cyl := CylinderMesh.new()
+		c_cyl.top_radius = 4.4
+		c_cyl.bottom_radius = 4.1
+		c_cyl.height = 1.15
+		c_cyl.radial_segments = 24
+		counter.mesh = c_cyl
+		counter.material_override = timber_mat
+		counter.position = Vector3(0.0, 0.575, 0.0)
+		desk_body.add_child(counter)
+
+		# Brushed-brass tabletop trim ring
+		var trim := MeshInstance3D.new()
+		var t_ring := TorusMesh.new()
+		t_ring.inner_radius = 4.25
+		t_ring.outer_radius = 4.50
+		t_ring.rings = 32
+		trim.mesh = t_ring
+		trim.material_override = brass_mat
+		trim.position = Vector3(0.0, 1.16, 0.0)
+		desk_body.add_child(trim)
+
+		# 4 Glowing Holographic UDC Discovery Screens angled around the circular desk
+		for k in range(4):
+			var a: float = float(k) * (TAU / 4.0)
+			var screen := MeshInstance3D.new()
+			var s_box := BoxMesh.new()
+			s_box.size = Vector3(1.5, 0.9, 0.06)
+			screen.mesh = s_box
+			screen.material_override = holo_cyan_mat
+			var s_pos := Vector3(sin(a) * 3.55, 1.72, -cos(a) * 3.55)
+			screen.position = s_pos
+			desk_body.add_child(screen)
+			screen.look_at(s_pos + Vector3(sin(a), 0.25, -cos(a)), Vector3.UP)
+
+	# Floating glowing Astrolabe Orb & rotating holo-rings rising above the center of the desk!
+	var orb := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.65
+	sph.height = 1.30
+	orb.mesh = sph
+	orb.material_override = warm_glow_mat
+	orb.position = Vector3(0.0, 2.9, 0.0)
+	desk_body.add_child(orb)
+
+	for r_idx in range(2):
+		var r_mesh := MeshInstance3D.new()
+		var r_tor := TorusMesh.new()
+		r_tor.inner_radius = 1.15 + float(r_idx) * 0.35
+		r_tor.outer_radius = 1.24 + float(r_idx) * 0.35
+		r_mesh.mesh = r_tor
+		r_mesh.material_override = holo_cyan_mat if r_idx == 1 else warm_glow_mat
+		r_mesh.position = Vector3(0.0, 2.9, 0.0)
+		r_mesh.rotation_degrees = Vector3(28.0 * (r_idx + 1), 35.0 * r_idx, 18.0)
+		desk_body.add_child(r_mesh)
+		_astrolabe_rings.append(r_mesh)
+
+	var desk_label := Label3D.new()
+	desk_label.text = "INFORMATION & DISCOVERY DESK\nOpen UDC Catalog · Book Retrieval"
+	desk_label.font_size = 32
+	desk_label.outline_size = 6
+	desk_label.modulate = Color(0.96, 0.98, 1.0)
+	desk_label.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	desk_label.position = Vector3(0.0, 4.6, 0.0)
+	desk_body.add_child(desk_label)
+
+	var col := CollisionShape3D.new()
+	var shape := CylinderShape3D.new()
+	shape.radius = 4.45
+	shape.height = 1.6
+	col.shape = shape
+	col.position = Vector3(0.0, 0.8, 0.0)
+	desk_body.add_child(col)
+
+
+## Build a smooth, walkable 2-turn Spiral Staircase ascending Ground -> Floor 2 -> Floor 3!
+func _build_spiral_staircase(
+	parent: Node3D,
+	center_pos: Vector3,
+	start_angle: float,
+	timber_mat: StandardMaterial3D,
+	brass_mat: StandardMaterial3D
+) -> void:
+	var stair_body := StaticBody3D.new()
+	stair_body.name = "SpiralStaircase"
+	stair_body.position = center_pos
+	parent.add_child(stair_body)
+
+	var total_height: float = STORY_HEIGHT * 2.0 # Reaches Floor 3 (`12.4m`)!
+	var step_count: int = 56
+	var stair_radius: float = 2.85
+	var turns: float = 2.0
+
+	# Central brass-and-timber spiral spine column
+	var spine := MeshInstance3D.new()
+	var s_cyl := CylinderMesh.new()
+	s_cyl.top_radius = 0.42
+	s_cyl.bottom_radius = 0.48
+	s_cyl.height = total_height + 1.4
+	spine.mesh = s_cyl
+	spine.material_override = brass_mat
+	spine.position = Vector3(0.0, (total_height + 1.4) * 0.5, 0.0)
+	stair_body.add_child(spine)
+
+	var spine_col := CollisionShape3D.new()
+	var sp_shape := CylinderShape3D.new()
+	sp_shape.radius = 0.48
+	sp_shape.height = total_height + 1.4
+	spine_col.shape = sp_shape
+	spine_col.position = Vector3(0.0, (total_height + 1.4) * 0.5, 0.0)
+	stair_body.add_child(spine_col)
+
+	# 56 gentle wooden treads (`0.22m` rise each) with angled ramp colliders so walking up is silky smooth!
+	for s in range(step_count):
+		var t: float = float(s) / float(step_count)
+		var angle: float = start_angle + t * TAU * turns
+		var y: float = (float(s) + 0.5) * (total_height / float(step_count))
+		var radial := Vector3(cos(angle), 0.0, sin(angle))
+		var step_pos := radial * (stair_radius * 0.58) + Vector3(0.0, y, 0.0)
+
+		var tread := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(stair_radius * 0.92, 0.14, 0.85)
+		tread.mesh = box
+		tread.material_override = timber_mat
+		tread.position = step_pos
+		tread.rotation.y = -angle
+		stair_body.add_child(tread)
+
+		# Smooth overlapping step collider tilted slightly upward along the spiral path
+		var col := CollisionShape3D.new()
+		var shape := BoxShape3D.new()
+		shape.size = Vector3(stair_radius * 0.92, 0.18, 0.98)
+		col.shape = shape
+		col.position = step_pos
+		col.rotation = Vector3(deg_to_rad(-16.0), -angle, 0.0)
+		stair_body.add_child(col)
+
+		# Outer brass baluster post every 2nd step
+		if s % 2 == 0:
+			var post := MeshInstance3D.new()
+			var p_cyl := CylinderMesh.new()
+			p_cyl.top_radius = 0.045
+			p_cyl.bottom_radius = 0.045
+			p_cyl.height = 1.05
+			post.mesh = p_cyl
+			post.material_override = brass_mat
+			post.position = radial * (stair_radius * 0.96) + Vector3(0.0, y + 0.52, 0.0)
+			stair_body.add_child(post)
+
+	# Short landing walkways connecting the top of Floor 2 (`6.2m`) & Floor 3 (`12.4m`)
+	# outward to the circular perimeter galleries!
+	var outward: Vector3 = Vector3(center_pos.x, 0.0, center_pos.z).normalized()
+	for fy in [STORY_HEIGHT, STORY_HEIGHT * 2.0]:
+		var landing := MeshInstance3D.new()
+		var l_box := BoxMesh.new()
+		l_box.size = Vector3(4.2, 0.32, 3.6)
+		landing.mesh = l_box
+		landing.material_override = timber_mat
+		var l_pos: Vector3 = outward * 3.2 + Vector3(0.0, fy - 0.16, 0.0)
+		landing.position = l_pos
+		stair_body.add_child(landing)
+		landing.look_at(center_pos + l_pos + outward, Vector3.UP)
+
+		var l_col := CollisionShape3D.new()
+		var lc_shape := BoxShape3D.new()
+		lc_shape.size = Vector3(4.2, 0.32, 3.6)
+		l_col.shape = lc_shape
+		l_col.position = l_pos
+		l_col.rotation = landing.rotation
+		stair_body.add_child(l_col)
+
+
+## Build the Overhead Robotic Gantry Book Retrieval System orbiting all 3 bookshelf stories!
+func _build_robotic_gantry_system(
+	parent: Node3D,
+	brass_mat: StandardMaterial3D,
+	holo_cyan_mat: StandardMaterial3D,
+	warm_glow_mat: StandardMaterial3D
+) -> void:
+	var gantry_root := Node3D.new()
+	gantry_root.name = "RoboticBookGantrySystem"
+	parent.add_child(gantry_root)
+
+	var track_radius: float = LIBRARY_RADIUS - 5.2
+	var track_y: float = LIBRARY_WALL_HEIGHT - 1.2
+
+	# High overhead circular brass-and-glow rail suspended beneath the glass dome
+	var track := MeshInstance3D.new()
+	var t_ring := TorusMesh.new()
+	t_ring.inner_radius = track_radius - 0.18
+	t_ring.outer_radius = track_radius + 0.18
+	t_ring.rings = 64
+	track.mesh = t_ring
+	track.material_override = brass_mat
+	track.position = Vector3(0.0, track_y, 0.0)
+	gantry_root.add_child(track)
+
+	var chassis_mat := StandardMaterial3D.new()
+	chassis_mat.albedo_color = Color(0.18, 0.22, 0.28)
+	chassis_mat.metallic = 0.65
+	chassis_mat.roughness = 0.32
+
+	# Spawn 2 autonomous Robotic Book-Retrieval Cranes gliding on opposite sides of the Library!
+	var configs: Array = [
+		{"start_rot": 0.4, "speed": 0.14, "phase": 0.0},
+		{"start_rot": 3.5, "speed": -0.11, "phase": 2.4},
+	]
+	for idx in range(configs.size()):
+		var cfg: Dictionary = configs[idx]
+		var pivot := Node3D.new()
+		pivot.name = "GantryCrane_%d" % idx
+		pivot.rotation.y = float(cfg["start_rot"])
+		gantry_root.add_child(pivot)
+
+		# Overhead motorized trolley riding the circular track
+		var trolley := MeshInstance3D.new()
+		var tr_box := BoxMesh.new()
+		tr_box.size = Vector3(1.6, 0.65, 1.1)
+		trolley.mesh = tr_box
+		trolley.material_override = chassis_mat
+		trolley.position = Vector3(0.0, track_y, track_radius)
+		pivot.add_child(trolley)
+
+		# Vertical telescoping spine mast descending across all 3 bookshelf stories
+		var mast := MeshInstance3D.new()
+		var m_cyl := CylinderMesh.new()
+		m_cyl.top_radius = 0.14
+		m_cyl.bottom_radius = 0.14
+		m_cyl.height = 15.2
+		mast.mesh = m_cyl
+		mast.material_override = brass_mat
+		mast.position = Vector3(0.0, track_y - 7.6, track_radius)
+		pivot.add_child(mast)
+
+		# Moving Robotic Book-Shuttle Carriage gliding up and down the mast
+		var carriage := Node3D.new()
+		carriage.position = Vector3(0.0, 9.0, track_radius)
+		pivot.add_child(carriage)
+
+		var pod := MeshInstance3D.new()
+		var pod_box := BoxMesh.new()
+		pod_box.size = Vector3(1.2, 0.9, 1.1)
+		pod.mesh = pod_box
+		pod.material_override = chassis_mat
+		carriage.add_child(pod)
+
+		# Cyan scanner eye strip on the robot chassis
+		var scanner := MeshInstance3D.new()
+		var sc_box := BoxMesh.new()
+		sc_box.size = Vector3(0.95, 0.18, 1.16)
+		scanner.mesh = sc_box
+		scanner.material_override = holo_cyan_mat
+		scanner.position = Vector3(0.0, 0.15, 0.0)
+		carriage.add_child(scanner)
+
+		# Articulated book-retrieval arm holding a glowing archived volume!
+		var arm := Node3D.new()
+		arm.position = Vector3(0.0, 0.0, -1.2)
+		carriage.add_child(arm)
+
+		var boom := MeshInstance3D.new()
+		var bm_box := BoxMesh.new()
+		bm_box.size = Vector3(0.22, 0.22, 2.2)
+		boom.mesh = bm_box
+		boom.material_override = brass_mat
+		boom.position = Vector3(0.0, 0.0, 0.6)
+		arm.add_child(boom)
+
+		var carried_book := MeshInstance3D.new()
+		var bk_box := BoxMesh.new()
+		bk_box.size = Vector3(0.45, 0.62, 0.16)
+		carried_book.mesh = bk_box
+		carried_book.material_override = warm_glow_mat
+		carried_book.position = Vector3(0.0, 0.05, -0.55)
+		arm.add_child(carried_book)
+
+		_gantry_units.append({
+			"pivot": pivot,
+			"carriage": carriage,
+			"arm": arm,
+			"orbit_speed": float(cfg["speed"]),
+			"phase": float(cfg["phase"]),
+		})
+
+
+# =============================================================================
+# ZONE 2: Lush 3-Hex Trefoil Solarpunk Garden Surrounding the Library
+#         (3 giant merged 124m Hexagons -> EXACTLY 9 flush neighbor UDC Hexes!)
+# =============================================================================
+
+func _build_solarpunk_garden_ring() -> void:
+	var garden_root := Node3D.new()
+	garden_root.name = "SolarpunkGarden"
+	add_child(garden_root)
+
+	var grass_mat := StandardMaterial3D.new()
+	grass_mat.albedo_color = Color(0.17, 0.42, 0.25)
+	grass_mat.roughness = 0.92
+
+	var rim_mat := StandardMaterial3D.new()
+	rim_mat.albedo_color = Color(0.09, 0.91, 0.89)               # Signature #17e8e2 Bioluminescent Cyan
+	rim_mat.emission_enabled = true
+	rim_mat.emission = Color(0.09, 0.91, 0.89)
+	rim_mat.emission_energy_multiplier = 0.85
+
+	# Build the 3 mutually touching 124m-wide Garden Hexagons (zero gaps, zero overlap!)
+	for g_coord in GARDEN_HEXES:
+		var g_pos: Vector3 = hex_to_world(g_coord.x, g_coord.y)
+
+		var lawn_body := StaticBody3D.new()
+		lawn_body.name = "GardenHex_%d_%d" % [g_coord.x, g_coord.y]
+		lawn_body.position = g_pos
+		garden_root.add_child(lawn_body)
+
+		var lawn_mesh := MeshInstance3D.new()
+		var hex_cyl := CylinderMesh.new()
+		hex_cyl.top_radius = HEX_RADIUS
+		hex_cyl.bottom_radius = HEX_RADIUS * 0.94
+		hex_cyl.height = 1.4
+		hex_cyl.radial_segments = 6
+		hex_cyl.rings = 1
+		lawn_mesh.mesh = hex_cyl
+		lawn_mesh.material_override = grass_mat
+		lawn_mesh.position = Vector3(0.0, -0.72, 0.0)
+		lawn_body.add_child(lawn_mesh)
+
+		# Exact flat-edge 6-sided collider so stepping between Garden & UDC Hexes is 100% seamless!
+		var lawn_col := CollisionShape3D.new()
+		lawn_col.shape = hex_cyl.create_convex_shape()
+		lawn_col.position = Vector3(0.0, -0.72, 0.0)
+		lawn_body.add_child(lawn_col)
+
+		# Glowing emerald perimeter trim tucked safely underneath (-0.22) so grass stays lush green!
+		var rim_mesh := MeshInstance3D.new()
+		var rim_cyl := CylinderMesh.new()
+		rim_cyl.top_radius = HEX_RADIUS + 0.35
+		rim_cyl.bottom_radius = HEX_RADIUS + 0.25
+		rim_cyl.height = 0.22
+		rim_cyl.radial_segments = 6
+		rim_cyl.rings = 1
+		rim_mesh.mesh = rim_cyl
+		rim_mesh.material_override = rim_mat
+		rim_mesh.position = Vector3(0.0, -0.22, 0.0)
+		lawn_body.add_child(rim_mesh)
+
+	# Shared garden materials (warm stone walkways, wooden trunks, lush foliage, glowing lanterns)
+	var path_mat := StandardMaterial3D.new()
+	path_mat.albedo_color = Color(0.56, 0.50, 0.42)
+	path_mat.roughness = 0.85
+
+	var trunk_mat := StandardMaterial3D.new()
+	trunk_mat.albedo_color = Color(0.32, 0.22, 0.15)
+	trunk_mat.roughness = 0.88
+
+	var canopy_mats: Array[StandardMaterial3D] = []
+	for col in [Color(0.20, 0.56, 0.32), Color(0.28, 0.66, 0.38), Color(0.16, 0.48, 0.34)]:
+		var cm := StandardMaterial3D.new()
+		cm.albedo_color = col
+		cm.roughness = 0.82
+		canopy_mats.append(cm)
+
+	var lantern_mat := StandardMaterial3D.new()
+	lantern_mat.albedo_color = Color(1.0, 0.88, 0.52)
+	lantern_mat.emission_enabled = true
+	lantern_mat.emission = Color(1.0, 0.82, 0.42)
+	lantern_mat.emission_energy_multiplier = 2.4
+
+	var flower_colors: Array[Color] = [
+		Color(0.09, 0.91, 0.89), # Signature #17e8e2 Electric Cyan bioluminescence
+		Color(0.96, 0.18, 0.69), # Signature #f42eb1 Hot Neon Pink
+		Color(0.80, 0.00, 1.00), # Signature #cc00ff Cosmic Purple
+		Color(0.32, 0.95, 0.68), # Solarpunk Emerald-Mint
+	]
+
+	# 9 Radiating Stone Garden Walkways connecting each Library Doorway directly onto its
+	# matching UDC Mega-Hex (`62m` for the 3 cove wings, `109.4m` for the 6 shoulder wings!)
+	for i in range(9):
+		var wing: Dictionary = UDC_WINGS[i]
+		var deg: float = float(wing["deg"])
+		var rad: float = deg_to_rad(deg)
+		var dir := Vector3(sin(rad), 0.0, -cos(rad))
+		var side := Vector3(dir.z, 0.0, -dir.x)
+		var is_cove: bool = bool(wing["cove"])
+		var border_dist: float = HEX_RADIUS if is_cove else (hex_to_world(int(wing["q"]), int(wing["r"])).length() * (2.0 / 3.0))
+
+		# Stone walkway extending cleanly from Library doorway (28m) right across the garden edge!
+		var path_len: float = border_dist - LIBRARY_RADIUS + 5.5
+		var path_mesh := MeshInstance3D.new()
+		var p_box := BoxMesh.new()
+		p_box.size = Vector3(6.8, 0.14, path_len)
+		path_mesh.mesh = p_box
+		path_mesh.material_override = path_mat
+		var mid_dist: float = LIBRARY_RADIUS + path_len * 0.5 - 1.0
+		path_mesh.position = dir * mid_dist + Vector3(0.0, -0.01, 0.0)
+		garden_root.add_child(path_mesh)
+		path_mesh.look_at(path_mesh.position + dir, Vector3.UP)
+
+		# Warm glowing garden lanterns spaced cozily along each walkway
+		var lantern_steps: Array = [42.0] if is_cove else [44.0, 74.0, 98.0]
+		for l_dist_raw in lantern_steps:
+			var l_dist: float = float(l_dist_raw)
+			for s_sign in [-1.0, 1.0]:
+				var post_pos: Vector3 = dir * l_dist + side * (s_sign * 4.6)
+				var custom_lantern: Node3D = ASSET_LOADER_SCRIPT.try_instantiate_slot("garden/lantern")
+				if custom_lantern != null:
+					custom_lantern.position = post_pos
+					garden_root.add_child(custom_lantern)
+				else:
+					var post := MeshInstance3D.new()
+					var post_cyl := CylinderMesh.new()
+					post_cyl.top_radius = 0.10
+					post_cyl.bottom_radius = 0.14
+					post_cyl.height = 3.6
+					post.mesh = post_cyl
+					post.material_override = trunk_mat
+					post.position = post_pos + Vector3(0.0, 1.8, 0.0)
+					garden_root.add_child(post)
+
+					var bulb := MeshInstance3D.new()
+					var b_sph := SphereMesh.new()
+					b_sph.radius = 0.30
+					b_sph.height = 0.60
+					bulb.mesh = b_sph
+					bulb.material_override = lantern_mat
+					bulb.position = post_pos + Vector3(0.0, 3.75, 0.0)
+					garden_root.add_child(bulb)
+
+	# Lush Solarpunk Groves & Hex Flower Beds across all 3 giant Trefoil Garden lobes!
+	for g_idx in range(GARDEN_HEXES.size()):
+		var g_center: Vector3 = hex_to_world(GARDEN_HEXES[g_idx].x, GARDEN_HEXES[g_idx].y)
+		var out_dir: Vector3 = g_center.normalized()
+		var out_side := Vector3(out_dir.z, 0.0, -out_dir.x)
+
+		# Spacious central solarpunk meadow + 12 layered trees per lobe (36 lush trees total!)
+		var lobe_trees: Array = [
+			{"fwd": -8.0, "lat": -26.0, "h": 6.4, "r": 3.4},
+			{"fwd": -8.0, "lat": 26.0, "h": 6.8, "r": 3.6},
+			{"fwd": 4.0, "lat": -16.0, "h": 8.0, "r": 4.2},
+			{"fwd": 4.0, "lat": 16.0, "h": 7.4, "r": 3.8},
+			{"fwd": 12.0, "lat": 0.0, "h": 9.2, "r": 4.8},
+			{"fwd": 20.0, "lat": -32.0, "h": 6.2, "r": 3.3},
+			{"fwd": 20.0, "lat": 32.0, "h": 6.6, "r": 3.5},
+			{"fwd": 28.0, "lat": -14.0, "h": 7.6, "r": 4.0},
+			{"fwd": 28.0, "lat": 14.0, "h": 7.2, "r": 3.7},
+			{"fwd": 42.0, "lat": -6.0, "h": 6.8, "r": 3.5},
+			{"fwd": 42.0, "lat": 6.0, "h": 6.0, "r": 3.2},
+			{"fwd": 36.0, "lat": 0.0, "h": 8.2, "r": 4.3},
+		]
+		for t_idx in range(lobe_trees.size()):
+			var td: Dictionary = lobe_trees[t_idx]
+			var t_pos: Vector3 = g_center + out_dir * float(td["fwd"]) + out_side * float(td["lat"])
+			if t_pos.length() < LIBRARY_RADIUS + 8.5:
+				continue
+			_spawn_solarpunk_tree(
+				garden_root,
+				t_pos,
+				float(td["h"]),
+				float(td["r"]),
+				trunk_mat,
+				canopy_mats[(g_idx + t_idx) % canopy_mats.size()]
+			)
+
+		# 3 Raised Hexagonal Flower/Herb Beds per garden lobe (9 beds total!)
+		for b_i in range(3):
+			var b_lat: float = (-18.0 + float(b_i) * 18.0)
+			var b_fwd: float = 18.0 if b_i != 1 else -4.0
+			var bed_pos: Vector3 = g_center + out_dir * b_fwd + out_side * b_lat
+			if bed_pos.length() < LIBRARY_RADIUS + 8.0:
+				continue
+			var bed := MeshInstance3D.new()
+			var bed_cyl := CylinderMesh.new()
+			bed_cyl.top_radius = 3.2
+			bed_cyl.bottom_radius = 3.5
+			bed_cyl.height = 0.48
+			bed_cyl.radial_segments = 6
+			bed.mesh = bed_cyl
+			bed.material_override = path_mat
+			bed.position = bed_pos + Vector3(0.0, 0.20, 0.0)
+			garden_root.add_child(bed)
+
+			var fcol: Color = flower_colors[(g_idx * 3 + b_i) % flower_colors.size()]
+			var bloom_mat := StandardMaterial3D.new()
+			bloom_mat.albedo_color = fcol
+			bloom_mat.emission_enabled = true
+			bloom_mat.emission = fcol
+			bloom_mat.emission_energy_multiplier = 0.75
+			# Bioluminescent glowing mushroom / lotus clusters in signature cyan, pink & purple!
+			for f_i in range(6):
+				var fa: float = float(f_i) * (TAU / 6.0)
+				var stem_h: float = 0.75 + float(f_i % 3) * 0.42
+				var stem := MeshInstance3D.new()
+				var st_cyl := CylinderMesh.new()
+				st_cyl.top_radius = 0.08
+				st_cyl.bottom_radius = 0.12
+				st_cyl.height = stem_h
+				stem.mesh = st_cyl
+				stem.material_override = path_mat
+				stem.position = bed_pos + Vector3(cos(fa) * 1.55, 0.42 + stem_h * 0.5, sin(fa) * 1.55)
+				garden_root.add_child(stem)
+
+				var cap := MeshInstance3D.new()
+				var cap_sph := SphereMesh.new()
+				cap_sph.radius = 0.46 + float(f_i % 2) * 0.18
+				cap_sph.height = 0.44
+				cap_sph.is_hemisphere = true
+				cap.mesh = cap_sph
+				cap.material_override = bloom_mat
+				cap.position = bed_pos + Vector3(cos(fa) * 1.55, 0.42 + stem_h, sin(fa) * 1.55)
+				garden_root.add_child(cap)
+
+
+func _spawn_solarpunk_tree(
+	parent: Node3D,
+	pos: Vector3,
+	height: float,
+	canopy_radius: float,
+	trunk_mat: StandardMaterial3D,
+	canopy_mat: StandardMaterial3D
+) -> void:
+	var tree := Node3D.new()
+	tree.position = pos
+	parent.add_child(tree)
+
+	# Drop-in Blender override: `garden/tree_01.glb`, `tree_02.glb`, or `tree_03.glb`
+	var variant_idx: int = (absi(int(round(pos.x + pos.z))) % 3) + 1
+	var custom_tree: Node3D = ASSET_LOADER_SCRIPT.try_instantiate_slot("garden/tree_0%d" % variant_idx)
+	if custom_tree == null:
+		custom_tree = ASSET_LOADER_SCRIPT.try_instantiate_slot("garden/tree_01")
+	if custom_tree != null:
+		tree.add_child(custom_tree)
+		return
+
+	var trunk := MeshInstance3D.new()
+	var t_cyl := CylinderMesh.new()
+	t_cyl.top_radius = 0.28
+	t_cyl.bottom_radius = 0.52
+	t_cyl.height = height
+	trunk.mesh = t_cyl
+	trunk.material_override = trunk_mat
+	trunk.position = Vector3(0.0, height * 0.5, 0.0)
+	tree.add_child(trunk)
+
+	# Layered leafy crown spheres for a warm, organic solarpunk silhouette
+	var crown_main := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = canopy_radius
+	sph.height = canopy_radius * 2.0
+	sph.radial_segments = 12
+	sph.rings = 8
+	crown_main.mesh = sph
+	crown_main.material_override = canopy_mat
+	crown_main.position = Vector3(0.0, height + canopy_radius * 0.45, 0.0)
+	crown_main.scale = Vector3(1.15, 0.78, 1.15)
+	tree.add_child(crown_main)
+
+	var crown_top := MeshInstance3D.new()
+	var sph2 := SphereMesh.new()
+	sph2.radius = canopy_radius * 0.68
+	sph2.height = canopy_radius * 1.36
+	sph2.radial_segments = 10
+	sph2.rings = 6
+	crown_top.mesh = sph2
+	crown_top.material_override = canopy_mat
+	crown_top.position = Vector3(canopy_radius * 0.35, height + canopy_radius * 0.95, -canopy_radius * 0.2)
+	tree.add_child(crown_top)
+
+
+# =============================================================================
+# ZONE 3: Cosmic Nebula Starfield & MASSIVE Hexagonal Mind Tiles (50m – 140m+)
+# =============================================================================
+
+func _spawn_nebula_starfield() -> void:
+	var star_root := Node3D.new()
+	star_root.name = "NebulaStarfield"
+	add_child(star_root)
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 420811
+
+	var palette: Array[Color] = [
+		Color(0.98, 0.84, 0.48), # Warm lantern gold
+		Color(0.35, 0.90, 0.74), # Solarpunk emerald
+		Color(0.62, 0.48, 0.98), # Dream nebula violet
+		Color(0.96, 0.52, 0.76), # Twilight rose
+		Color(0.42, 0.84, 0.98), # Cyberpunk cyan
+	]
+
+	var mote_mesh := SphereMesh.new()
+	mote_mesh.radius = 0.24
+	mote_mesh.height = 0.48
+	mote_mesh.radial_segments = 8
+	mote_mesh.rings = 4
+
+	for i in range(180):
+		var angle: float = rng.randf_range(0.0, TAU)
+		var radius: float = rng.randf_range(280.0, 620.0)
+		var height: float = rng.randf_range(-55.0, 145.0)
+		var col: Color = palette[i % palette.size()]
+
+		var inst := MeshInstance3D.new()
+		inst.mesh = mote_mesh
+		var s: float = rng.randf_range(0.7, 3.0)
+		inst.scale = Vector3(s, s, s)
+		inst.position = Vector3(cos(angle) * radius, height, sin(angle) * radius)
+
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = col
+		mat.emission_enabled = true
+		mat.emission = col
+		mat.emission_energy_multiplier = rng.randf_range(1.4, 3.4)
+		inst.material_override = mat
+		star_root.add_child(inst)
+
+		_nebula_motes.append({
+			"node": inst,
+			"base_y": height,
+			"phase": rng.randf_range(0.0, TAU),
+		})
+
+
+func _spawn_udc_wings_and_giant_hex_tiles() -> void:
+	var wings_root := Node3D.new()
+	wings_root.name = "UdcWingsAndHexes"
+	add_child(wings_root)
+
+	# Track every claimed axial `(q, r)` cell so ZERO tiles ever overlap anywhere in 360°!
+	var claimed: Dictionary = {}
+	for g in GARDEN_HEXES:
+		claimed[_hex_key(g)] = true
+
+	var ring1_coords: Array[Vector2i] = []
+	var ring2_coords: Array[Vector2i] = []
+
+	# 1. Spawn the 9 UDC Wing Archways + 9 Solid Ring-1 Mega-Hexes + 9 Solid Ring-2 Continuations!
+	for wing in UDC_WINGS:
+		var angle_rad: float = deg_to_rad(float(wing["deg"]))
+		var dir := Vector3(sin(angle_rad), 0.0, -cos(angle_rad))
+		var r1 := Vector2i(int(wing["q"]), int(wing["r"]))
+		var r2 := Vector2i(int(wing["q2"]), int(wing["r2"]))
+		var is_cove: bool = bool(wing["cove"])
+
+		# Place each glowing UDC Wing Archway right on the garden-to-hex crossing!
+		var border_dist: float = (HEX_RADIUS - 2.0) if is_cove else (hex_to_world(r1.x, r1.y).length() * (2.0 / 3.0) - 2.0)
+		var arch_pos: Vector3 = dir * border_dist
+
+		var waypost: StaticBody3D = UDC_WAYPOST_SCRIPT.new()
+		waypost.name = "UdcWing_%s" % wing["code"]
+		waypost.position = arch_pos
+		wings_root.add_child(waypost)
+		waypost.look_at(Vector3(0.0, 0.0, 0.0), Vector3.UP)
+		waypost.setup_archway(wing["code"], wing["title"], float(wing["deg"]), wing["color"])
+
+		# Ring 1: Exact 9 flush-butting 124m UDC Wing Mega-Hexes
+		claimed[_hex_key(r1)] = true
+		ring1_coords.append(r1)
+		_spawn_giant_hex_tile(wings_root, r1, wing["color"], 1, true, wing["code"])
+
+		# Ring 2 direct continuation: Solid walkable 124m Mega-Hex extending each branch!
+		claimed[_hex_key(r2)] = true
+		ring2_coords.append(r2)
+		_spawn_giant_hex_tile(wings_root, r2, wing["color"], 2, true, wing["code"])
+
+	# 2. Fill the 6 Interdisciplinary Ring-2 Hexes (100% gapless honeycomb between neighboring wings!)
+	for c1 in ring1_coords:
+		for d in HEX_DIRS:
+			var n: Vector2i = c1 + d
+			var key: String = _hex_key(n)
+			if claimed.has(key):
+				continue
+			claimed[key] = true
+			ring2_coords.append(n)
+			var nearest_wing: Dictionary = _nearest_wing_for_world_pos(hex_to_world(n.x, n.y))
+			_spawn_giant_hex_tile(wings_root, n, nearest_wing["color"], 2, false, nearest_wing["code"])
+
+	# 3. Spawn Ring-3 Cosmic Nebula Frontier Hexes (21 seamless hexes fading into existence!)
+	for c2 in ring2_coords:
+		for d in HEX_DIRS:
+			var n3: Vector2i = c2 + d
+			var key3: String = _hex_key(n3)
+			if claimed.has(key3):
+				continue
+			claimed[key3] = true
+			var nearest_wing3: Dictionary = _nearest_wing_for_world_pos(hex_to_world(n3.x, n3.y))
+			_spawn_giant_hex_tile(wings_root, n3, nearest_wing3["color"], 3, false, nearest_wing3["code"])
+
+
+func _nearest_wing_for_world_pos(world_pos: Vector3) -> Dictionary:
+	var best_wing: Dictionary = UDC_WINGS[0]
+	var best_d: float = INF
+	for w in UDC_WINGS:
+		var wc: Vector3 = hex_to_world(int(w["q"]), int(w["r"]))
+		var d: float = world_pos.distance_squared_to(wc)
+		if d < best_d:
+			best_d = d
+			best_wing = w
+	return best_wing
+
+
+func _spawn_giant_hex_tile(
+	parent: Node3D,
+	coord: Vector2i,
+	accent: Color,
+	ring_idx: int,
+	is_solid: bool,
+	wing_code: String
+) -> void:
+	var pos: Vector3 = hex_to_world(coord.x, coord.y)
+	var hex_body := StaticBody3D.new()
+	hex_body.name = "HexTile_%s_%d_%d" % [wing_code, coord.x, coord.y]
+	hex_body.position = pos
+	parent.add_child(hex_body)
+
+	# True pointy-top 124m-wide Mega-Hexagon (`radial_segments = 6`, `rotation.y = 0`)
+	# Locking 100% FLUSH against the 3-Hex Garden and every single neighbor hex with ZERO gaps!
+	# Drop-in Blender override: drop `tiles/wing_<code_0_9>_hex.glb` or `tiles/hex_tile.glb`!
+	var custom_hex: Node3D = ASSET_LOADER_SCRIPT.try_instantiate_slot("tiles/wing_%s_hex" % wing_code)
+	if custom_hex == null:
+		custom_hex = ASSET_LOADER_SCRIPT.try_instantiate_slot("tiles/hex_tile")
+	if custom_hex != null:
+		hex_body.add_child(custom_hex)
+
+	var mesh_inst := MeshInstance3D.new()
+	var hex_cyl := CylinderMesh.new()
+	hex_cyl.top_radius = HEX_RADIUS
+	hex_cyl.bottom_radius = HEX_RADIUS * 0.94
+	hex_cyl.height = 1.4
+	hex_cyl.radial_segments = 6
+	hex_cyl.rings = 1
+	mesh_inst.mesh = hex_cyl
+
+	var base_alpha: float = 1.0 if is_solid else (0.52 if ring_idx == 2 else 0.24)
+	var mat := StandardMaterial3D.new()
+	if not is_solid:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(
+		lerpf(0.16, accent.r, 0.20),
+		lerpf(0.17, accent.g, 0.20),
+		lerpf(0.22, accent.b, 0.20),
+		base_alpha
+	)
+	# Keep solid walkable hexes calm & matte (no blinding HDR bloom!); only frontier tiles glow softly!
+	if not is_solid:
+		mat.emission_enabled = true
+		mat.emission = accent
+		mat.emission_energy_multiplier = 0.28
+	mat.roughness = 0.90
+	mesh_inst.material_override = mat
+	mesh_inst.position = Vector3(0.0, -0.72, 0.0)
+	mesh_inst.visible = (custom_hex == null)
+	hex_body.add_child(mesh_inst)
+
+	# Glowing hexagonal cyberpunk seam trim tucked cleanly beneath the top edge (-0.22)
+	var hex_rim := MeshInstance3D.new()
+	var rim_cyl := CylinderMesh.new()
+	rim_cyl.top_radius = HEX_RADIUS + 0.32
+	rim_cyl.bottom_radius = HEX_RADIUS + 0.24
+	rim_cyl.height = 0.22
+	rim_cyl.radial_segments = 6
+	rim_cyl.rings = 1
+	hex_rim.mesh = rim_cyl
+
+	var rim_mat := StandardMaterial3D.new()
+	rim_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rim_mat.albedo_color = Color(accent.r, accent.g, accent.b, clampf(base_alpha + 0.12, 0.22, 0.95))
+	rim_mat.emission_enabled = true
+	rim_mat.emission = accent
+	rim_mat.emission_energy_multiplier = 0.65 if is_solid else 0.45
+	hex_rim.material_override = rim_mat
+	hex_rim.position = Vector3(0.0, -0.22, 0.0)
+	hex_body.add_child(hex_rim)
+
+	# Exact 6-sided flat-edge collider on materialized hexagons (100% seamless footing!)
+	if is_solid:
+		var col := CollisionShape3D.new()
+		col.shape = hex_cyl.create_convex_shape()
+		col.position = Vector3(0.0, -0.72, 0.0)
+		hex_body.add_child(col)
+	else:
+		_frontier_tiles.append({
+			"node": hex_body,
+			"material": mat,
+			"rim_material": rim_mat,
+			"base_y": pos.y - 0.30,
+			"base_alpha": base_alpha,
+			"phase": float(coord.x) * 1.1 + float(coord.y) * 1.7,
+		})
+
+
+func _spawn_social_portals() -> void:
+	var portals_root := Node3D.new()
+	portals_root.name = "SocialPortals"
+	add_child(portals_root)
+
+	# Positioned gracefully inside the grand enclosed Library rotunda near the central astrolabe
+	var commons_gate: StaticBody3D = UDC_WAYPOST_SCRIPT.new()
+	commons_gate.name = "SharedCommonsGate"
+	commons_gate.position = Vector3(-9.5, 0.0, -4.5)
+	portals_root.add_child(commons_gate)
+	commons_gate.look_at(Vector3(0.0, 0.0, 11.5), Vector3.UP)
+	commons_gate.setup_archway(
+		"COMMONS",
+		"Shared Plaza & Resource Discovery",
+		0.0,
+		Color(0.26, 0.92, 0.72)
+	)
+
+	var friends_gate: StaticBody3D = UDC_WAYPOST_SCRIPT.new()
+	friends_gate.name = "FriendsLibrariesGate"
+	friends_gate.position = Vector3(9.5, 0.0, -4.5)
+	portals_root.add_child(friends_gate)
+	friends_gate.look_at(Vector3(0.0, 0.0, 11.5), Vector3.UP)
+	friends_gate.setup_archway(
+		"FRIENDS",
+		"Visit Friends' Libraries (P2P / Freenet)",
+		0.0,
+		Color(0.98, 0.72, 0.34)
+	)
+
+
+## Spawn glowing Holographic Course Screens inside the 3-story Library rotunda!
+func _spawn_library_course_screens(courses: Array) -> void:
+	for child in _course_screens_root.get_children():
+		child.queue_free()
+
+	var list: Array = courses.duplicate()
+	if list.is_empty():
+		# Friendly offline preview screens until Anamnesis Desktop connects
+		list = [
+			{
+				"id": "demo-german",
+				"title": "Start Anamnesis Desktop for Live Courses",
+				"udcCode": "811.112.2",
+				"udcLabel": "German Language",
+				"modulesCount": 8,
+				"lessonsCount": 42,
+				"completedLessons": 12,
+				"isDemo": true,
+			},
+			{
+				"id": "demo-cs",
+				"title": "Open UDC Discovery Terminal",
+				"udcCode": "004.4",
+				"udcLabel": "Software & Programming",
+				"modulesCount": 4,
+				"lessonsCount": 18,
+				"completedLessons": 6,
+				"isDemo": true,
+			},
+		]
+
+	# Arrange up to 8 Course Terminal Screens in a cozy viewing arc around the Central Info Desk!
+	var count: int = mini(list.size(), 8)
+	var arc_radius: float = 12.2
+	for i in range(count):
+		var c: Dictionary = list[i]
+		var udc: String = str(c.get("udcCode", "8"))
+		var accent: Color = _color_for_udc(udc)
+		# Fan screens neatly across the northern/western arc facing the center desk
+		var spread: float = deg_to_rad(-110.0 + float(i) * (220.0 / float(maxi(1, count))))
+		var pos := Vector3(sin(spread) * arc_radius, 0.0, -cos(spread) * arc_radius)
+
+		var screen: StaticBody3D = COURSE_SCREEN_SCRIPT.new()
+		screen.name = "CourseScreen_%d" % i
+		screen.position = pos
+		_course_screens_root.add_child(screen)
+		screen.look_at(Vector3(0.0, 0.0, 0.0), Vector3.UP)
+		screen.setup_screen(c, accent)
+
+
+## Spawn interactive 3D Flashcard & Quiz Totems out on the Giant Hexagonal Mind Tiles!
+func _spawn_hex_flashcard_totems(cards: Array) -> void:
+	for child in _totems_root.get_children():
+		child.queue_free()
+
+	var list: Array = cards.duplicate()
+	if list.is_empty():
+		# Offline sample totems on Wing 8's giant Hex Tile 1 so you can test the 3D FSRS loop immediately!
+		list = [
+			{
+				"cardKey": "demo/de/01",
+				"courseId": "demo-german",
+				"courseTitle": "Preview Flashcard (Start Desktop App for Your Real Cards)",
+				"udcCode": "811.112.2",
+				"sourceType": "quiz",
+				"question": "Which article always goes with German nouns ending in -chen (like Brötchen)?",
+				"answer": "das (neuter)",
+				"feedback": "Diminutives ending in -chen or -lein are always neuter (das)!",
+				"isDue": true,
+				"isDemo": true,
+			},
+			{
+				"cardKey": "demo/de/02",
+				"courseId": "demo-german",
+				"courseTitle": "Preview Flashcard",
+				"udcCode": "811.112.2",
+				"sourceType": "quiz",
+				"question": "In a German yes/no question, where does the conjugated verb go?",
+				"answer": "Position 1 (the very beginning of the sentence)",
+				"feedback": "Declarative statements put the verb in position 2; yes/no questions move it to position 1.",
+				"isDue": true,
+				"isDemo": true,
+			},
+			{
+				"cardKey": "demo/de/03",
+				"courseId": "demo-german",
+				"courseTitle": "Preview Flashcard",
+				"udcCode": "811.112.2",
+				"sourceType": "deck",
+				"question": "What does 'und / aber / oder' mean in German?",
+				"answer": "and / but / or",
+				"feedback": "These three coordinating conjunctions keep normal word order (position 0).",
+				"isDue": true,
+				"isDemo": true,
+			},
+		]
+
+	# Group cards by their top-level UDC Wing (`0`..`9`) and place up to 6 totems
+	# per wing onto Giant Hex Tile 1 (`61m`) and Giant Hex Tile 2 (`80.5m`)!
+	var per_wing_counts: Dictionary = {}
+	for i in range(mini(list.size(), 24)):
+		var card: Dictionary = list[i]
+		var udc: String = str(card.get("udcCode", "8"))
+		var wing_digit: String = udc.substr(0, 1) if udc.length() > 0 else "8"
+		var wing_idx: int = int(per_wing_counts.get(wing_digit, 0))
+		if wing_idx >= 6:
+			continue
+		per_wing_counts[wing_digit] = wing_idx + 1
+
+		var wing_deg: float = _heading_for_udc(wing_digit)
+		var accent: Color = _color_for_udc(wing_digit)
+		var angle_rad: float = deg_to_rad(wing_deg)
+		var dir := Vector3(sin(angle_rad), 0.0, -cos(angle_rad))
+		var side := Vector3(dir.z, 0.0, -dir.x)
+
+		# First 3 totems go onto Giant 124m Ring-1 Mega-Hex; next 3 go onto Ring-2 Mega-Hex!
+		var wing_info: Dictionary = _wing_dict_for_udc(wing_digit)
+		var hex_center: Vector3 = (
+			hex_to_world(int(wing_info["q"]), int(wing_info["r"]))
+			if wing_idx < 3
+			else hex_to_world(int(wing_info["q2"]), int(wing_info["r2"]))
+		)
+		var slot: int = wing_idx % 3
+		var local_offsets: Array[Vector3] = [
+			side * -14.0 + dir * -7.0,
+			side * 14.0 + dir * -7.0,
+			dir * 13.0,
+		]
+		var totem_pos: Vector3 = hex_center + local_offsets[slot]
+
+		var totem: StaticBody3D = FLASHCARD_TOTEM_SCRIPT.new()
+		totem.name = "Totem_%s_%d" % [wing_digit, wing_idx]
+		totem.position = totem_pos
+		_totems_root.add_child(totem)
+		totem.setup_totem(card, accent, float(i) * 1.1)
+
+
+func _wing_dict_for_udc(code: String) -> Dictionary:
+	var first: String = code.substr(0, 1) if code.length() > 0 else "8"
+	for w in UDC_WINGS:
+		if str(w["code"]) == first:
+			return w
+	return UDC_WINGS[7]
+
+
+func _heading_for_udc(code: String) -> float:
+	return float(_wing_dict_for_udc(code)["deg"])
+
+
+func _color_for_udc(code: String) -> Color:
+	var first: String = code.substr(0, 1) if code.length() > 0 else "8"
+	for w in UDC_WINGS:
+		if str(w["code"]) == first:
+			return w["color"]
+	return Color(0.49, 0.43, 0.96)
+
+
+func _open_flashcard_totem(totem: Node) -> void:
+	_active_totem = totem
+	_active_card_revealed = false
+	var card: Dictionary = totem.get("card_data")
+	var course_title: String = str(card.get("courseTitle", "Flashcard"))
+	var udc: String = str(card.get("udcCode", "8"))
+	inspect_title.text = "Hex Flashcard · UDC %s (%s)" % [udc, course_title]
+	inspect_body.text = (
+		"QUESTION:\n%s\n\n"
+		+ "[Press SPACE or E to Reveal Answer · Q to Close]"
+	) % str(card.get("question", ""))
+	inspect_panel.visible = true
+
+
+func _reveal_active_flashcard() -> void:
+	if _active_totem == null:
+		return
+	_active_card_revealed = true
+	var card: Dictionary = _active_totem.get("card_data")
+	var feedback: String = str(card.get("feedback", "")).strip_edges()
+	var note_line: String = ("\nNote: " + feedback) if feedback != "" else ""
+	inspect_body.text = (
+		"QUESTION:\n%s\n\n"
+		+ "ANSWER:\n%s%s\n\n"
+		+ "Rate your recall (logs to Anamnesis FSRS + Streak!):\n"
+		+ "[1] Again   [2] Hard   [3] Good   [4] Easy   [Q] Close"
+	) % [str(card.get("question", "")), str(card.get("answer", "")), note_line]
+
+
+func _rate_active_flashcard(rating: int) -> void:
+	if _active_totem == null:
+		return
+	var card: Dictionary = _active_totem.get("card_data")
+	var passed: bool = rating >= 2
+	if _active_totem.has_method("mark_reviewed"):
+		_active_totem.mark_reviewed(passed)
+
+	if not bool(card.get("isDemo", false)) and Anamnesis.is_connected_to_bridge:
+		Anamnesis.record_fsrs_review(
+			str(card.get("cardKey", "totem")),
+			"udc:" + str(card.get("udcCode", "8")),
+			rating,
+			str(card.get("courseId", "loci-world")),
+			str(card.get("question", "")).substr(0, 48),
+			"spatial"
+		)
+		Anamnesis.fetch_summary()
+
+	var labels: Array[String] = ["", "Again", "Hard", "Good", "Easy"]
+	inspect_body.text = (
+		"✓ Rated '%s' — %s!\n\n"
+		+ "Walk to the next glowing Hex Totem to continue studying."
+	) % [
+		labels[clampi(rating, 1, 4)],
+		"Synced live to your Anamnesis FSRS & streak" if not bool(card.get("isDemo", false)) else "Preview complete (start Desktop App to sync live)",
+	]
+	_active_totem = null
+	_active_card_revealed = false
+
+
+func _close_active_flashcard() -> void:
+	_active_totem = null
+	_active_card_revealed = false
+	inspect_panel.visible = false
+
+
+func _spawn_digital_echoes(friends: Array) -> void:
+	for child in _echo_container.get_children():
+		child.queue_free()
+	_echo_nodes.clear()
+
+	var source_list: Array = friends.duplicate()
+	# Preview echoes on Wing 8's massive Hex Tile 1 & Hex Tile 2 until you pair friends!
+	if source_list.is_empty():
+		source_list = [
+			{
+				"peerId": "",
+				"displayName": "Nearby Echo (Preview)",
+				"udcWing": "8",
+				"currentStreak": 5,
+				"completedLessonsCount": _completed_lessons_total + 1,
+				"statusText": "Close to your progress — appears vivid & warm",
+				"isDemo": true,
+			},
+			{
+				"peerId": "",
+				"displayName": "Distant Echo (Preview)",
+				"udcWing": "8",
+				"currentStreak": 42,
+				"completedLessonsCount": _completed_lessons_total + 26,
+				"statusText": "Further ahead on this branch — appears starry & translucent",
+				"isDemo": true,
+			},
+		]
+
+	for i in range(source_list.size()):
+		var f: Dictionary = source_list[i]
+		var wing_code: String = str(f.get("udcWing", "8"))
+		var wing_info: Dictionary = _wing_dict_for_udc(wing_code)
+		var angle_rad: float = deg_to_rad(float(wing_info["deg"]))
+		var dir := Vector3(sin(angle_rad), 0.0, -cos(angle_rad))
+		var side := Vector3(dir.z, 0.0, -dir.x)
+		# Place echoes right onto the massive 124m walkable Ring-1 & Ring-2 Mega-Hexes!
+		var hex_center: Vector3 = (
+			hex_to_world(int(wing_info["q"]), int(wing_info["r"]))
+			if (i % 2 == 0)
+			else hex_to_world(int(wing_info["q2"]), int(wing_info["r2"]))
+		)
+		var lateral: float = -10.0 if (i % 2 == 0) else 10.0
+		var echo_pos: Vector3 = hex_center + side * lateral
+
+		var echo: StaticBody3D = DIGITAL_ECHO_SCRIPT.new()
+		echo.name = "Echo_%d" % i
+		echo.position = echo_pos
+		_echo_container.add_child(echo)
+		echo.look_at(Vector3(0.0, echo_pos.y, 0.0), Vector3.UP)
+		echo.setup_echo(f, _completed_lessons_total, float(i) * 1.7)
+		_echo_nodes.append(echo)
+
+
+# =============================================================================
+# Live Anamnesis Desktop Bridge Callbacks
+# =============================================================================
+
+func _on_anamnesis_connected(app_version: String, archive_root: String) -> void:
+	status_label.text = "Your Library of Loci  ·  Connected to Anamnesis Desktop v%s" % app_version
+	if _wardrobe_ui and _wardrobe_ui.has_method("set_archive_root"):
+		_wardrobe_ui.set_archive_root(archive_root)
+	var saved_cfg: Dictionary = AVATAR_RIG_SCRIPT.load_avatar_recipe(archive_root)
+	_apply_avatar_config_everywhere(saved_cfg)
+	Anamnesis.fetch_summary()
+	Anamnesis.fetch_loci_world()
+	Anamnesis.fetch_friends()
+	Anamnesis.fetch_study_data()
+	Anamnesis.fetch_social_posts(_active_tablet_channel)
+
+
+func _on_study_data_loaded(courses: Array, cards: Array) -> void:
+	if not courses.is_empty():
+		_spawn_library_course_screens(courses)
+		if _holo_tablet_ui and _holo_tablet_ui.has_method("update_courses"):
+			_holo_tablet_ui.update_courses(courses)
+	if not cards.is_empty():
+		_spawn_hex_flashcard_totems(cards)
+
+
+func _on_summary_loaded(summary: Dictionary, due_cards_count: int) -> void:
+	var streak_days: int = int(summary.get("currentStreak", 0))
+	_completed_lessons_total = int(summary.get("completedLessonsCount", 0))
+	stats_label.text = "Streak: %d days  ·  %d lessons materialized  ·  %d FSRS cards due" % [
+		streak_days,
+		_completed_lessons_total,
+		due_cards_count,
+	]
+
+	var mastery_boost: float = minf(0.45, float(_completed_lessons_total) * 0.015)
+	for tile_info in _frontier_tiles:
+		tile_info["base_alpha"] = clampf(float(tile_info["base_alpha"]) + mastery_boost, 0.14, 0.92)
+	for echo in _echo_nodes:
+		if is_instance_valid(echo) and echo.has_method("update_resonance"):
+			echo.update_resonance(_completed_lessons_total)
+
+
+func _on_friends_loaded(friends: Array) -> void:
+	if _holo_tablet_ui and _holo_tablet_ui.has_method("update_friends"):
+		_holo_tablet_ui.update_friends(friends)
+	if not friends.is_empty():
+		_spawn_digital_echoes(friends)
+
+
+func _on_cheer_sent(_to_peer_id: String) -> void:
+	inspect_body.text += "\n\n🔥 Cheer sent over Anamnesis!"
+	if _holo_tablet_ui and _holo_tablet_ui.has_method("set_status_message"):
+		_holo_tablet_ui.set_status_message("🔥 Cheer sent over Anamnesis!")
+
+
+func _on_social_posts_loaded(identity: Dictionary, did_key: String, channels: Array, posts: Array) -> void:
+	if _holo_tablet_ui and _holo_tablet_ui.has_method("update_social_feed"):
+		_holo_tablet_ui.update_social_feed(identity, did_key, channels, posts)
+
+
+func _on_social_post_created(_post: Dictionary) -> void:
+	if _holo_tablet_ui and _holo_tablet_ui.has_method("set_status_message"):
+		_holo_tablet_ui.set_status_message("✓ Published to %s (live in 2D Desktop too!)" % _active_tablet_channel)
+	Anamnesis.fetch_social_posts(_active_tablet_channel)
+
+
+func _on_loci_loaded(world: Dictionary) -> void:
+	_loci_locations = world.get("locations", [])
+	_loci_characters = world.get("characters", [])
+	var loc_count: int = _loci_locations.size()
+	var char_count: int = _loci_characters.size()
+	if loc_count > 0 or char_count > 0:
+		stats_label.text += "  ·  Vault: %d locations, %d characters" % [loc_count, char_count]
+
+
+func _on_bridge_error(endpoint: String, message: String) -> void:
+	if not Anamnesis.is_connected_to_bridge:
+		status_label.text = "Your Library of Loci  ·  Offline Mode (start Anamnesis Desktop for live sync)"
+	else:
+		push_warning("[Anamnesis Bridge] %s -> %s" % [endpoint, message])
+		if _holo_tablet_ui and _holo_tablet_ui.has_method("set_status_message"):
+			_holo_tablet_ui.set_status_message("Sync note (%s): %s" % [endpoint, message])
+
+
+# =============================================================================
+# Waypost, Social Portal & Digital Echo Look/Inspect Handlers
+# =============================================================================
+
+func _on_waypost_focused(waypost: Node) -> void:
+	if waypost == null:
+		prompt_label.visible = false
+		return
+	var info: Dictionary = waypost.get_wing_summary()
+	var kind: String = str(info.get("kind", ""))
+	if kind == "course_screen":
+		prompt_label.text = "[E / A] Open Course Screen: %s (UDC %s)" % [
+			str(info.get("course_title", "Course")),
+			str(info.get("udc_code", "0")),
+		]
+		prompt_label.visible = true
+		return
+	if kind == "flashcard_totem":
+		var badge: String = "Review Again" if bool(info.get("reviewed", false)) else "Study Flashcard"
+		prompt_label.text = "[E / A] %s on this Hex Tile" % badge
+		prompt_label.visible = true
+		return
+	if kind == "echo":
+		var pct: int = int(round(float(info.get("resonance", 0.5)) * 100.0))
+		var action_hint: String = "Inspect" if bool(info.get("is_demo", false)) else "Greet & Cheer"
+		prompt_label.text = "[E / A] %s %s (Resonance %d%%)" % [action_hint, str(info.get("display_name", "Echo")), pct]
+		prompt_label.visible = true
+		return
+	var code: String = str(info["udc_code"])
+	if code == "AVATAR_MIRROR":
+		prompt_label.text = "[E / A or C] Open Avatar Wardrobe, Accessory Sockets & Expression Lab"
+	elif code == "INFO_DESK":
+		prompt_label.text = "[E / A] Open Central Information & Discovery Desk (UDC Catalog)"
+	elif code == "COMMONS":
+		prompt_label.text = "[E / A] Enter The Shared Commons (Social & Resource Discovery)"
+	elif code == "FRIENDS":
+		prompt_label.text = "[E / A] Open Friends' Libraries Portal (iroh P2P / Freenet)"
+	else:
+		prompt_label.text = "[E / A] Inspect UDC Wing %s — %s" % [code, info["wing_title"]]
+	prompt_label.visible = true
+
+
+func _on_waypost_interacted(waypost: Node) -> void:
+	if waypost == null:
+		return
+	var info: Dictionary = waypost.get_wing_summary()
+	var kind: String = str(info.get("kind", ""))
+	if kind == "course_screen":
+		_active_totem = null
+		var title: String = str(info.get("course_title", "Course"))
+		var udc: String = str(info.get("udc_code", "0"))
+		var done: int = int(info.get("completed_lessons", 0))
+		var total: int = int(info.get("lessons_count", 0))
+		var mods: int = int(info.get("modules_count", 0))
+		inspect_title.text = "Library Course Screen · %s" % title
+		inspect_body.text = (
+			"Open UDC Call Number: UDC %s\n"
+			+ "Progress: %d / %d lessons across %d modules\n\n"
+			+ "Walk out Doorway %s through the Solarpunk Garden onto the Giant Hexagons "
+			+ "to practice this course's glowing Flashcard & Quiz Totems!"
+		) % [udc, done, total, mods, udc.substr(0, 1) if udc.length() > 0 else "8"]
+		inspect_panel.visible = true
+		return
+	if kind == "flashcard_totem":
+		var totem_node: Node = info.get("totem")
+		if _active_totem == totem_node and not _active_card_revealed:
+			_reveal_active_flashcard()
+		else:
+			_open_flashcard_totem(totem_node)
+		return
+	_active_totem = null
+	if kind == "echo":
+		var echo_name: String = str(info.get("display_name", "Fellow Traveler"))
+		var pct: int = int(round(float(info.get("resonance", 0.5)) * 100.0))
+		var peer_id: String = str(info.get("peer_id", ""))
+		inspect_title.text = "Digital Echo · %s (Resonance %d%%)" % [echo_name, pct]
+		inspect_body.text = (
+			"%s\nStreak: %d days  ·  %d lessons materialized\n"
+			+ "Clarity reflects how close your journeys are on this UDC branch."
+		) % [str(info.get("status_text", "")), int(info.get("streak_days", 0)), int(info.get("completed_lessons", 0))]
+		if peer_id != "" and not bool(info.get("is_demo", false)):
+			Anamnesis.send_cheer(peer_id)
+		inspect_panel.visible = true
+		return
+	var code: String = str(info["udc_code"])
+
+	if code == "AVATAR_MIRROR":
+		_open_wardrobe()
+		return
+
+	if code == "INFO_DESK":
+		inspect_title.text = "Central Information & Discovery Desk · Open UDC Hub"
+		inspect_body.text = (
+			"Welcome to the heart of your Library of the Mind!\n"
+			+ "• Robotic gantries overhead retrieve archived courses & flashcards across all 3 stories\n"
+			+ "• Climb either spiral staircase to explore the upper balconies\n"
+			+ "• Step out any of the 9 UDC doorways into the Solarpunk Garden & Giant Hex Tiles!"
+		)
+		inspect_panel.visible = true
+		return
+
+	if code == "COMMONS":
+		inspect_title.text = "The Shared Commons · Community Nexus"
+		inspect_body.text = (
+			"A shared social space outside your personal Library of the Mind.\n"
+			+ "• Hang out & study together (WebRTC voice / VR co-op)\n"
+			+ "• Discover community courses, decks & Loci hex-tile packs (Freenet)\n"
+			+ "• Bring resources back to materialize new hex tiles in your own Loci!"
+		)
+		inspect_panel.visible = true
+		return
+
+	if code == "FRIENDS":
+		inspect_title.text = "Friends' Libraries · Encrypted P2P Visits"
+		inspect_body.text = (
+			"Every learner's Library is uniquely shaped by the hex tiles they have materialized.\n"
+			+ "Pair friends in Anamnesis Desktop (Friends & Sync) via Invite Codes to visit "
+			+ "their Libraries over zero-config encrypted iroh P2P!"
+		)
+		inspect_panel.visible = true
+		return
+
+	inspect_title.text = "UDC Wing %s · %s (Heading %d°)" % [code, info["wing_title"], int(info["compass_deg"])]
+
+	var matching_names: PackedStringArray = PackedStringArray()
+	for loc in _loci_locations:
+		var loc_udc: String = str(loc.get("udcCode", ""))
+		if loc_udc.begins_with(code):
+			matching_names.append("• %s (UDC %s)" % [str(loc.get("title", "Unnamed")), loc_udc])
+
+	if matching_names.size() > 0:
+		inspect_body.text = "Materialized landmarks from your world/loci vault:\n" + "\n".join(matching_names)
+	else:
+		inspect_body.text = (
+			"Massive hexagonal frontier tiles are shimmering into existence along UDC Wing %s.\n"
+			+ "Add a note in world/loci/locations/ with `udc_code: \"%s...\"` to anchor a landmark here!"
+		) % [code, code]
+
+	inspect_panel.visible = true
+
+
+# =============================================================================
+# Library Avatar Mirror Alcove & Live Wardrobe / Expression Test Lab
+# =============================================================================
+
+func _build_avatar_mirror_alcove() -> void:
+	var alcove: StaticBody3D = UDC_WAYPOST_SCRIPT.new()
+	alcove.name = "AvatarMirrorAlcove"
+	alcove.position = Vector3(-7.6, 0.0, 8.2)
+	add_child(alcove)
+	alcove.look_at(Vector3(0.0, 0.0, 11.5), Vector3.UP)
+	alcove.set("udc_code", "AVATAR_MIRROR")
+	alcove.set("wing_title", "Avatar Mirror & Wardrobe")
+	alcove.set("compass_deg", 0.0)
+
+	var wood_mat := StandardMaterial3D.new()
+	wood_mat.albedo_color = Color(0.32, 0.21, 0.15)
+	wood_mat.roughness = 0.72
+
+	var brass_mat := StandardMaterial3D.new()
+	brass_mat.albedo_color = Color(0.80, 0.65, 0.34)
+	brass_mat.metallic = 0.75
+	brass_mat.roughness = 0.26
+
+	var glass_mat := StandardMaterial3D.new()
+	glass_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass_mat.albedo_color = Color(0.34, 0.68, 0.86, 0.28)
+	glass_mat.emission_enabled = true
+	glass_mat.emission = Color(0.24, 0.78, 0.74)
+	glass_mat.emission_energy_multiplier = 0.65
+	glass_mat.roughness = 0.06
+	glass_mat.metallic = 0.45
+
+	# Circular walnut-and-brass Avatar Pedestal
+	var dais := MeshInstance3D.new()
+	var d_cyl := CylinderMesh.new()
+	d_cyl.top_radius = 1.65
+	d_cyl.bottom_radius = 1.80
+	d_cyl.height = 0.18
+	dais.mesh = d_cyl
+	dais.material_override = wood_mat
+	dais.position = Vector3(0.0, 0.09, 0.0)
+	alcove.add_child(dais)
+
+	var rim := MeshInstance3D.new()
+	var r_tor := TorusMesh.new()
+	r_tor.inner_radius = 1.60
+	r_tor.outer_radius = 1.72
+	rim.mesh = r_tor
+	rim.material_override = brass_mat
+	rim.position = Vector3(0.0, 0.18, 0.0)
+	alcove.add_child(rim)
+
+	# Full-length backlit brass Mirror Arch behind the pedestal
+	var back_frame := MeshInstance3D.new()
+	var bf_box := BoxMesh.new()
+	bf_box.size = Vector3(2.35, 3.15, 0.12)
+	back_frame.mesh = bf_box
+	back_frame.material_override = brass_mat
+	back_frame.position = Vector3(0.0, 1.75, 0.78)
+	alcove.add_child(back_frame)
+
+	var mirror_pane := MeshInstance3D.new()
+	var mp_box := BoxMesh.new()
+	mp_box.size = Vector3(2.12, 2.92, 0.15)
+	mirror_pane.mesh = mp_box
+	mirror_pane.material_override = glass_mat
+	mirror_pane.position = Vector3(0.0, 1.75, 0.78)
+	alcove.add_child(mirror_pane)
+
+	# Overhead signage (`-Z` faces the player!)
+	var sign_lbl := Label3D.new()
+	sign_lbl.text = "AVATAR MIRROR & WARDROBE\n[E] or [C] Customize · [V] 3rd-Person"
+	sign_lbl.font_size = 28
+	sign_lbl.outline_size = 5
+	sign_lbl.modulate = Color(0.98, 0.96, 1.0)
+	sign_lbl.position = Vector3(0.0, 3.95, 0.45)
+	sign_lbl.rotation_degrees = Vector3(0.0, 180.0, 0.0)
+	alcove.add_child(sign_lbl)
+
+	# Live Full-Body Preview Avatar standing on the pedestal facing outward toward the player!
+	_mirror_avatar = AVATAR_RIG_SCRIPT.new()
+	_mirror_avatar.name = "MirrorPreviewAvatar"
+	_mirror_avatar.position = Vector3(0.0, 0.18, 0.0)
+	alcove.add_child(_mirror_avatar)
+
+	# Dedicated Avatar Studio Camera + cozy soft key light (activated when pressing `C` / Mirror `E`!)
+	_studio_camera = Camera3D.new()
+	_studio_camera.name = "AvatarStudioCamera"
+	_studio_camera.fov = 45.0
+	alcove.add_child(_studio_camera)
+	_update_studio_camera_transform()
+
+	_studio_light = OmniLight3D.new()
+	_studio_light.light_color = Color(1.0, 0.96, 0.98)
+	_studio_light.light_energy = 1.6
+	_studio_light.omni_range = 6.5
+	_studio_light.position = Vector3(-0.6, 2.1, -2.0)
+	alcove.add_child(_studio_light)
+
+	# Interaction collider so aiming at the Mirror & pressing E opens the Wardrobe!
+	var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(2.6, 3.4, 1.8)
+	col.shape = shape
+	col.position = Vector3(0.0, 1.7, 0.25)
+	alcove.add_child(col)
+
+
+func _update_studio_camera_transform() -> void:
+	if _studio_camera == null or not is_instance_valid(_studio_camera):
+		return
+	# Offset slightly to +X in alcove-local space so the Avatar sits framed to the right of the left-side UI!
+	var side_offset: float = lerpf(0.22, 0.52, clampf((_studio_dist - 1.0) / 3.0, 0.0, 1.0))
+	_studio_camera.position = Vector3(side_offset, _studio_height, -_studio_dist)
+	# Default Camera3D looks along -Z; rotating 180° around Y looks straight +Z at the avatar & mirror!
+	_studio_camera.rotation_degrees = Vector3(-2.5, 180.0, 0.0)
+
+
+func _on_studio_camera_preset(preset_name: String) -> void:
+	if preset_name == "face":
+		_studio_dist = 1.15
+		_studio_height = 1.64
+		if _mirror_avatar:
+			_mirror_avatar.rotation.y = 0.0
+	elif preset_name == "back":
+		_studio_dist = 2.75
+		_studio_height = 1.15
+		if _mirror_avatar:
+			_mirror_avatar.rotation.y = PI
+	else:
+		_studio_dist = 2.85
+		_studio_height = 1.12
+		if _mirror_avatar:
+			_mirror_avatar.rotation.y = 0.0
+	_update_studio_camera_transform()
+
+
+func _open_wardrobe() -> void:
+	if _wardrobe_ui == null:
+		return
+	if _holo_tablet_ui and _holo_tablet_ui.visible:
+		_holo_tablet_ui.visible = false
+	inspect_panel.visible = false
+	prompt_label.visible = false
+	_wardrobe_ui.visible = true
+	_studio_dragging = false
+	_on_studio_camera_preset("full")
+	if _studio_camera:
+		_studio_camera.current = true
+	if player and player.has_method("set_controls_locked"):
+		player.set_controls_locked(true)
+
+
+func _close_wardrobe() -> void:
+	if _wardrobe_ui == null:
+		return
+	_wardrobe_ui.visible = false
+	_studio_dragging = false
+	if _mirror_avatar:
+		_mirror_avatar.rotation.y = 0.0
+	if player and player.get("camera"):
+		(player.get("camera") as Camera3D).current = true
+	if player and player.has_method("set_controls_locked"):
+		player.set_controls_locked(false)
+
+
+func _apply_avatar_config_everywhere(cfg: Dictionary) -> void:
+	if _mirror_avatar and _mirror_avatar.has_method("apply_config"):
+		_mirror_avatar.apply_config(cfg)
+	if player and player.has_method("apply_avatar_config"):
+		player.apply_avatar_config(cfg)
+
+
+func _on_wardrobe_config_changed(new_cfg: Dictionary) -> void:
+	_apply_avatar_config_everywhere(new_cfg)
+
+
+func _on_wardrobe_expression_changed(expr_name: String, value: float) -> void:
+	if _mirror_avatar and _mirror_avatar.has_method("set_expression"):
+		_mirror_avatar.set_expression(expr_name, value)
+	if player and player.has_method("set_avatar_expression"):
+		player.set_avatar_expression(expr_name, value)
+
+
+func save_current_avatar() -> String:
+	if _mirror_avatar and _mirror_avatar.has_method("save_avatar_recipe"):
+		return str(_mirror_avatar.save_avatar_recipe(Anamnesis.last_archive_root))
+	return ""
+
+
+func export_current_avatar_glb() -> String:
+	if _mirror_avatar and _mirror_avatar.has_method("export_avatar_glb"):
+		return str(_mirror_avatar.export_avatar_glb(Anamnesis.last_archive_root))
+	return ""
+
+
+func _open_holo_tablet() -> void:
+	if _holo_tablet_ui == null:
+		return
+	if _wardrobe_ui and _wardrobe_ui.visible:
+		_close_wardrobe()
+	inspect_panel.visible = false
+	prompt_label.visible = false
+	_holo_tablet_ui.visible = true
+	if player and player.has_method("set_controls_locked"):
+		player.set_controls_locked(true)
+	if Anamnesis.is_connected_to_bridge:
+		Anamnesis.fetch_social_posts(_active_tablet_channel)
+		Anamnesis.fetch_friends()
+		Anamnesis.fetch_study_data()
+
+
+func _close_holo_tablet() -> void:
+	if _holo_tablet_ui == null:
+		return
+	_holo_tablet_ui.visible = false
+	if player and player.has_method("set_controls_locked"):
+		player.set_controls_locked(false)
+
+
+func _apply_dream_nebula_sky() -> void:
+	var we: WorldEnvironment = get_node_or_null("WorldEnvironment") as WorldEnvironment
+	if we == null or we.environment == null:
+		return
+	var sky_mat := ShaderMaterial.new()
+	sky_mat.shader = DREAM_NEBULA_SHADER
+	var sky_res := Sky.new()
+	sky_res.sky_material = sky_mat
+	we.environment.background_mode = Environment.BG_SKY
+	we.environment.sky = sky_res

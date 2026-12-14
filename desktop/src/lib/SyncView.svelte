@@ -1,27 +1,257 @@
 <script>
   /**
-   * SyncView.svelte — Unified Streaks, Archive Folder Picker & Companion Bridge Status.
+   * SyncView.svelte — Unified Streaks, Friends & Progressive Decentralization (Levels 0-3).
    *
-   * Zero CLI: learners pick any folder on disk via the OS GUI dialog, view their
-   * unified retroactive streaks across Firefox (Thinkific + Google Forms), Desktop,
-   * and Godot, and verify the live Companion Bridge (`127.0.0.1:47291`).
+   * Zero CLI:
+   *   - Manage your local study profile & 1-click shareable Invite Code (`anamnesis://invite/...`)
+   *   - Add study friends, view live streaks, and send 1-click accountability Cheers
+   *   - Configure Progressive Decentralization tiers (Local -> Direct P2P -> Freenet -> Reticulum)
+   *   - Choose your Filesystem-as-Database archive folder via the native OS picker
    */
-  import { pickAndSetArchiveRoot } from './api.js';
+  import { onMount } from 'svelte';
+  import {
+    addFriendByInvite,
+    createSocialPost,
+    getNetworkStatus,
+    getSocialSnapshot,
+    listSocialPosts,
+    pickAndSetArchiveRoot,
+    removeFriendById,
+    saveNetworkSettings,
+    sendFriendCheer,
+    syncDirectPeersNow,
+    updateLocalIdentity
+  } from './api.js';
 
   let { config = null, streak = {}, onConfigChanged = () => {} } = $props();
+
+  const AVATARS = ['🧭', '🦊', '📚', '🦉', '🌿', '⚡', '🎵', '🚀'];
+  const CHEER_PRESETS = [
+    { emoji: '🔥', message: 'Awesome streak — keep it going!' },
+    { emoji: '🎉', message: 'Nice work studying today!' },
+    { emoji: '💪', message: 'You got this!' }
+  ];
+
+  // Archive & general feedback state
   let statusMsg = $state('');
+  let socialError = $state('');
+  let socialNotice = $state('');
+
+  // Social snapshot from `core/src/social.rs`
+  let social = $state(null);
+  let displayNameInput = $state('');
+  let avatarInput = $state('🧭');
+  let shareStreaksInput = $state(true);
+  let inviteInput = $state('');
+  let busySocial = $state(false);
+  let showPassportDetails = $state(false);
+
+  // Public Study Feed (Bluesky/AT-Proto-style) & Neighborhood Channels (River/Fluxer-style)
+  let activeChannel = $state('public');
+  let channelPosts = $state([]);
+  let postDraft = $state('');
+  let postUdcInput = $state('');
+  let busyPost = $state(false);
+
+  // Network config & live transport health from `core/src/network.rs` + `iroh`
+  let netConfig = $state({
+    activeLevel: 'directP2p',
+    p2pEnabled: true,
+    freenetEnabled: false,
+    freenetNodeUrl: 'http://127.0.0.1:7509',
+    reticulumEnabled: false,
+    reticulumBridgeUrl: 'http://127.0.0.1:47292',
+    keepBackgroundTray: true
+  });
+  let irohStatus = $state({ enabled: true, online: false, nodeId: '', relayUrl: '', lastError: null });
+  let transports = $state([]);
+  let netNotice = $state('');
+  let busySync = $state(false);
+
+  async function loadSocialAndNetwork() {
+    const [soc, net] = await Promise.all([
+      getSocialSnapshot().catch(() => null),
+      getNetworkStatus().catch(() => null)
+    ]);
+    if (soc) {
+      social = soc;
+      displayNameInput = soc.identity?.displayName || '';
+      avatarInput = soc.identity?.avatarEmoji || '🧭';
+      shareStreaksInput = soc.identity?.shareStreaks !== false;
+      await loadChannelPosts(activeChannel);
+    }
+    if (net) {
+      netConfig = { ...netConfig, ...(net.config || {}) };
+      transports = net.transports || [];
+      if (net.iroh) irohStatus = net.iroh;
+    }
+  }
 
   async function chooseFolder() {
     const updated = await pickAndSetArchiveRoot();
     if (updated) {
       statusMsg = `Archive folder updated to ${updated.archiveRoot}`;
       onConfigChanged();
+      await loadSocialAndNetwork();
     }
   }
+
+  async function saveProfile() {
+    socialError = '';
+    socialNotice = '';
+    busySocial = true;
+    try {
+      const updated = await updateLocalIdentity({
+        displayName: displayNameInput,
+        avatarEmoji: avatarInput,
+        shareStreaks: shareStreaksInput
+      });
+      if (updated) {
+        social = updated;
+        socialNotice = 'Study profile saved — your Invite Code is updated!';
+      }
+    } catch (err) {
+      socialError = String(err || 'Could not save profile');
+    } finally {
+      busySocial = false;
+    }
+  }
+
+  async function copyInviteCode() {
+    if (!social || !social.inviteCode) return;
+    try {
+      await navigator.clipboard.writeText(social.inviteCode);
+      socialNotice = 'Copied your Invite Code! Send it to a friend to connect.';
+      socialError = '';
+    } catch (_) {
+      socialNotice = 'Select and copy your Invite Code from the box below.';
+    }
+  }
+
+  async function handleAddFriend() {
+    socialError = '';
+    socialNotice = '';
+    if (!inviteInput.trim()) {
+      socialError = 'Paste a friend’s Invite Code first.';
+      return;
+    }
+    busySocial = true;
+    try {
+      const updated = await addFriendByInvite(inviteInput.trim());
+      if (updated) {
+        social = updated;
+        inviteInput = '';
+        socialNotice = 'Friend added! Their streak will also appear in your Firefox Sidebar.';
+      }
+    } catch (err) {
+      socialError = String(err || 'Invalid invite code');
+    } finally {
+      busySocial = false;
+    }
+  }
+
+  async function handleCheer(friend, preset) {
+    socialError = '';
+    socialNotice = '';
+    try {
+      const updated = await sendFriendCheer(friend.peerId, preset.emoji, preset.message);
+      if (updated) {
+        social = updated;
+        socialNotice = `Sent ${preset.emoji} cheer to ${friend.displayName}!`;
+      }
+    } catch (err) {
+      socialError = String(err || 'Could not send cheer');
+    }
+  }
+
+  async function loadChannelPosts(ch) {
+    activeChannel = ch;
+    const list = await listSocialPosts(ch).catch(() => []);
+    channelPosts = list || [];
+  }
+
+  async function handlePublishPost() {
+    if (!postDraft.trim()) return;
+    socialError = '';
+    busyPost = true;
+    try {
+      const created = await createSocialPost(activeChannel, postDraft.trim(), postUdcInput.trim());
+      if (created) {
+        postDraft = '';
+        await loadChannelPosts(activeChannel);
+        socialNotice =
+          activeChannel === 'public'
+            ? 'Published to your Public Study Feed (also visible inside 3D Loci via Tab)!'
+            : `Posted to ${activeChannel} (synced live with 3D Loci)!`;
+      }
+    } catch (err) {
+      socialError = String(err || 'Could not publish post');
+    } finally {
+      busyPost = false;
+    }
+  }
+
+  async function handleRemoveFriend(friend) {
+    socialError = '';
+    socialNotice = '';
+    try {
+      const updated = await removeFriendById(friend.peerId);
+      if (updated) {
+        social = updated;
+        socialNotice = `Removed ${friend.displayName} from your friends list.`;
+      }
+    } catch (err) {
+      socialError = String(err || 'Could not remove friend');
+    }
+  }
+
+  async function handleSaveNetwork() {
+    netNotice = '';
+    busySync = true;
+    try {
+      const updated = await saveNetworkSettings(netConfig);
+      if (updated) {
+        netConfig = updated.config;
+        transports = updated.transports || [];
+        netNotice = 'Sync settings saved & transport health refreshed!';
+        await loadSocialAndNetwork();
+      }
+    } catch (err) {
+      netNotice = 'Could not save network settings: ' + String(err);
+    } finally {
+      busySync = false;
+    }
+  }
+
+  async function handleSyncPeersNow() {
+    netNotice = '';
+    busySync = true;
+    try {
+      const res = await syncDirectPeersNow();
+      await loadSocialAndNetwork();
+      if (res.syncedPeers > 0) {
+        netNotice = `Synced with ${res.syncedPeers} friend(s) over encrypted iroh P2P` +
+          (res.receivedCheers > 0 ? ` · ${res.receivedCheers} new cheer(s)!` : '!');
+      } else if (res.failedPeers > 0) {
+        netNotice = `${res.failedPeers} paired friend(s) currently offline — queued cheers stay safe locally.`;
+      } else {
+        netNotice = 'No paired iroh friends yet — trade Invite Codes to sync automatically across any network!';
+      }
+    } catch (err) {
+      netNotice = 'Sync failed: ' + String(err);
+    } finally {
+      busySync = false;
+    }
+  }
+
+  onMount(() => {
+    loadSocialAndNetwork();
+  });
 </script>
 
-<h2>Streaks, Archive &amp; Companion Bridge</h2>
+<h2>Streaks, Friends &amp; Decentralized Sync</h2>
 
+<!-- 1. UNIFIED STREAK METRICS -->
 <div class="stats-grid">
   <div class="card stat">
     <div class="stat-val">{streak.currentStreak || 0}d</div>
@@ -45,35 +275,342 @@
   </div>
 </div>
 
-<div class="card">
-  <h3>Archive Location (Filesystem-as-Database)</h3>
-  <p class="muted">
-    Current folder: <code>{(config && config.archiveRoot) || '~/Downloads/Anamnesis'}</code>
-  </p>
-  <button onclick={chooseFolder}>Choose Archive Folder…</button>
-  {#if statusMsg}
-    <p class="muted" style="color:var(--ok); margin-top:0.5rem;">{statusMsg}</p>
+<!-- 2. FRIENDS & ACCOUNTABILITY -->
+<div class="two-col">
+  <div class="card">
+    <h3>Your Study Card &amp; Invite Code</h3>
+    <p class="muted">
+      Share your Invite Code with friends so you can cheer each other’s streaks without any central account or server.
+    </p>
+
+    <div class="field-row">
+      <label class="field">
+        <span class="field-label">Display Name</span>
+        <input type="text" bind:value={displayNameInput} placeholder="Your name" />
+      </label>
+      <div class="field">
+        <span class="field-label">Avatar</span>
+        <div class="avatar-picker">
+          {#each AVATARS as emoji}
+            <button
+              type="button"
+              class="avatar-btn"
+              class:selected={avatarInput === emoji}
+              onclick={() => (avatarInput = emoji)}
+            >
+              {emoji}
+            </button>
+          {/each}
+        </div>
+      </div>
+    </div>
+
+    <label class="check-row">
+      <input type="checkbox" bind:checked={shareStreaksInput} />
+      <span>Include my live streak &amp; completed lesson count on my shared card</span>
+    </label>
+
+    <div class="btn-row">
+      <button onclick={saveProfile} disabled={busySocial}>Save Profile</button>
+      <button class="secondary" onclick={copyInviteCode} disabled={!social?.inviteCode}>
+        Copy My Invite Code
+      </button>
+    </div>
+
+    {#if social?.inviteCode}
+      <div class="invite-box">
+        <div class="field-label">Your Invite Code</div>
+        <textarea readonly rows="2" value={social.inviteCode}></textarea>
+      </div>
+    {/if}
+
+    {#if social?.didKey}
+      <div class="passport-row">
+        <span class="badge ok">Universal Open Passport (Ed25519 · did:key)</span>
+        <button
+          type="button"
+          class="secondary small"
+          onclick={() => (showPassportDetails = !showPassportDetails)}
+        >
+          {showPassportDetails ? 'Hide ID' : 'Inspect Passport'}
+        </button>
+      </div>
+      {#if showPassportDetails}
+        <div class="passport-box">
+          <code>{social.didKey}</code>
+          <p class="muted small-text" style="margin-top:0.35rem;">
+            One portable Ed25519 identity across iroh P2P, Freenet, Reticulum, and AT-Protocol-compatible apps.
+          </p>
+        </div>
+      {/if}
+    {/if}
+  </div>
+
+  <div class="card">
+    <div class="card-head-row">
+      <h3>Friends ({social?.friends?.length || 0})</h3>
+      <button class="secondary small" onclick={handleSyncPeersNow} disabled={busySync}>
+        {busySync ? 'Syncing…' : 'Sync Friends Now'}
+      </button>
+    </div>
+
+    <div class="add-friend-row">
+      <input
+        type="text"
+        bind:value={inviteInput}
+        placeholder="Paste a friend's anamnesis://invite/... code"
+      />
+      <button onclick={handleAddFriend} disabled={busySocial}>Add</button>
+    </div>
+
+    {#if socialError}
+      <p class="msg error">{socialError}</p>
+    {/if}
+    {#if socialNotice}
+      <p class="msg ok">{socialNotice}</p>
+    {/if}
+
+    {#if social?.friends && social.friends.length > 0}
+      <div class="friends-list">
+        {#each social.friends as friend}
+          <div class="friend-row">
+            <div class="friend-main">
+              <span class="friend-avatar">{friend.avatarEmoji || '🧭'}</span>
+              <div>
+                <div class="friend-name">
+                  {friend.displayName}
+                  <span class="mini-pill">{friend.transport || 'invite'}</span>
+                </div>
+                <div class="muted small-text">
+                  🔥 {friend.currentStreak || 0}d streak · {friend.statusText || 'Ready to study'}
+                </div>
+              </div>
+            </div>
+            <div class="friend-actions">
+              <button
+                class="secondary small"
+                title="Send a streak cheer"
+                onclick={() => handleCheer(friend, CHEER_PRESETS[0])}
+              >
+                🔥 Cheer
+              </button>
+              <button
+                class="secondary small"
+                title="Remove friend"
+                onclick={() => handleRemoveFriend(friend)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {:else}
+      <p class="muted small-text" style="margin-top:0.75rem;">
+        No friends added yet. Copy your Invite Code on the left and trade codes with a study buddy!
+      </p>
+    {/if}
+
+    {#if social?.recentCheers && social.recentCheers.length > 0}
+      <div class="cheers-feed">
+        <div class="field-label">Recent Cheers</div>
+        {#each social.recentCheers.slice(0, 5) as ch}
+          <div class="cheer-item">
+            <span>{ch.emoji}</span>
+            <span>
+              <strong>{ch.direction === 'received' ? ch.fromName : 'You'}</strong>: {ch.message}
+            </span>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
+</div>
+
+<!-- 2.5 PUBLIC STUDY FEED (BLUESKY-STYLE) & NEIGHBORHOOD CHANNELS (RIVER / FLUXER-STYLE) -->
+<div class="card feed-card">
+  <div class="card-head-row">
+    <div>
+      <h3 style="margin:0;">Public Study Feed &amp; Neighborhood Channels</h3>
+      <p class="muted small-text" style="margin-top:0.2rem;">
+        Stored as portable AT-Proto-style records in <code>state/posts.jsonl</code> — synced live with your <strong>3D Loci Holo-Tablet (Tab)</strong> and ready for Freenet &amp; Reticulum!
+      </p>
+    </div>
+    <button class="secondary small" onclick={() => loadChannelPosts(activeChannel)}>Refresh</button>
+  </div>
+
+  <div class="channel-pills">
+    {#each social?.channels || [] as ch}
+      <button
+        type="button"
+        class="channel-pill"
+        class:active={activeChannel === ch.id}
+        onclick={() => loadChannelPosts(ch.id)}
+      >
+        {ch.label}
+      </button>
+    {/each}
+  </div>
+
+  <div class="composer-box">
+    <textarea
+      rows="2"
+      bind:value={postDraft}
+      placeholder={activeChannel === 'public'
+        ? 'Share a study milestone, German win, or open resource to your public feed…'
+        : `Message ${activeChannel} neighborhood channel…`}
+    ></textarea>
+    <div class="composer-bar">
+      <input
+        type="text"
+        class="udc-tag-input"
+        bind:value={postUdcInput}
+        placeholder="Optional UDC tag (e.g. 811.112.2)"
+      />
+      <button onclick={handlePublishPost} disabled={busyPost || !postDraft.trim()}>
+        {busyPost ? 'Posting…' : activeChannel === 'public' ? 'Post to Feed' : `Send to ${activeChannel}`}
+      </button>
+    </div>
+  </div>
+
+  {#if channelPosts.length > 0}
+    <div class="posts-list">
+      {#each channelPosts as post}
+        <div class="post-item">
+          <div class="post-head">
+            <span class="post-author">
+              {post.authorAvatar || '🧭'} <strong>{post.authorName}</strong>
+            </span>
+            <div class="post-meta">
+              {#if post.udcCode}
+                <span class="badge">UDC {post.udcCode}</span>
+              {/if}
+              <span class="muted small-text">{new Date(post.createdAt).toLocaleString()}</span>
+            </div>
+          </div>
+          <p class="post-text">{post.text}</p>
+        </div>
+      {/each}
+    </div>
+  {:else}
+    <p class="muted small-text" style="margin-top:0.75rem;">
+      No posts in <strong>{activeChannel}</strong> yet — write your first update above, or post right from inside 3D Loci!
+    </p>
   {/if}
 </div>
 
+<!-- 3. PROGRESSIVE DECENTRALIZATION (LEVELS 0-3) -->
 <div class="card">
-  <h3>Live Companion Bridge (Firefox Extension + Godot)</h3>
-  <p class="muted">
-    Listening locally on <code>{(config && config.bridgeUrl) || 'http://127.0.0.1:47291'}</code>
-    (loopback-only). Click <strong>Connect Desktop App</strong> or <strong>Sync Now</strong> in the
-    Firefox extension to stream live Thinkific &amp; Google Forms streaks straight into
-    <code>state/events.jsonl</code>!
-  </p>
-  <div class="muted">
-    Future transport tiers ready in <code>anamnesis-core</code>: Level 1 Personal P2P (QR/LAN/Tailscale)
-    · Level 2 Freenet sidecar · Level 3 Reticulum/LXMF off-grid sync.
+  <div class="card-head-row">
+    <div>
+      <h3>Progressive Decentralization &amp; Network Transports</h3>
+      <p class="muted small-text">
+        Your data stays plain JSON/Markdown on disk. Turn on higher sync tiers anytime — zero terminal required.
+      </p>
+    </div>
+    <button onclick={handleSaveNetwork} disabled={busySync}>
+      {busySync ? 'Checking…' : 'Save & Probe Transports'}
+    </button>
+  </div>
+
+  {#if transports.length > 0}
+    <div class="transport-grid">
+      {#each transports as t}
+        <div class="transport-card" class:active={t.enabled && t.reachable}>
+          <div class="transport-top">
+            <strong>{t.label}</strong>
+            <span class="status-pill" class:ok={t.enabled && t.reachable} class:warn={t.enabled && !t.reachable}>
+              {#if !t.enabled}
+                Off
+              {:else if t.reachable}
+                Ready
+              {:else}
+                Waiting
+              {/if}
+            </span>
+          </div>
+          <p class="muted small-text">{t.summary}</p>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  <div class="net-controls">
+    <label class="check-row">
+      <input type="checkbox" bind:checked={netConfig.p2pEnabled} />
+      <span>
+        <strong>Level 1 · Personal P2P (iroh Encrypted QUIC)</strong> — zero-config NAT traversal &amp; relay sync with your paired devices and friends (zero port forwarding or VPN required)
+      </span>
+    </label>
+    {#if netConfig.p2pEnabled}
+      <p class="muted small-text inline-field">
+        {#if irohStatus.online}
+          Encrypted P2P node is <strong>online</strong> — your Invite Code automatically includes your secure peer ticket. Only paired friends can connect.
+        {:else}
+          Starting encrypted P2P endpoint… your Invite Code updates automatically once ready.
+        {/if}
+      </p>
+    {/if}
+
+    <label class="check-row">
+      <input type="checkbox" bind:checked={netConfig.freenetEnabled} />
+      <span><strong>Level 2 · Freenet Node</strong> — decentralized friend streaks &amp; Loci World Packs</span>
+    </label>
+    {#if netConfig.freenetEnabled}
+      <label class="field inline-field">
+        <span class="field-label">Local Freenet Node Gateway</span>
+        <input type="text" bind:value={netConfig.freenetNodeUrl} placeholder="http://127.0.0.1:7509" />
+      </label>
+    {/if}
+
+    <label class="check-row">
+      <input type="checkbox" bind:checked={netConfig.reticulumEnabled} />
+      <span><strong>Level 3 · Reticulum / LXMF</strong> — off-grid mesh / LoRa sync for streaks &amp; flashcards</span>
+    </label>
+    {#if netConfig.reticulumEnabled}
+      <label class="field inline-field">
+        <span class="field-label">Local Reticulum Bridge</span>
+        <input type="text" bind:value={netConfig.reticulumBridgeUrl} placeholder="http://127.0.0.1:47292" />
+      </label>
+    {/if}
+
+    <label class="check-row">
+      <input type="checkbox" bind:checked={netConfig.keepBackgroundTray} />
+      <span><strong>Background System Tray Mode</strong> — keep the lightweight bridge &amp; Freenet node running when window is closed</span>
+    </label>
+  </div>
+
+  {#if netNotice}
+    <p class="msg ok">{netNotice}</p>
+  {/if}
+</div>
+
+<!-- 4. ARCHIVE LOCATION & COMPANION BRIDGE -->
+<div class="two-col">
+  <div class="card">
+    <h3>Archive Location (Filesystem-as-Database)</h3>
+    <p class="muted">
+      Current folder: <code>{(config && config.archiveRoot) || '~/Downloads/Anamnesis'}</code>
+    </p>
+    <button onclick={chooseFolder}>Choose Archive Folder…</button>
+    {#if statusMsg}
+      <p class="msg ok">{statusMsg}</p>
+    {/if}
+  </div>
+
+  <div class="card">
+    <h3>Live Companion Bridge (Firefox + Godot)</h3>
+    <p class="muted">
+      Listening locally on <code>{(config && config.bridgeUrl) || 'http://127.0.0.1:47291'}</code>.
+      The Firefox Archiver, Firefox Native Sidebar, and Godot <em>Loci</em> games all sync through this loopback bridge.
+    </p>
   </div>
 </div>
 
 <style>
   .stats-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
     gap: 0.85rem;
     margin-bottom: 1rem;
   }
@@ -87,5 +624,360 @@
     font-size: 1.75rem;
     font-weight: 800;
     color: var(--accent);
+  }
+
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 1rem;
+    margin-bottom: 1rem;
+  }
+
+  .card-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .card-head-row h3 {
+    margin: 0;
+  }
+
+  .field-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+    margin: 0.75rem 0;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+
+  .inline-field {
+    margin: 0.15rem 0 0.65rem 1.5rem;
+  }
+
+  .field-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  input[type='text'],
+  textarea {
+    width: 100%;
+    padding: 0.5rem 0.65rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.9rem;
+  }
+
+  textarea {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.78rem;
+    resize: none;
+  }
+
+  .avatar-picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .avatar-btn {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    font-size: 1.05rem;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+
+  .avatar-btn.selected {
+    border-color: var(--accent);
+    background: rgba(124, 109, 240, 0.22);
+  }
+
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.9rem;
+    margin: 0.5rem 0;
+    cursor: pointer;
+  }
+
+  .btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.7rem;
+  }
+
+  .invite-box {
+    margin-top: 0.85rem;
+  }
+
+  .add-friend-row {
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  .friends-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    margin-top: 0.85rem;
+  }
+
+  .friend-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    padding: 0.6rem 0.75rem;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+
+  .friend-main {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-width: 0;
+  }
+
+  .friend-avatar {
+    font-size: 1.35rem;
+  }
+
+  .friend-name {
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .friend-actions {
+    display: flex;
+    gap: 0.35rem;
+    flex-shrink: 0;
+  }
+
+  .mini-pill {
+    font-size: 0.7rem;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+
+  .cheers-feed {
+    margin-top: 0.9rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .cheer-item {
+    display: flex;
+    gap: 0.45rem;
+    font-size: 0.86rem;
+  }
+
+  .transport-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 0.7rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .transport-card {
+    padding: 0.7rem 0.8rem;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+
+  .transport-card.active {
+    border-color: var(--ok);
+  }
+
+  .transport-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.3rem;
+    font-size: 0.88rem;
+  }
+
+  .status-pill {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--muted);
+  }
+
+  .status-pill.ok {
+    background: rgba(52, 211, 153, 0.16);
+    color: var(--ok);
+  }
+
+  .status-pill.warn {
+    background: rgba(251, 191, 36, 0.16);
+    color: #fbbf24;
+  }
+
+  .net-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .small-text {
+    font-size: 0.84rem;
+    margin: 0;
+  }
+
+  .msg {
+    margin-top: 0.6rem;
+    font-size: 0.88rem;
+  }
+
+  .msg.ok {
+    color: var(--ok);
+  }
+
+  .msg.error {
+    color: #f28b82;
+  }
+
+  .passport-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-top: 0.75rem;
+  }
+
+  .passport-box {
+    margin-top: 0.5rem;
+    padding: 0.65rem 0.75rem;
+    border-radius: 10px;
+    background: var(--hover);
+    border: 1px solid var(--border);
+    word-break: break-all;
+  }
+
+  .feed-card {
+    border-color: var(--border-glow);
+  }
+
+  .channel-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin: 0.85rem 0;
+  }
+
+  .channel-pill {
+    background: var(--hover);
+    color: var(--text);
+    border: 1px solid var(--border);
+    box-shadow: none;
+    border-radius: 999px;
+    padding: 0.34rem 0.78rem;
+    font-size: 0.82rem;
+  }
+
+  .channel-pill.active {
+    background: var(--grad-brand);
+    color: #fff;
+    border-color: transparent;
+  }
+
+  .composer-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .composer-box textarea,
+  .udc-tag-input {
+    width: 100%;
+    padding: 0.55rem 0.75rem;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.88rem;
+  }
+
+  .composer-bar {
+    display: flex;
+    gap: 0.55rem;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .udc-tag-input {
+    flex: 1;
+    min-width: 180px;
+  }
+
+  .posts-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    margin-top: 0.9rem;
+  }
+
+  .post-item {
+    padding: 0.8rem 0.95rem;
+    border-radius: 10px;
+    background: var(--hover);
+    border: 1px solid var(--border);
+  }
+
+  .post-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .post-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .post-text {
+    margin: 0;
+    white-space: pre-wrap;
+    font-size: 0.92rem;
   }
 </style>
