@@ -103,3 +103,13 @@ We believe creative tools and educational archives belong to the public. The too
   * Rust workspace & bridge tests: `cargo test --workspace --offline`
   * Desktop UI build: `npm --prefix desktop run build`
   * Godot 4.8 headless check: `/Applications/Godot.app/Contents/MacOS/Godot --headless --path loci-godot --quit`
+
+---
+
+## 7. Licensing
+
+Copyright (C) 2026 Elaina (ElainaJourney) and Anamnesis Contributors
+
+* **Software Codebase (`core/`, `desktop/`, `extension/`, `loci-godot/`, `sdk/`, `tests/`, `packaging/`):** Licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** — see [`LICENSE`](./LICENSE).
+* **Canonical Lore, Art & Documentation (`world/loci/`, `SPEC.md`, `VISION.md`):** Licensed under **Creative Commons Attribution-ShareAlike 4.0 International (`CC-BY-SA-4.0`)** — see [`world/loci/LICENSE.md`](./world/loci/LICENSE.md).
+* **Independent Courses & Creator Works:** Courses, flashcard decks, avatars, and original worlds created *for* Anamnesis remain 100% owned by their creators and may be shared freely or sold under any license.
