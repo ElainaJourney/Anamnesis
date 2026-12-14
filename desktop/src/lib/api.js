@@ -255,3 +255,34 @@ export async function setCourseUdc(courseId, code, label = '') {
   if (!isTauriRuntime()) return null;
   return invoke('set_course_udc', { courseId, code, label });
 }
+
+// ============================================================================
+// Modular On-Demand Tool Plugins (`SPEC.md` Section 9)
+// ============================================================================
+
+export async function getPluginRegistry() {
+  if (!isTauriRuntime()) {
+    const resp = await fetch('http://127.0.0.1:47291/api/v1/plugins').catch(() => null);
+    if (resp && resp.ok) {
+      const data = await resp.json();
+      return data.registry;
+    }
+    return { pluginsRoot: 'plugins', installed: [], catalog: [], missingDependencies: [] };
+  }
+  return invoke('get_plugin_registry');
+}
+
+export async function installToolPlugin(pluginId) {
+  if (!isTauriRuntime()) return null;
+  return invoke('install_tool_plugin', { pluginId });
+}
+
+export async function installCoursePlugin(courseId, pluginId) {
+  if (!isTauriRuntime()) return null;
+  return invoke('install_course_plugin', { courseId, pluginId });
+}
+
+export async function uninstallToolPlugin(pluginId) {
+  if (!isTauriRuntime()) return null;
+  return invoke('uninstall_tool_plugin', { pluginId });
+}

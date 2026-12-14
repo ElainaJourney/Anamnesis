@@ -24,7 +24,6 @@ Anamnesis="*res://scripts/anamnesis_sdk.gd"
 
 window/size/viewport_width=1440
 window/size/viewport_height=900
-window/dpi/allow_hidpi=true
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 
@@ -248,5 +247,5 @@ interact={
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-anti_aliasing/quality/msaa_3d=2
 anti_aliasing/quality/msaa_2d=1
+anti_aliasing/quality/msaa_3d=2

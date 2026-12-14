@@ -33,6 +33,7 @@ const AVATAR_RIG_SCRIPT := preload("res://scripts/avatar_rig.gd")
 const AVATAR_WARDROBE_UI_SCRIPT := preload("res://scripts/avatar_wardrobe_ui.gd")
 const HOLO_TABLET_UI_SCRIPT := preload("res://scripts/holo_tablet_ui.gd")
 const LOCI_THEME_SCRIPT := preload("res://scripts/loci_theme.gd")
+const HEX_TERRAIN_BUILDER := preload("res://scripts/hex_terrain_builder.gd")
 const DREAM_NEBULA_SHADER := preload("res://shaders/dream_nebula_sky.gdshader")
 
 # Key architectural radii & heights (100% Gapless 3-Hex Trefoil + Infinite Honeycomb!)
@@ -248,7 +249,7 @@ func _process(delta: float) -> void:
 	for tile_info in _frontier_tiles:
 		var node: Node3D = tile_info["node"]
 		var mat: StandardMaterial3D = tile_info["material"]
-		var rim_mat: StandardMaterial3D = tile_info["rim_material"]
+		var rim_mat: Variant = tile_info.get("rim_material", null)
 		var base_y: float = tile_info["base_y"]
 		var base_alpha: float = tile_info["base_alpha"]
 		var phase: float = tile_info["phase"]
@@ -261,8 +262,9 @@ func _process(delta: float) -> void:
 		node.position.y = base_y + sin(_time_elapsed * 0.95 + phase) * hover_amp
 		mat.albedo_color.a = target_alpha
 		mat.emission_energy_multiplier = 0.18 + target_alpha * 0.35
-		rim_mat.albedo_color.a = clampf(target_alpha + 0.15, 0.18, 0.95)
-		rim_mat.emission_energy_multiplier = 0.35 + target_alpha * 0.55
+		if rim_mat is StandardMaterial3D:
+			rim_mat.albedo_color.a = clampf(target_alpha + 0.15, 0.18, 0.95)
+			rim_mat.emission_energy_multiplier = 0.35 + target_alpha * 0.55
 
 	# Subtle slow drift for nebula light motes in the cosmic void
 	for mote in _nebula_motes:
@@ -383,50 +385,49 @@ func _build_enclosed_library_building() -> void:
 	lib_root.name = "EnclosedLibraryBuilding"
 	add_child(lib_root)
 
-	# --- Shared Cozy Timber, Warm Stone, Brass, Glass & Cyberpunk Glow Mats ---
+	# --- Retro-Futuristic Warm Ceramic, Deep Slate Floor, Brushed Steel & Thin Neon Mats ---
 	var floor_mat := StandardMaterial3D.new()
-	floor_mat.albedo_color = Color(0.28, 0.21, 0.16)
-	floor_mat.roughness = 0.72
+	floor_mat.albedo_color = Color(0.09, 0.14, 0.18)         # Deep polished slate-teal (Image 2)
+	floor_mat.metallic = 0.14
+	floor_mat.roughness = 0.30
+
+	var ceramic_mat := StandardMaterial3D.new()
+	ceramic_mat.albedo_color = Color(0.84, 0.80, 0.72)       # Warm matte retro-futuristic cream/ivory
+	ceramic_mat.roughness = 0.60
 
 	var wall_mat := StandardMaterial3D.new()
-	wall_mat.albedo_color = Color(0.22, 0.19, 0.23)
-	wall_mat.roughness = 0.80
+	wall_mat.albedo_color = Color(0.24, 0.23, 0.26)          # Soft dark slate architectural backing
+	wall_mat.roughness = 0.82
 
 	var timber_mat := StandardMaterial3D.new()
-	timber_mat.albedo_color = Color(0.36, 0.24, 0.17)
-	timber_mat.roughness = 0.68
+	timber_mat.albedo_color = Color(0.38, 0.26, 0.18)
+	timber_mat.roughness = 0.70
 
-	var brass_mat := StandardMaterial3D.new()
-	brass_mat.albedo_color = Color(0.76, 0.62, 0.34)
-	brass_mat.metallic = 0.72
-	brass_mat.roughness = 0.28
+	var steel_mat := StandardMaterial3D.new()
+	steel_mat.albedo_color = Color(0.76, 0.79, 0.83)         # Brushed architectural steel rails
+	steel_mat.metallic = 0.72
+	steel_mat.roughness = 0.26
 
-	var rail_glass_mat := StandardMaterial3D.new()
-	rail_glass_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	rail_glass_mat.albedo_color = Color(0.55, 0.88, 0.84, 0.24)
-	rail_glass_mat.roughness = 0.12
+	var sage_cushion_mat := StandardMaterial3D.new()
+	sage_cushion_mat.albedo_color = Color(0.26, 0.44, 0.34)  # Solarpunk sage nook upholstery
+	sage_cushion_mat.roughness = 0.88
 
-	var glass_dome_mat := StandardMaterial3D.new()
-	glass_dome_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	glass_dome_mat.albedo_color = Color(0.46, 0.72, 0.86, 0.18)
-	glass_dome_mat.emission_enabled = true
-	glass_dome_mat.emission = Color(0.28, 0.56, 0.74)
-	glass_dome_mat.emission_energy_multiplier = 0.35
-	glass_dome_mat.roughness = 0.12
-	glass_dome_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var cream_cushion_mat := StandardMaterial3D.new()
+	cream_cushion_mat.albedo_color = Color(0.86, 0.81, 0.70)
+	cream_cushion_mat.roughness = 0.85
 
 	var warm_glow_mat := StandardMaterial3D.new()
-	warm_glow_mat.albedo_color = Color(0.99, 0.82, 0.46)
+	warm_glow_mat.albedo_color = Color(0.99, 0.86, 0.56)
 	warm_glow_mat.emission_enabled = true
-	warm_glow_mat.emission = Color(0.99, 0.76, 0.36)
-	warm_glow_mat.emission_energy_multiplier = 2.2
+	warm_glow_mat.emission = Color(0.99, 0.78, 0.42)
+	warm_glow_mat.emission_energy_multiplier = 2.0
 
 	var holo_cyan_mat := StandardMaterial3D.new()
 	holo_cyan_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	holo_cyan_mat.albedo_color = Color(0.09, 0.91, 0.89, 0.78)   # Signature #17e8e2 Electric Cyan
+	holo_cyan_mat.albedo_color = Color(0.09, 0.91, 0.89, 0.82)   # Signature #17e8e2 Electric Cyan
 	holo_cyan_mat.emission_enabled = true
 	holo_cyan_mat.emission = Color(0.09, 0.91, 0.89)
-	holo_cyan_mat.emission_energy_multiplier = 1.4
+	holo_cyan_mat.emission_energy_multiplier = 1.45
 
 	var neon_pink_mat := StandardMaterial3D.new()
 	neon_pink_mat.albedo_color = Color(0.96, 0.18, 0.69)         # Signature #f42eb1 Hot Pink
@@ -440,7 +441,12 @@ func _build_enclosed_library_building() -> void:
 	neon_purple_mat.emission = Color(0.80, 0.0, 1.0)
 	neon_purple_mat.emission_energy_multiplier = 1.35
 
-	# --- 1. Grand Circular Interior Hardwood Floor (Radius 28.5m) ------------
+	var glass_window_mat := StandardMaterial3D.new()
+	glass_window_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass_window_mat.albedo_color = Color(0.42, 0.82, 0.84, 0.22)
+	glass_window_mat.roughness = 0.12
+
+	# --- 1. Grand Circular Slate-Teal Floor + Concentric Cream Guidance Rings ---
 	var floor_body := StaticBody3D.new()
 	var floor_mesh := MeshInstance3D.new()
 	var cyl := CylinderMesh.new()
@@ -453,6 +459,18 @@ func _build_enclosed_library_building() -> void:
 	floor_mesh.position = Vector3(0.0, -0.35, 0.0)
 	floor_body.add_child(floor_mesh)
 
+	for ring_r in [10.5, 20.5]:
+		var floor_ring := MeshInstance3D.new()
+		var fr_tor := TorusMesh.new()
+		fr_tor.inner_radius = float(ring_r) - 0.28
+		fr_tor.outer_radius = float(ring_r) + 0.28
+		fr_tor.rings = 48
+		floor_ring.mesh = fr_tor
+		floor_ring.material_override = ceramic_mat
+		floor_ring.position = Vector3(0.0, 0.04, 0.0)
+		floor_ring.scale = Vector3(1.0, 0.08, 1.0)
+		floor_body.add_child(floor_ring)
+
 	var floor_col := CollisionShape3D.new()
 	var col_shape := CylinderShape3D.new()
 	col_shape.radius = LIBRARY_RADIUS + 0.5
@@ -462,19 +480,19 @@ func _build_enclosed_library_building() -> void:
 	floor_body.add_child(floor_col)
 	lib_root.add_child(floor_body)
 
-	# --- 2. Central Information & Discovery Desk (Interactive Hub!) ----------
-	_build_central_info_desk(lib_root, timber_mat, brass_mat, warm_glow_mat, holo_cyan_mat)
+	# --- 2. Central Glowing Cyan Core & Discovery Hub (Image 1 + Image 2) ------
+	_build_central_info_desk(lib_root, ceramic_mat, steel_mat, warm_glow_mat, holo_cyan_mat)
 
-	# Warm soaring chandelier lights illuminating all 3 floors
-	for light_y in [6.5, 14.5]:
+	# Warm soaring ambient lights illuminating all 3 cream ceramic gallery levels
+	for light_y in [7.2, 16.0]:
 		var main_light := OmniLight3D.new()
-		main_light.light_color = Color(1.0, 0.87, 0.65)
-		main_light.light_energy = 3.8
-		main_light.omni_range = 46.0
+		main_light.light_color = Color(1.0, 0.90, 0.72)
+		main_light.light_energy = 4.2
+		main_light.omni_range = 48.0
 		main_light.position = Vector3(0.0, light_y, 0.0)
 		lib_root.add_child(main_light)
 
-	# --- 3. 3-Story Enclosed Rotunda Walls, Bookshelves & Walkable Galleries -
+	# --- 3. 3-Story Retro-Futuristic Rotunda Walls & Curved Cream Galleries --
 	var book_colors: Array[Color] = [
 		Color(0.58, 0.24, 0.24),
 		Color(0.22, 0.44, 0.36),
@@ -492,7 +510,7 @@ func _build_enclosed_library_building() -> void:
 			next_deg += 360.0
 		var wall_deg: float = (door_deg + next_deg) * 0.5
 
-		# A) Solid 3-Story Wall Bay + 3-Tier Cozy Bookshelves + Walkable Gallery Segments
+		# A) Solid 3-Story Wall Bay (modular drop-in `library/wall_bay.glb` repeats 9x!)
 		var wall_rad: float = deg_to_rad(wall_deg)
 		var wall_dir := Vector3(sin(wall_rad), 0.0, -cos(wall_rad))
 		var wall_pos: Vector3 = wall_dir * LIBRARY_RADIUS
@@ -503,15 +521,6 @@ func _build_enclosed_library_building() -> void:
 		lib_root.add_child(wall_bay)
 		wall_bay.look_at(Vector3(0.0, 0.0, 0.0), Vector3.UP)
 
-		# Outer curved-segment rotunda wall (12.8m wide x 19.2m tall = 3 full stories!)
-		var panel := MeshInstance3D.new()
-		var p_box := BoxMesh.new()
-		p_box.size = Vector3(12.8, LIBRARY_WALL_HEIGHT, 1.0)
-		panel.mesh = p_box
-		panel.material_override = wall_mat
-		panel.position = Vector3(0.0, LIBRARY_WALL_HEIGHT * 0.5, 0.0)
-		wall_bay.add_child(panel)
-
 		var panel_col := CollisionShape3D.new()
 		var p_shape := BoxShape3D.new()
 		p_shape.size = Vector3(12.8, LIBRARY_WALL_HEIGHT, 1.0)
@@ -519,83 +528,131 @@ func _build_enclosed_library_building() -> void:
 		panel_col.position = Vector3(0.0, LIBRARY_WALL_HEIGHT * 0.5, 0.0)
 		wall_bay.add_child(panel_col)
 
-		# Three full stories of towering bookshelves!
-		for tier in range(3):
-			var base_y: float = float(tier) * STORY_HEIGHT
-			var shelf_frame := MeshInstance3D.new()
-			var sf_box := BoxMesh.new()
-			sf_box.size = Vector3(10.6, 5.1, 0.95)
-			shelf_frame.mesh = sf_box
-			shelf_frame.material_override = timber_mat
-			shelf_frame.position = Vector3(0.0, base_y + 2.55, -0.9)
-			wall_bay.add_child(shelf_frame)
+		var custom_bay: Node3D = ASSET_LOADER_SCRIPT.try_instantiate_slot("library/wall_bay")
+		if custom_bay != null:
+			wall_bay.add_child(custom_bay)
+		else:
+			# Architectural backing wall + recessed cream pilaster columns
+			var panel := MeshInstance3D.new()
+			var p_box := BoxMesh.new()
+			p_box.size = Vector3(12.8, LIBRARY_WALL_HEIGHT, 1.0)
+			panel.mesh = p_box
+			panel.material_override = wall_mat
+			panel.position = Vector3(0.0, LIBRARY_WALL_HEIGHT * 0.5, 0.0)
+			wall_bay.add_child(panel)
 
-			# Colorful rows of books on every story
-			for row in range(4):
-				var book_strip := MeshInstance3D.new()
-				var b_box := BoxMesh.new()
-				b_box.size = Vector3(9.8, 0.68, 0.35)
-				book_strip.mesh = b_box
-				var b_mat := StandardMaterial3D.new()
-				b_mat.albedo_color = book_colors[(i + tier * 2 + row) % book_colors.size()]
-				b_mat.roughness = 0.75
-				book_strip.material_override = b_mat
-				book_strip.position = Vector3(0.0, base_y + 0.85 + float(row) * 1.15, -1.25)
-				wall_bay.add_child(book_strip)
+			for side_pil in [-5.85, 5.85]:
+				var pil := MeshInstance3D.new()
+				var pil_box := BoxMesh.new()
+				pil_box.size = Vector3(1.1, LIBRARY_WALL_HEIGHT, 1.4)
+				pil.mesh = pil_box
+				pil.material_override = ceramic_mat
+				pil.position = Vector3(side_pil, LIBRARY_WALL_HEIGHT * 0.5, -0.35)
+				wall_bay.add_child(pil)
 
-		# Walkable Floor 2 (`y = 6.2m`) & Floor 3 (`y = 12.4m`) Ring Galleries with Glass Railings!
+			# Three full stories of recessed warm-lit bookshelves!
+			for tier in range(3):
+				var base_y: float = float(tier) * STORY_HEIGHT
+				var shelf_frame := MeshInstance3D.new()
+				var sf_box := BoxMesh.new()
+				sf_box.size = Vector3(10.4, 5.0, 0.90)
+				shelf_frame.mesh = sf_box
+				shelf_frame.material_override = timber_mat
+				shelf_frame.position = Vector3(0.0, base_y + 2.55, -0.85)
+				wall_bay.add_child(shelf_frame)
+
+				# Thin tucked shelf accent strip along top of each alcove
+				var shelf_strip := MeshInstance3D.new()
+				var st_box := BoxMesh.new()
+				st_box.size = Vector3(10.0, 0.045, 0.045)
+				shelf_strip.mesh = st_box
+				shelf_strip.material_override = warm_glow_mat if tier == 0 else (holo_cyan_mat if tier == 1 else neon_pink_mat)
+				shelf_strip.position = Vector3(0.0, base_y + 5.02, -1.32)
+				wall_bay.add_child(shelf_strip)
+
+				for row in range(4):
+					var book_strip := MeshInstance3D.new()
+					var b_box := BoxMesh.new()
+					b_box.size = Vector3(9.6, 0.68, 0.34)
+					book_strip.mesh = b_box
+					var b_mat := StandardMaterial3D.new()
+					b_mat.albedo_color = book_colors[(i + tier * 2 + row) % book_colors.size()]
+					b_mat.roughness = 0.75
+					book_strip.material_override = b_mat
+					book_strip.position = Vector3(0.0, base_y + 0.85 + float(row) * 1.12, -1.20)
+					wall_bay.add_child(book_strip)
+
+		# Walkable Floor 2 (`y = 6.2m`) & Floor 3 (`y = 12.4m`) Thick Rounded Cream Galleries!
 		for floor_idx in [1, 2]:
 			var fy: float = float(floor_idx) * STORY_HEIGHT
 			var gallery_deck := MeshInstance3D.new()
 			var gd_box := BoxMesh.new()
-			gd_box.size = Vector3(13.2, 0.38, 4.4)
+			gd_box.size = Vector3(13.2, 0.72, 4.5)
 			gallery_deck.mesh = gd_box
-			gallery_deck.material_override = timber_mat
-			gallery_deck.position = Vector3(0.0, fy - 0.19, -2.6)
+			gallery_deck.material_override = ceramic_mat
+			gallery_deck.position = Vector3(0.0, fy - 0.36, -2.65)
 			wall_bay.add_child(gallery_deck)
+
+			# Rounded retro-futuristic ceramic belly fascia along inner edge (Image 2)
+			var belly := MeshInstance3D.new()
+			var bl_cyl := CylinderMesh.new()
+			bl_cyl.top_radius = 0.42
+			bl_cyl.bottom_radius = 0.42
+			bl_cyl.height = 13.2
+			belly.mesh = bl_cyl
+			belly.material_override = ceramic_mat
+			belly.rotation.z = PI * 0.5
+			belly.position = Vector3(0.0, fy - 0.38, -4.82)
+			wall_bay.add_child(belly)
 
 			var gallery_col := CollisionShape3D.new()
 			var gc_shape := BoxShape3D.new()
-			gc_shape.size = Vector3(13.2, 0.38, 4.4)
+			gc_shape.size = Vector3(13.2, 0.72, 4.5)
 			gallery_col.shape = gc_shape
-			gallery_col.position = Vector3(0.0, fy - 0.19, -2.6)
+			gallery_col.position = Vector3(0.0, fy - 0.36, -2.65)
 			wall_bay.add_child(gallery_col)
 
-			# Glass safety balustrade + brass top rail on inner gallery edge
-			var glass_rail := MeshInstance3D.new()
-			var gr_box := BoxMesh.new()
-			gr_box.size = Vector3(13.0, 1.05, 0.08)
-			glass_rail.mesh = gr_box
-			glass_rail.material_override = rail_glass_mat
-			glass_rail.position = Vector3(0.0, fy + 0.55, -4.7)
-			wall_bay.add_child(glass_rail)
+			# Sleek Twin Tubular Brushed-Steel Balustrade Rails
+			for rail_h in [0.58, 1.08]:
+				var rail_bar := MeshInstance3D.new()
+				var rb_cyl := CylinderMesh.new()
+				rb_cyl.top_radius = 0.04
+				rb_cyl.bottom_radius = 0.04
+				rb_cyl.height = 13.2
+				rail_bar.mesh = rb_cyl
+				rail_bar.material_override = steel_mat
+				rail_bar.rotation.z = PI * 0.5
+				rail_bar.position = Vector3(0.0, fy + float(rail_h), -4.72)
+				wall_bay.add_child(rail_bar)
 
-			var brass_rail := MeshInstance3D.new()
-			var br_box := BoxMesh.new()
-			br_box.size = Vector3(13.2, 0.10, 0.14)
-			brass_rail.mesh = br_box
-			brass_rail.material_override = brass_mat
-			brass_rail.position = Vector3(0.0, fy + 1.1, -4.7)
-			wall_bay.add_child(brass_rail)
+			for st_x in [-5.5, -1.8, 1.8, 5.5]:
+				var st_post := MeshInstance3D.new()
+				var sp_cyl := CylinderMesh.new()
+				sp_cyl.top_radius = 0.035
+				sp_cyl.bottom_radius = 0.035
+				sp_cyl.height = 1.12
+				st_post.mesh = sp_cyl
+				st_post.material_override = steel_mat
+				st_post.position = Vector3(st_x, fy + 0.56, -4.72)
+				wall_bay.add_child(st_post)
 
-			# Signature Cyberpunk-Edge Neon Trim Strip tucked under each gallery edge
-			# (Floor 2 = #17e8e2 Electric Cyan, Floor 3 = #f42eb1 Hot Pink!)
+			# Razor-Thin Crisp Glowing Neon Light Strip tucked under balcony fascia (Image 3 accent!)
 			var neon_strip := MeshInstance3D.new()
 			var ns_box := BoxMesh.new()
-			ns_box.size = Vector3(13.0, 0.09, 0.09)
+			ns_box.size = Vector3(13.0, 0.045, 0.045)
 			neon_strip.mesh = ns_box
 			neon_strip.material_override = holo_cyan_mat if floor_idx == 1 else neon_pink_mat
-			neon_strip.position = Vector3(0.0, fy - 0.05, -4.75)
+			neon_strip.position = Vector3(0.0, fy - 0.76, -4.85)
 			wall_bay.add_child(neon_strip)
 
-			# Warm lantern sconce tucked under each balcony level
+			# Warm Retro Pendant Globe Lamp suspended cozily beneath the balcony
 			var sconce := MeshInstance3D.new()
 			var s_sphere := SphereMesh.new()
 			s_sphere.radius = 0.24
 			s_sphere.height = 0.48
 			sconce.mesh = s_sphere
 			sconce.material_override = warm_glow_mat
-			sconce.position = Vector3(0.0, fy - 0.55, -4.5)
+			sconce.position = Vector3(0.0, fy - 0.98, -4.35)
 			wall_bay.add_child(sconce)
 
 		# B) Grand Open Ground-Floor Doorway + Bridging Upper-Story Walkways at every `door_deg`
@@ -607,7 +664,6 @@ func _build_enclosed_library_building() -> void:
 		lib_root.add_child(door_frame)
 		door_frame.look_at(Vector3(0.0, 0.0, 0.0), Vector3.UP)
 
-		# Upper wall header above the 5.8m-tall open doorway (keeps floors 2 & 3 enclosed!)
 		var transom := MeshInstance3D.new()
 		var tr_box := BoxMesh.new()
 		tr_box.size = Vector3(7.6, LIBRARY_WALL_HEIGHT - 5.8, 1.1)
@@ -616,33 +672,55 @@ func _build_enclosed_library_building() -> void:
 		transom.position = Vector3(0.0, 5.8 + (LIBRARY_WALL_HEIGHT - 5.8) * 0.5, 0.0)
 		door_frame.add_child(transom)
 
-		# Continue the walkable Floor 2 & Floor 3 gallery bridges cleanly across every doorway!
 		for floor_idx in [1, 2]:
 			var fy: float = float(floor_idx) * STORY_HEIGHT
 			var bridge_deck := MeshInstance3D.new()
 			var bd_box := BoxMesh.new()
-			bd_box.size = Vector3(8.0, 0.38, 4.4)
+			bd_box.size = Vector3(8.0, 0.72, 4.5)
 			bridge_deck.mesh = bd_box
-			bridge_deck.material_override = timber_mat
-			bridge_deck.position = Vector3(0.0, fy - 0.19, -2.6)
+			bridge_deck.material_override = ceramic_mat
+			bridge_deck.position = Vector3(0.0, fy - 0.36, -2.65)
 			door_frame.add_child(bridge_deck)
+
+			var bridge_belly := MeshInstance3D.new()
+			var bb_cyl := CylinderMesh.new()
+			bb_cyl.top_radius = 0.42
+			bb_cyl.bottom_radius = 0.42
+			bb_cyl.height = 8.0
+			bridge_belly.mesh = bb_cyl
+			bridge_belly.material_override = ceramic_mat
+			bridge_belly.rotation.z = PI * 0.5
+			bridge_belly.position = Vector3(0.0, fy - 0.38, -4.82)
+			door_frame.add_child(bridge_belly)
 
 			var bridge_col := CollisionShape3D.new()
 			var bc_shape := BoxShape3D.new()
-			bc_shape.size = Vector3(8.0, 0.38, 4.4)
+			bc_shape.size = Vector3(8.0, 0.72, 4.5)
 			bridge_col.shape = bc_shape
-			bridge_col.position = Vector3(0.0, fy - 0.19, -2.6)
+			bridge_col.position = Vector3(0.0, fy - 0.36, -2.65)
 			door_frame.add_child(bridge_col)
 
-			var b_rail := MeshInstance3D.new()
-			var br2_box := BoxMesh.new()
-			br2_box.size = Vector3(8.0, 0.10, 0.14)
-			b_rail.mesh = br2_box
-			b_rail.material_override = brass_mat
-			b_rail.position = Vector3(0.0, fy + 1.1, -4.7)
-			door_frame.add_child(b_rail)
+			for rail_h in [0.58, 1.08]:
+				var b_rail := MeshInstance3D.new()
+				var br_cyl := CylinderMesh.new()
+				br_cyl.top_radius = 0.04
+				br_cyl.bottom_radius = 0.04
+				br_cyl.height = 8.0
+				b_rail.mesh = br_cyl
+				b_rail.material_override = steel_mat
+				b_rail.rotation.z = PI * 0.5
+				b_rail.position = Vector3(0.0, fy + float(rail_h), -4.72)
+				door_frame.add_child(b_rail)
 
-		# Glowing UDC doorway lintel sign inside the Library
+			var d_neon := MeshInstance3D.new()
+			var dn_box := BoxMesh.new()
+			dn_box.size = Vector3(7.9, 0.045, 0.045)
+			d_neon.mesh = dn_box
+			d_neon.material_override = holo_cyan_mat if floor_idx == 1 else neon_pink_mat
+			d_neon.position = Vector3(0.0, fy - 0.76, -4.85)
+			door_frame.add_child(d_neon)
+
+		# Thin crisp UDC doorway accent bar inside the Library
 		var door_glow := StandardMaterial3D.new()
 		door_glow.albedo_color = wing["color"]
 		door_glow.emission_enabled = true
@@ -651,7 +729,7 @@ func _build_enclosed_library_building() -> void:
 
 		var door_trim := MeshInstance3D.new()
 		var dt_box := BoxMesh.new()
-		dt_box.size = Vector3(7.0, 0.26, 1.3)
+		dt_box.size = Vector3(7.0, 0.14, 1.25)
 		door_trim.mesh = dt_box
 		door_trim.material_override = door_glow
 		door_trim.position = Vector3(0.0, 5.75, 0.0)
@@ -665,22 +743,48 @@ func _build_enclosed_library_building() -> void:
 		door_sign.position = Vector3(0.0, 6.85, -4.85)
 		door_frame.add_child(door_sign)
 
-		# Structural timber rib arching from top of the 3-story wall up to the glass skylight!
+		# Heavy Sculpted Ceramic Structural Rib curving inward up to the Open-Sky Ceiling Oculus (Image 2!)
 		var rib := MeshInstance3D.new()
 		var rib_box := BoxMesh.new()
-		rib_box.size = Vector3(0.6, 0.85, LIBRARY_RADIUS)
+		rib_box.size = Vector3(1.15, 1.35, LIBRARY_RADIUS - 11.0)
 		rib.mesh = rib_box
-		rib.material_override = timber_mat
-		rib.position = Vector3(0.0, LIBRARY_WALL_HEIGHT + 3.4, -LIBRARY_RADIUS * 0.5)
-		rib.rotation_degrees = Vector3(-16.0, 0.0, 0.0)
+		rib.material_override = ceramic_mat
+		rib.position = Vector3(0.0, LIBRARY_WALL_HEIGHT + 3.0, -((LIBRARY_RADIUS + 11.5) * 0.5))
+		rib.rotation_degrees = Vector3(-19.0, 0.0, 0.0)
 		door_frame.add_child(rib)
 
-	# --- 4. Two Grand Walkable Spiral Staircases (Ground -> Floor 2 -> Floor 3) -
-	_build_spiral_staircase(lib_root, Vector3(19.5, 0.0, 0.0), 0.0, timber_mat, brass_mat)
-	_build_spiral_staircase(lib_root, Vector3(-19.5, 0.0, 0.0), PI, timber_mat, brass_mat)
+	# --- 3B. Three Cozy Circular Reading Nook Pods (Image 4!) along alternating bays ---
+	for nook_idx in [1, 4, 7]:
+		var w_a: Dictionary = UDC_WINGS[nook_idx]
+		var w_b: Dictionary = UDC_WINGS[(nook_idx + 1) % 9]
+		var d_a: float = float(w_a["deg"])
+		var d_b: float = float(w_b["deg"])
+		if d_b <= d_a:
+			d_b += 360.0
+		var bay_rad: float = deg_to_rad((d_a + d_b) * 0.5)
+		var bay_pos := Vector3(sin(bay_rad), 0.0, -cos(bay_rad)) * (LIBRARY_RADIUS - 3.6)
+		_build_circular_reading_nook(
+			lib_root,
+			bay_pos,
+			Vector3(0.0, 0.0, 0.0),
+			ceramic_mat,
+			sage_cushion_mat,
+			timber_mat,
+			holo_cyan_mat,
+			warm_glow_mat,
+			glass_window_mat
+		)
 
-	# --- 5. Overhead Robotic Gantry Book Retrieval System --------------------
-	_build_robotic_gantry_system(lib_root, brass_mat, holo_cyan_mat, warm_glow_mat)
+	# --- 3C. Retro-Futuristic Curved Cream Lounge Couches (Image 2!) ---------
+	_build_lounge_couch(lib_root, Vector3(9.2, 0.0, 8.2), deg_to_rad(32.0), ceramic_mat, cream_cushion_mat, holo_cyan_mat, warm_glow_mat)
+	_build_lounge_couch(lib_root, Vector3(-12.8, 0.0, 13.8), deg_to_rad(-38.0), ceramic_mat, cream_cushion_mat, holo_cyan_mat, warm_glow_mat)
+
+	# --- 4. Two Grand Walkable Spiral Staircases (Ground -> Floor 2 -> Floor 3) -
+	_build_spiral_staircase(lib_root, Vector3(19.5, 0.0, 0.0), 0.0, timber_mat, steel_mat, neon_pink_mat)
+	_build_spiral_staircase(lib_root, Vector3(-19.5, 0.0, 0.0), PI, timber_mat, steel_mat, holo_cyan_mat)
+
+	# --- 5. Articulated White-Ceramic & Cyan Robotic Book Retrieval Gantries (Image 1!) ---
+	_build_robotic_gantry_system(lib_root, ceramic_mat, steel_mat, holo_cyan_mat, warm_glow_mat)
 
 	# --- 5b. Floating Cyan / Hot-Pink / Cosmic-Purple Holographic Book Ribbons!
 	var holo_mats: Array[StandardMaterial3D] = [holo_cyan_mat, neon_pink_mat, neon_purple_mat]
@@ -698,35 +802,219 @@ func _build_enclosed_library_building() -> void:
 		lib_root.add_child(holo_page)
 		_holo_pages.append({"node": holo_page, "base_y": h_y, "phase": float(h_i) * 0.75})
 
-	# --- 6. Enclosed Conservatory Glass Skylight Dome Overhead ---------------
-	var dome_mesh_inst := MeshInstance3D.new()
-	var dome := SphereMesh.new()
-	dome.radius = LIBRARY_RADIUS + 0.6
-	dome.height = 19.0
-	dome.is_hemisphere = true
-	dome.radial_segments = 36
-	dome.rings = 14
-	dome_mesh_inst.mesh = dome
-	dome_mesh_inst.material_override = glass_dome_mat
-	dome_mesh_inst.position = Vector3(0.0, LIBRARY_WALL_HEIGHT - 0.2, 0.0)
-	lib_root.add_child(dome_mesh_inst)
+	# --- 6. Grand Stepped Open-Sky Ceramic Ceiling Oculus Ring Overhead (Image 2!) ---
+	var roof_apron := MeshInstance3D.new()
+	var ra_tor := TorusMesh.new()
+	ra_tor.inner_radius = 15.0
+	ra_tor.outer_radius = LIBRARY_RADIUS + 0.6
+	ra_tor.rings = 48
+	ra_tor.ring_segments = 12
+	roof_apron.mesh = ra_tor
+	roof_apron.material_override = wall_mat
+	roof_apron.position = Vector3(0.0, LIBRARY_WALL_HEIGHT + 2.4, 0.0)
+	roof_apron.scale = Vector3(1.0, 0.42, 1.0)
+	lib_root.add_child(roof_apron)
 
-	var cornice := MeshInstance3D.new()
-	var c_torus := TorusMesh.new()
-	c_torus.inner_radius = LIBRARY_RADIUS - 0.5
-	c_torus.outer_radius = LIBRARY_RADIUS + 0.9
-	c_torus.rings = 48
-	cornice.mesh = c_torus
-	cornice.material_override = timber_mat
-	cornice.position = Vector3(0.0, LIBRARY_WALL_HEIGHT, 0.0)
-	lib_root.add_child(cornice)
+	var oculus_collar := MeshInstance3D.new()
+	var oc_tor := TorusMesh.new()
+	oc_tor.inner_radius = 11.4
+	oc_tor.outer_radius = 15.4
+	oc_tor.rings = 48
+	oc_tor.ring_segments = 14
+	oculus_collar.mesh = oc_tor
+	oculus_collar.material_override = ceramic_mat
+	oculus_collar.position = Vector3(0.0, LIBRARY_WALL_HEIGHT + 5.2, 0.0)
+	oculus_collar.scale = Vector3(1.0, 0.72, 1.0)
+	lib_root.add_child(oculus_collar)
+
+	var oculus_rail := MeshInstance3D.new()
+	var or_tor := TorusMesh.new()
+	or_tor.inner_radius = 11.3
+	or_tor.outer_radius = 11.45
+	or_tor.rings = 48
+	oculus_rail.mesh = or_tor
+	oculus_rail.material_override = holo_cyan_mat
+	oculus_rail.position = Vector3(0.0, LIBRARY_WALL_HEIGHT + 4.35, 0.0)
+	lib_root.add_child(oculus_rail)
 
 
-## Build the Central Information & Discovery Desk with glowing holographic UDC terminals.
+## Build one Circular Cozy Reading Nook Pod (Image 4; swappable via `library/reading_nook.glb`).
+func _build_circular_reading_nook(
+	parent: Node3D,
+	pos: Vector3,
+	look_target: Vector3,
+	ceramic_mat: StandardMaterial3D,
+	sage_mat: StandardMaterial3D,
+	timber_mat: StandardMaterial3D,
+	cyan_mat: StandardMaterial3D,
+	warm_mat: StandardMaterial3D,
+	glass_mat: StandardMaterial3D
+) -> void:
+	var nook := Node3D.new()
+	nook.name = "ReadingNookPod"
+	nook.position = pos
+	parent.add_child(nook)
+	nook.look_at(look_target, Vector3.UP)
+
+	var custom_nook: Node3D = ASSET_LOADER_SCRIPT.try_instantiate_slot("library/reading_nook")
+	if custom_nook != null:
+		nook.add_child(custom_nook)
+		return
+
+	# Thick rounded ceramic outer portal shell ring standing upright facing center (`-Z`)
+	var front_ring := MeshInstance3D.new()
+	var fr_tor := TorusMesh.new()
+	fr_tor.inner_radius = 2.05
+	fr_tor.outer_radius = 2.55
+	fr_tor.rings = 32
+	fr_tor.ring_segments = 14
+	front_ring.mesh = fr_tor
+	front_ring.material_override = ceramic_mat
+	front_ring.position = Vector3(0.0, 2.55, 0.0)
+	front_ring.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	nook.add_child(front_ring)
+
+	# Thin glowing mint/cyan inner rim accents
+	for side_s in [-1.0, 1.0]:
+		var glow_bar := MeshInstance3D.new()
+		var gb_box := BoxMesh.new()
+		gb_box.size = Vector3(0.08, 1.4, 0.25)
+		glow_bar.mesh = gb_box
+		glow_bar.material_override = cyan_mat
+		glow_bar.position = Vector3(side_s * 1.98, 2.35, -0.22)
+		nook.add_child(glow_bar)
+
+	# Cozy deep floor & curved sage-green cushion benches
+	var rug := MeshInstance3D.new()
+	var rg_box := BoxMesh.new()
+	rg_box.size = Vector3(3.1, 0.14, 2.8)
+	rug.mesh = rg_box
+	rug.material_override = timber_mat
+	rug.position = Vector3(0.0, 0.07, 1.1)
+	nook.add_child(rug)
+
+	for seat_x in [-1.25, 1.25]:
+		var bench := MeshInstance3D.new()
+		var bn_box := BoxMesh.new()
+		bn_box.size = Vector3(0.75, 0.52, 2.2)
+		bench.mesh = bn_box
+		bench.material_override = sage_mat
+		bench.position = Vector3(seat_x, 0.36, 1.15)
+		nook.add_child(bench)
+
+	# Potted cozy foliage tucked inside the left rim (`height = radius * 2.0`)
+	var bush := MeshInstance3D.new()
+	var b_sph := SphereMesh.new()
+	b_sph.radius = 0.42
+	b_sph.height = 0.84
+	bush.mesh = b_sph
+	bush.material_override = sage_mat
+	bush.position = Vector3(-1.32, 1.02, 0.65)
+	nook.add_child(bush)
+
+	# Circular garden window & warm desk light inside the back of the pod
+	var back_win := MeshInstance3D.new()
+	var bw_cyl := CylinderMesh.new()
+	bw_cyl.top_radius = 1.25
+	bw_cyl.bottom_radius = 1.25
+	bw_cyl.height = 0.08
+	back_win.mesh = bw_cyl
+	back_win.material_override = glass_mat
+	back_win.position = Vector3(0.0, 2.45, 2.35)
+	back_win.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	nook.add_child(back_win)
+
+	var warm_lamp := MeshInstance3D.new()
+	var wl_sph := SphereMesh.new()
+	wl_sph.radius = 0.18
+	wl_sph.height = 0.36
+	warm_lamp.mesh = wl_sph
+	warm_lamp.material_override = warm_mat
+	warm_lamp.position = Vector3(0.95, 1.15, 1.65)
+	nook.add_child(warm_lamp)
+
+
+## Build one Retro-Futuristic Curved Cream Lounge Couch (Image 2; swappable via `library/lounge_couch.glb`).
+func _build_lounge_couch(
+	parent: Node3D,
+	pos: Vector3,
+	rot_y: float,
+	ceramic_mat: StandardMaterial3D,
+	cushion_mat: StandardMaterial3D,
+	cyan_mat: StandardMaterial3D,
+	warm_mat: StandardMaterial3D
+) -> void:
+	var couch := Node3D.new()
+	couch.name = "LoungeCouch"
+	couch.position = pos
+	couch.rotation.y = rot_y
+	parent.add_child(couch)
+
+	var custom_couch: Node3D = ASSET_LOADER_SCRIPT.try_instantiate_slot("library/lounge_couch")
+	if custom_couch != null:
+		couch.add_child(custom_couch)
+		return
+
+	var base := MeshInstance3D.new()
+	var b_box := BoxMesh.new()
+	b_box.size = Vector3(4.2, 0.56, 1.55)
+	base.mesh = b_box
+	base.material_override = ceramic_mat
+	base.position = Vector3(0.0, 0.28, 0.0)
+	couch.add_child(base)
+
+	var cushion := MeshInstance3D.new()
+	var c_box := BoxMesh.new()
+	c_box.size = Vector3(3.75, 0.26, 1.15)
+	cushion.mesh = c_box
+	cushion.material_override = cushion_mat
+	cushion.position = Vector3(0.0, 0.66, -0.06)
+	couch.add_child(cushion)
+
+	var backrest := MeshInstance3D.new()
+	var br_box := BoxMesh.new()
+	br_box.size = Vector3(4.1, 0.85, 0.34)
+	backrest.mesh = br_box
+	backrest.material_override = ceramic_mat
+	backrest.position = Vector3(0.0, 0.92, 0.58)
+	couch.add_child(backrest)
+
+	# Rounded corner arm bolsters + low monitor desk behind the couch
+	for arm_x in [-2.05, 2.05]:
+		var arm := MeshInstance3D.new()
+		var a_cyl := CylinderMesh.new()
+		a_cyl.top_radius = 0.42
+		a_cyl.bottom_radius = 0.42
+		a_cyl.height = 1.52
+		arm.mesh = a_cyl
+		arm.material_override = ceramic_mat
+		arm.position = Vector3(arm_x, 0.58, 0.0)
+		arm.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+		couch.add_child(arm)
+
+	var under_strip := MeshInstance3D.new()
+	var us_box := BoxMesh.new()
+	us_box.size = Vector3(4.1, 0.04, 0.04)
+	under_strip.mesh = us_box
+	under_strip.material_override = cyan_mat
+	under_strip.position = Vector3(0.0, 0.06, -0.78)
+	couch.add_child(under_strip)
+
+	var monitor := MeshInstance3D.new()
+	var m_box := BoxMesh.new()
+	m_box.size = Vector3(1.15, 0.68, 0.06)
+	monitor.mesh = m_box
+	monitor.material_override = warm_mat
+	monitor.position = Vector3(-0.6, 1.48, 0.72)
+	monitor.rotation_degrees = Vector3(-12.0, 0.0, 0.0)
+	couch.add_child(monitor)
+
+
+## Build the Central Cyan Core & Holographic Discovery Hub (Image 1 + Image 2).
 func _build_central_info_desk(
 	parent: Node3D,
-	timber_mat: StandardMaterial3D,
-	brass_mat: StandardMaterial3D,
+	ceramic_mat: StandardMaterial3D,
+	steel_mat: StandardMaterial3D,
 	warm_glow_mat: StandardMaterial3D,
 	holo_cyan_mat: StandardMaterial3D
 ) -> void:
@@ -734,7 +1022,6 @@ func _build_central_info_desk(
 	desk_body.name = "CentralInfoDesk"
 	desk_body.position = Vector3(0.0, 0.0, 0.0)
 	parent.add_child(desk_body)
-	# Register clean metadata so looking at the desk & pressing E / A opens Discovery Info!
 	desk_body.set("udc_code", "INFO_DESK")
 	desk_body.set("wing_title", "Central Information & Discovery Desk")
 	desk_body.set("compass_deg", 0.0)
@@ -744,35 +1031,80 @@ func _build_central_info_desk(
 	if custom_desk != null:
 		desk_body.add_child(custom_desk)
 	else:
-		# Circular walnut reception desk ring (outer radius 4.4m)
+		# Stepped cream ceramic pedestal & thin cyan glow ring (Image 1!)
+		var plinth := MeshInstance3D.new()
+		var pl_cyl := CylinderMesh.new()
+		pl_cyl.top_radius = 4.6
+		pl_cyl.bottom_radius = 4.9
+		pl_cyl.height = 0.28
+		pl_cyl.radial_segments = 32
+		plinth.mesh = pl_cyl
+		plinth.material_override = ceramic_mat
+		plinth.position = Vector3(0.0, 0.14, 0.0)
+		desk_body.add_child(plinth)
+
+		var floor_glow := MeshInstance3D.new()
+		var fg_tor := TorusMesh.new()
+		fg_tor.inner_radius = 4.55
+		fg_tor.outer_radius = 4.65
+		fg_tor.rings = 40
+		floor_glow.mesh = fg_tor
+		floor_glow.material_override = holo_cyan_mat
+		floor_glow.position = Vector3(0.0, 0.28, 0.0)
+		desk_body.add_child(floor_glow)
+
+		# Sleek circular reception counter ring (outer radius 4.1m)
 		var counter := MeshInstance3D.new()
 		var c_cyl := CylinderMesh.new()
-		c_cyl.top_radius = 4.4
-		c_cyl.bottom_radius = 4.1
-		c_cyl.height = 1.15
-		c_cyl.radial_segments = 24
+		c_cyl.top_radius = 4.1
+		c_cyl.bottom_radius = 3.9
+		c_cyl.height = 1.05
+		c_cyl.radial_segments = 32
 		counter.mesh = c_cyl
-		counter.material_override = timber_mat
-		counter.position = Vector3(0.0, 0.575, 0.0)
+		counter.material_override = ceramic_mat
+		counter.position = Vector3(0.0, 0.72, 0.0)
 		desk_body.add_child(counter)
 
-		# Brushed-brass tabletop trim ring
-		var trim := MeshInstance3D.new()
-		var t_ring := TorusMesh.new()
-		t_ring.inner_radius = 4.25
-		t_ring.outer_radius = 4.50
-		t_ring.rings = 32
-		trim.mesh = t_ring
-		trim.material_override = brass_mat
-		trim.position = Vector3(0.0, 1.16, 0.0)
-		desk_body.add_child(trim)
+		# Central Translucent Cyan Glass Archive Core Cylinder (Image 1!)
+		var core_glass := MeshInstance3D.new()
+		var cg_cyl := CylinderMesh.new()
+		cg_cyl.top_radius = 1.55
+		cg_cyl.bottom_radius = 1.55
+		cg_cyl.height = 3.4
+		cg_cyl.radial_segments = 28
+		core_glass.mesh = cg_cyl
+		core_glass.material_override = holo_cyan_mat
+		core_glass.position = Vector3(0.0, 2.75, 0.0)
+		desk_body.add_child(core_glass)
+
+		var core_cap := MeshInstance3D.new()
+		var cc_cyl := CylinderMesh.new()
+		cc_cyl.top_radius = 1.72
+		cc_cyl.bottom_radius = 1.72
+		cc_cyl.height = 0.42
+		cc_cyl.radial_segments = 28
+		core_cap.mesh = cc_cyl
+		core_cap.material_override = ceramic_mat
+		core_cap.position = Vector3(0.0, 4.55, 0.0)
+		desk_body.add_child(core_cap)
+
+		for strut_k in range(4):
+			var sa: float = float(strut_k) * (TAU / 4.0)
+			var strut := MeshInstance3D.new()
+			var st_box := BoxMesh.new()
+			st_box.size = Vector3(0.18, 3.6, 0.22)
+			strut.mesh = st_box
+			strut.material_override = steel_mat
+			strut.position = Vector3(cos(sa) * 1.65, 2.75, sin(sa) * 1.65)
+			strut.rotation.y = -sa
+			desk_body.add_child(strut)
 
 		# 4 Glowing Holographic UDC Discovery Screens angled around the circular desk
 		for k in range(4):
-			var a: float = float(k) * (TAU / 4.0)
+			var a: float = float(k) * (TAU / 4.0) + (PI * 0.25)
 			var screen := MeshInstance3D.new()
 			var s_box := BoxMesh.new()
-			s_box.size = Vector3(1.5, 0.9, 0.06)
+			s_box.size = Vector3(1.45, 0.85, 0.06)
 			screen.mesh = s_box
 			screen.material_override = holo_cyan_mat
 			var s_pos := Vector3(sin(a) * 3.55, 1.72, -cos(a) * 3.55)
@@ -780,14 +1112,14 @@ func _build_central_info_desk(
 			desk_body.add_child(screen)
 			screen.look_at(s_pos + Vector3(sin(a), 0.25, -cos(a)), Vector3.UP)
 
-	# Floating glowing Astrolabe Orb & rotating holo-rings rising above the center of the desk!
+	# Floating glowing Astrolabe Orb & rotating holo-rings rising above the cyan core!
 	var orb := MeshInstance3D.new()
 	var sph := SphereMesh.new()
 	sph.radius = 0.65
 	sph.height = 1.30
 	orb.mesh = sph
 	orb.material_override = warm_glow_mat
-	orb.position = Vector3(0.0, 2.9, 0.0)
+	orb.position = Vector3(0.0, 5.5, 0.0)
 	desk_body.add_child(orb)
 
 	for r_idx in range(2):
@@ -797,26 +1129,26 @@ func _build_central_info_desk(
 		r_tor.outer_radius = 1.24 + float(r_idx) * 0.35
 		r_mesh.mesh = r_tor
 		r_mesh.material_override = holo_cyan_mat if r_idx == 1 else warm_glow_mat
-		r_mesh.position = Vector3(0.0, 2.9, 0.0)
+		r_mesh.position = Vector3(0.0, 5.5, 0.0)
 		r_mesh.rotation_degrees = Vector3(28.0 * (r_idx + 1), 35.0 * r_idx, 18.0)
 		desk_body.add_child(r_mesh)
 		_astrolabe_rings.append(r_mesh)
 
 	var desk_label := Label3D.new()
-	desk_label.text = "INFORMATION & DISCOVERY DESK\nOpen UDC Catalog · Book Retrieval"
+	desk_label.text = "INFORMATION & DISCOVERY CORE\nOpen UDC Catalog · Book Retrieval"
 	desk_label.font_size = 32
 	desk_label.outline_size = 6
 	desk_label.modulate = Color(0.96, 0.98, 1.0)
 	desk_label.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	desk_label.position = Vector3(0.0, 4.6, 0.0)
+	desk_label.position = Vector3(0.0, 7.1, 0.0)
 	desk_body.add_child(desk_label)
 
 	var col := CollisionShape3D.new()
 	var shape := CylinderShape3D.new()
-	shape.radius = 4.45
-	shape.height = 1.6
+	shape.radius = 4.6
+	shape.height = 2.0
 	col.shape = shape
-	col.position = Vector3(0.0, 0.8, 0.0)
+	col.position = Vector3(0.0, 1.0, 0.0)
 	desk_body.add_child(col)
 
 
@@ -826,7 +1158,8 @@ func _build_spiral_staircase(
 	center_pos: Vector3,
 	start_angle: float,
 	timber_mat: StandardMaterial3D,
-	brass_mat: StandardMaterial3D
+	steel_mat: StandardMaterial3D,
+	strip_mat: StandardMaterial3D
 ) -> void:
 	var stair_body := StaticBody3D.new()
 	stair_body.name = "SpiralStaircase"
@@ -838,14 +1171,14 @@ func _build_spiral_staircase(
 	var stair_radius: float = 2.85
 	var turns: float = 2.0
 
-	# Central brass-and-timber spiral spine column
+	# Central brushed-steel spiral spine column
 	var spine := MeshInstance3D.new()
 	var s_cyl := CylinderMesh.new()
 	s_cyl.top_radius = 0.42
 	s_cyl.bottom_radius = 0.48
 	s_cyl.height = total_height + 1.4
 	spine.mesh = s_cyl
-	spine.material_override = brass_mat
+	spine.material_override = steel_mat
 	spine.position = Vector3(0.0, (total_height + 1.4) * 0.5, 0.0)
 	stair_body.add_child(spine)
 
@@ -857,7 +1190,7 @@ func _build_spiral_staircase(
 	spine_col.position = Vector3(0.0, (total_height + 1.4) * 0.5, 0.0)
 	stair_body.add_child(spine_col)
 
-	# 56 gentle wooden treads (`0.22m` rise each) with angled ramp colliders so walking up is silky smooth!
+	# 56 gentle treads (`0.22m` rise each) with thin glowing step-edge strips & smooth colliders!
 	for s in range(step_count):
 		var t: float = float(s) / float(step_count)
 		var angle: float = start_angle + t * TAU * turns
@@ -874,7 +1207,17 @@ func _build_spiral_staircase(
 		tread.rotation.y = -angle
 		stair_body.add_child(tread)
 
-		# Smooth overlapping step collider tilted slightly upward along the spiral path
+		# Thin glowing light strip tracing the outer nose of every 2nd step
+		if s % 2 == 0:
+			var step_glow := MeshInstance3D.new()
+			var sg_box := BoxMesh.new()
+			sg_box.size = Vector3(stair_radius * 0.88, 0.035, 0.035)
+			step_glow.mesh = sg_box
+			step_glow.material_override = strip_mat
+			step_glow.position = step_pos + Vector3(0.0, -0.05, 0.0)
+			step_glow.rotation.y = -angle
+			stair_body.add_child(step_glow)
+
 		var col := CollisionShape3D.new()
 		var shape := BoxShape3D.new()
 		shape.size = Vector3(stair_radius * 0.92, 0.18, 0.98)
@@ -883,20 +1226,17 @@ func _build_spiral_staircase(
 		col.rotation = Vector3(deg_to_rad(-16.0), -angle, 0.0)
 		stair_body.add_child(col)
 
-		# Outer brass baluster post every 2nd step
 		if s % 2 == 0:
 			var post := MeshInstance3D.new()
 			var p_cyl := CylinderMesh.new()
-			p_cyl.top_radius = 0.045
-			p_cyl.bottom_radius = 0.045
+			p_cyl.top_radius = 0.04
+			p_cyl.bottom_radius = 0.04
 			p_cyl.height = 1.05
 			post.mesh = p_cyl
-			post.material_override = brass_mat
+			post.material_override = steel_mat
 			post.position = radial * (stair_radius * 0.96) + Vector3(0.0, y + 0.52, 0.0)
 			stair_body.add_child(post)
 
-	# Short landing walkways connecting the top of Floor 2 (`6.2m`) & Floor 3 (`12.4m`)
-	# outward to the circular perimeter galleries!
 	var outward: Vector3 = Vector3(center_pos.x, 0.0, center_pos.z).normalized()
 	for fy in [STORY_HEIGHT, STORY_HEIGHT * 2.0]:
 		var landing := MeshInstance3D.new()
@@ -918,10 +1258,11 @@ func _build_spiral_staircase(
 		stair_body.add_child(l_col)
 
 
-## Build the Overhead Robotic Gantry Book Retrieval System orbiting all 3 bookshelf stories!
+## Build the Overhead Articulated White-Ceramic & Steel Robotic Book Gantry System (Image 1!).
 func _build_robotic_gantry_system(
 	parent: Node3D,
-	brass_mat: StandardMaterial3D,
+	ceramic_mat: StandardMaterial3D,
+	steel_mat: StandardMaterial3D,
 	holo_cyan_mat: StandardMaterial3D,
 	warm_glow_mat: StandardMaterial3D
 ) -> void:
@@ -932,23 +1273,28 @@ func _build_robotic_gantry_system(
 	var track_radius: float = LIBRARY_RADIUS - 5.2
 	var track_y: float = LIBRARY_WALL_HEIGHT - 1.2
 
-	# High overhead circular brass-and-glow rail suspended beneath the glass dome
+	# Sleek circular overhead white-ceramic + glowing track ring
 	var track := MeshInstance3D.new()
 	var t_ring := TorusMesh.new()
-	t_ring.inner_radius = track_radius - 0.18
-	t_ring.outer_radius = track_radius + 0.18
+	t_ring.inner_radius = track_radius - 0.22
+	t_ring.outer_radius = track_radius + 0.22
 	t_ring.rings = 64
 	track.mesh = t_ring
-	track.material_override = brass_mat
+	track.material_override = ceramic_mat
 	track.position = Vector3(0.0, track_y, 0.0)
 	gantry_root.add_child(track)
 
-	var chassis_mat := StandardMaterial3D.new()
-	chassis_mat.albedo_color = Color(0.18, 0.22, 0.28)
-	chassis_mat.metallic = 0.65
-	chassis_mat.roughness = 0.32
+	var track_glow := MeshInstance3D.new()
+	var tg_ring := TorusMesh.new()
+	tg_ring.inner_radius = track_radius - 0.05
+	tg_ring.outer_radius = track_radius + 0.05
+	tg_ring.rings = 64
+	track_glow.mesh = tg_ring
+	track_glow.material_override = warm_glow_mat
+	track_glow.position = Vector3(0.0, track_y - 0.22, 0.0)
+	gantry_root.add_child(track_glow)
 
-	# Spawn 2 autonomous Robotic Book-Retrieval Cranes gliding on opposite sides of the Library!
+	# Spawn 2 Articulated White-Ceramic & Cyan Jointed Gantry Cranes gliding around the rotunda!
 	var configs: Array = [
 		{"start_rot": 0.4, "speed": 0.14, "phase": 0.0},
 		{"start_rot": 3.5, "speed": -0.11, "phase": 2.4},
@@ -960,57 +1306,57 @@ func _build_robotic_gantry_system(
 		pivot.rotation.y = float(cfg["start_rot"])
 		gantry_root.add_child(pivot)
 
-		# Overhead motorized trolley riding the circular track
 		var trolley := MeshInstance3D.new()
 		var tr_box := BoxMesh.new()
-		tr_box.size = Vector3(1.6, 0.65, 1.1)
+		tr_box.size = Vector3(1.7, 0.72, 1.2)
 		trolley.mesh = tr_box
-		trolley.material_override = chassis_mat
+		trolley.material_override = ceramic_mat
 		trolley.position = Vector3(0.0, track_y, track_radius)
 		pivot.add_child(trolley)
 
-		# Vertical telescoping spine mast descending across all 3 bookshelf stories
 		var mast := MeshInstance3D.new()
 		var m_cyl := CylinderMesh.new()
-		m_cyl.top_radius = 0.14
-		m_cyl.bottom_radius = 0.14
+		m_cyl.top_radius = 0.15
+		m_cyl.bottom_radius = 0.15
 		m_cyl.height = 15.2
 		mast.mesh = m_cyl
-		mast.material_override = brass_mat
+		mast.material_override = steel_mat
 		mast.position = Vector3(0.0, track_y - 7.6, track_radius)
 		pivot.add_child(mast)
 
-		# Moving Robotic Book-Shuttle Carriage gliding up and down the mast
 		var carriage := Node3D.new()
 		carriage.position = Vector3(0.0, 9.0, track_radius)
 		pivot.add_child(carriage)
 
 		var pod := MeshInstance3D.new()
 		var pod_box := BoxMesh.new()
-		pod_box.size = Vector3(1.2, 0.9, 1.1)
+		pod_box.size = Vector3(1.25, 0.95, 1.15)
 		pod.mesh = pod_box
-		pod.material_override = chassis_mat
+		pod.material_override = ceramic_mat
 		carriage.add_child(pod)
 
-		# Cyan scanner eye strip on the robot chassis
-		var scanner := MeshInstance3D.new()
-		var sc_box := BoxMesh.new()
-		sc_box.size = Vector3(0.95, 0.18, 1.16)
-		scanner.mesh = sc_box
-		scanner.material_override = holo_cyan_mat
-		scanner.position = Vector3(0.0, 0.15, 0.0)
-		carriage.add_child(scanner)
+		var joint_ring := MeshInstance3D.new()
+		var jr_cyl := CylinderMesh.new()
+		jr_cyl.top_radius = 0.56
+		jr_cyl.bottom_radius = 0.56
+		jr_cyl.height = 0.24
+		joint_ring.mesh = jr_cyl
+		joint_ring.material_override = holo_cyan_mat
+		joint_ring.rotation.z = PI * 0.5
+		carriage.add_child(joint_ring)
 
-		# Articulated book-retrieval arm holding a glowing archived volume!
 		var arm := Node3D.new()
 		arm.position = Vector3(0.0, 0.0, -1.2)
 		carriage.add_child(arm)
 
 		var boom := MeshInstance3D.new()
-		var bm_box := BoxMesh.new()
-		bm_box.size = Vector3(0.22, 0.22, 2.2)
-		boom.mesh = bm_box
-		boom.material_override = brass_mat
+		var bm_cyl := CylinderMesh.new()
+		bm_cyl.top_radius = 0.13
+		bm_cyl.bottom_radius = 0.16
+		bm_cyl.height = 2.4
+		boom.mesh = bm_cyl
+		boom.material_override = ceramic_mat
+		boom.rotation.x = PI * 0.5
 		boom.position = Vector3(0.0, 0.0, 0.6)
 		arm.add_child(boom)
 
@@ -1069,13 +1415,13 @@ func _build_solarpunk_garden_ring() -> void:
 		hex_cyl.rings = 1
 		lawn_mesh.mesh = hex_cyl
 		lawn_mesh.material_override = grass_mat
-		lawn_mesh.position = Vector3(0.0, -0.72, 0.0)
+		lawn_mesh.position = Vector3(0.0, -0.70, 0.0)
 		lawn_body.add_child(lawn_mesh)
 
 		# Exact flat-edge 6-sided collider so stepping between Garden & UDC Hexes is 100% seamless!
 		var lawn_col := CollisionShape3D.new()
 		lawn_col.shape = hex_cyl.create_convex_shape()
-		lawn_col.position = Vector3(0.0, -0.72, 0.0)
+		lawn_col.position = Vector3(0.0, -0.70, 0.0)
 		lawn_body.add_child(lawn_col)
 
 		# Glowing emerald perimeter trim tucked safely underneath (-0.22) so grass stays lush green!
@@ -1371,10 +1717,13 @@ func _spawn_udc_wings_and_giant_hex_tiles() -> void:
 	wings_root.name = "UdcWingsAndHexes"
 	add_child(wings_root)
 
-	# Track every claimed axial `(q, r)` cell so ZERO tiles ever overlap anywhere in 360°!
+	# Track every claimed axial `(q, r)` cell & cohesive district so neighboring hexes
+	# NEVER overlap AND transition naturally (no abrupt skyscrapers next to alpine villages)!
 	var claimed: Dictionary = {}
+	var claimed_districts: Dictionary = {}
 	for g in GARDEN_HEXES:
 		claimed[_hex_key(g)] = true
+		claimed_districts[_hex_key(g)] = "starlight_meadow"
 
 	var ring1_coords: Array[Vector2i] = []
 	var ring2_coords: Array[Vector2i] = []
@@ -1401,12 +1750,12 @@ func _spawn_udc_wings_and_giant_hex_tiles() -> void:
 		# Ring 1: Exact 9 flush-butting 124m UDC Wing Mega-Hexes
 		claimed[_hex_key(r1)] = true
 		ring1_coords.append(r1)
-		_spawn_giant_hex_tile(wings_root, r1, wing["color"], 1, true, wing["code"])
+		_spawn_giant_hex_tile(wings_root, r1, wing["color"], 1, true, wing["code"], dir, claimed_districts)
 
 		# Ring 2 direct continuation: Solid walkable 124m Mega-Hex extending each branch!
 		claimed[_hex_key(r2)] = true
 		ring2_coords.append(r2)
-		_spawn_giant_hex_tile(wings_root, r2, wing["color"], 2, true, wing["code"])
+		_spawn_giant_hex_tile(wings_root, r2, wing["color"], 2, true, wing["code"], dir, claimed_districts)
 
 	# 2. Fill the 6 Interdisciplinary Ring-2 Hexes (100% gapless honeycomb between neighboring wings!)
 	for c1 in ring1_coords:
@@ -1417,8 +1766,10 @@ func _spawn_udc_wings_and_giant_hex_tiles() -> void:
 				continue
 			claimed[key] = true
 			ring2_coords.append(n)
-			var nearest_wing: Dictionary = _nearest_wing_for_world_pos(hex_to_world(n.x, n.y))
-			_spawn_giant_hex_tile(wings_root, n, nearest_wing["color"], 2, false, nearest_wing["code"])
+			var wpos2: Vector3 = hex_to_world(n.x, n.y)
+			var nearest_wing: Dictionary = _nearest_wing_for_world_pos(wpos2)
+			var dir2: Vector3 = wpos2.normalized() if wpos2.length_squared() > 0.1 else Vector3(0.0, 0.0, -1.0)
+			_spawn_giant_hex_tile(wings_root, n, nearest_wing["color"], 2, false, nearest_wing["code"], dir2, claimed_districts)
 
 	# 3. Spawn Ring-3 Cosmic Nebula Frontier Hexes (21 seamless hexes fading into existence!)
 	for c2 in ring2_coords:
@@ -1428,8 +1779,10 @@ func _spawn_udc_wings_and_giant_hex_tiles() -> void:
 			if claimed.has(key3):
 				continue
 			claimed[key3] = true
-			var nearest_wing3: Dictionary = _nearest_wing_for_world_pos(hex_to_world(n3.x, n3.y))
-			_spawn_giant_hex_tile(wings_root, n3, nearest_wing3["color"], 3, false, nearest_wing3["code"])
+			var wpos3: Vector3 = hex_to_world(n3.x, n3.y)
+			var nearest_wing3: Dictionary = _nearest_wing_for_world_pos(wpos3)
+			var dir3: Vector3 = wpos3.normalized() if wpos3.length_squared() > 0.1 else Vector3(0.0, 0.0, -1.0)
+			_spawn_giant_hex_tile(wings_root, n3, nearest_wing3["color"], 3, false, nearest_wing3["code"], dir3, claimed_districts)
 
 
 func _nearest_wing_for_world_pos(world_pos: Vector3) -> Dictionary:
@@ -1450,7 +1803,9 @@ func _spawn_giant_hex_tile(
 	accent: Color,
 	ring_idx: int,
 	is_solid: bool,
-	wing_code: String
+	wing_code: String,
+	out_dir: Vector3,
+	claimed_districts: Dictionary
 ) -> void:
 	var pos: Vector3 = hex_to_world(coord.x, coord.y)
 	var hex_body := StaticBody3D.new()
@@ -1458,7 +1813,18 @@ func _spawn_giant_hex_tile(
 	hex_body.position = pos
 	parent.add_child(hex_body)
 
-	# True pointy-top 124m-wide Mega-Hexagon (`radial_segments = 6`, `rotation.y = 0`)
+	# Select a cohesive Loci district respecting both local terrain elevation & neighbor transition grammar!
+	var center_h: float = HEX_TERRAIN_BUILDER.sample_world_height(pos.x, pos.z)
+	var district: Dictionary = HEX_TERRAIN_BUILDER.pick_district_for_hex(
+		coord,
+		wing_code,
+		ring_idx,
+		center_h,
+		claimed_districts
+	)
+	claimed_districts[_hex_key(coord)] = str(district["id"])
+
+	# True pointy-top 124m-wide Mega-Hexagon (`rotation.y = 0`)
 	# Locking 100% FLUSH against the 3-Hex Garden and every single neighbor hex with ZERO gaps!
 	# Drop-in Blender override: drop `tiles/wing_<code_0_9>_hex.glb` or `tiles/hex_tile.glb`!
 	var custom_hex: Node3D = ASSET_LOADER_SCRIPT.try_instantiate_slot("tiles/wing_%s_hex" % wing_code)
@@ -1466,68 +1832,55 @@ func _spawn_giant_hex_tile(
 		custom_hex = ASSET_LOADER_SCRIPT.try_instantiate_slot("tiles/hex_tile")
 	if custom_hex != null:
 		hex_body.add_child(custom_hex)
+		return
+
+	var base_alpha: float = 1.0 if is_solid else (0.56 if ring_idx == 2 else 0.28)
+	var path_seed: int = absi(coord.x * 131 + coord.y * 977 + wing_code.unicode_at(0))
+	var path_pts: Array[Vector3] = HEX_TERRAIN_BUILDER.compute_winding_path_points(pos, out_dir, path_seed)
+	var built: Dictionary = HEX_TERRAIN_BUILDER.build_sculpted_hex_mesh(
+		pos,
+		accent,
+		district,
+		path_pts,
+		1.0
+	)
 
 	var mesh_inst := MeshInstance3D.new()
-	var hex_cyl := CylinderMesh.new()
-	hex_cyl.top_radius = HEX_RADIUS
-	hex_cyl.bottom_radius = HEX_RADIUS * 0.94
-	hex_cyl.height = 1.4
-	hex_cyl.radial_segments = 6
-	hex_cyl.rings = 1
-	mesh_inst.mesh = hex_cyl
+	mesh_inst.mesh = built["full_mesh"] if is_solid else built["top_mesh"]
 
-	var base_alpha: float = 1.0 if is_solid else (0.52 if ring_idx == 2 else 0.24)
 	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
 	if not is_solid:
 		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_color = Color(
-		lerpf(0.16, accent.r, 0.20),
-		lerpf(0.17, accent.g, 0.20),
-		lerpf(0.22, accent.b, 0.20),
-		base_alpha
-	)
-	# Keep solid walkable hexes calm & matte (no blinding HDR bloom!); only frontier tiles glow softly!
-	if not is_solid:
+		mat.albedo_color = Color(1.0, 1.0, 1.0, base_alpha)
 		mat.emission_enabled = true
 		mat.emission = accent
-		mat.emission_energy_multiplier = 0.28
-	mat.roughness = 0.90
+		mat.emission_energy_multiplier = 0.22
+	mat.roughness = 0.92
 	mesh_inst.material_override = mat
-	mesh_inst.position = Vector3(0.0, -0.72, 0.0)
-	mesh_inst.visible = (custom_hex == null)
 	hex_body.add_child(mesh_inst)
 
-	# Glowing hexagonal cyberpunk seam trim tucked cleanly beneath the top edge (-0.22)
-	var hex_rim := MeshInstance3D.new()
-	var rim_cyl := CylinderMesh.new()
-	rim_cyl.top_radius = HEX_RADIUS + 0.32
-	rim_cyl.bottom_radius = HEX_RADIUS + 0.24
-	rim_cyl.height = 0.22
-	rim_cyl.radial_segments = 6
-	rim_cyl.rings = 1
-	hex_rim.mesh = rim_cyl
-
-	var rim_mat := StandardMaterial3D.new()
-	rim_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	rim_mat.albedo_color = Color(accent.r, accent.g, accent.b, clampf(base_alpha + 0.12, 0.22, 0.95))
-	rim_mat.emission_enabled = true
-	rim_mat.emission = accent
-	rim_mat.emission_energy_multiplier = 0.65 if is_solid else 0.45
-	hex_rim.material_override = rim_mat
-	hex_rim.position = Vector3(0.0, -0.22, 0.0)
-	hex_body.add_child(hex_rim)
-
-	# Exact 6-sided flat-edge collider on materialized hexagons (100% seamless footing!)
 	if is_solid:
+		# Exact smooth trimesh collider so walking hills, valleys & winding trails feels natural!
 		var col := CollisionShape3D.new()
-		col.shape = hex_cyl.create_convex_shape()
-		col.position = Vector3(0.0, -0.72, 0.0)
+		col.shape = built["top_mesh"].create_trimesh_shape()
 		hex_body.add_child(col)
+
+		# Populate winding pavers, alternating lanterns, district landmark, trees & glowing flora!
+		HEX_TERRAIN_BUILDER.populate_hex_biome_props(
+			hex_body,
+			pos,
+			coord,
+			accent,
+			district,
+			path_pts,
+			wing_code
+		)
 	else:
 		_frontier_tiles.append({
 			"node": hex_body,
 			"material": mat,
-			"rim_material": rim_mat,
+			"rim_material": null,
 			"base_y": pos.y - 0.30,
 			"base_alpha": base_alpha,
 			"phase": float(coord.x) * 1.1 + float(coord.y) * 1.7,
@@ -1694,6 +2047,7 @@ func _spawn_hex_flashcard_totems(cards: Array) -> void:
 			dir * 13.0,
 		]
 		var totem_pos: Vector3 = hex_center + local_offsets[slot]
+		totem_pos.y = HEX_TERRAIN_BUILDER.sample_world_height(totem_pos.x, totem_pos.z)
 
 		var totem: StaticBody3D = FLASHCARD_TOTEM_SCRIPT.new()
 		totem.name = "Totem_%s_%d" % [wing_digit, wing_idx]
@@ -1832,6 +2186,7 @@ func _spawn_digital_echoes(friends: Array) -> void:
 		)
 		var lateral: float = -10.0 if (i % 2 == 0) else 10.0
 		var echo_pos: Vector3 = hex_center + side * lateral
+		echo_pos.y = HEX_TERRAIN_BUILDER.sample_world_height(echo_pos.x, echo_pos.z)
 
 		var echo: StaticBody3D = DIGITAL_ECHO_SCRIPT.new()
 		echo.name = "Echo_%d" % i

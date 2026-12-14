@@ -606,36 +606,138 @@
   // 2B. Pre-Flight Archive Self-Healing & Disk Reconciliation
   // ===========================================================================
 
+  const MIN_VALID_VIDEO_BYTES = 100 * 1024; // Reject 0-byte stubs or tiny HTML error pages (<100 KB)
+  const VIDEO_MAX_CONCURRENT = 2;           // Cap concurrent MP4s so Firefox/CDNs don't drop connections
+  const VIDEO_MAX_RETRIES = 2;
+  const LIBRARY_SCAN_STORAGE_KEY = 'anamnesis_library_scan_state';
+
+  function extractRelCoursePath(filename, coursePrefix, needle) {
+    if (!filename) return '';
+    const norm = String(filename).replace(/\\/g, '/');
+    const idx = norm.lastIndexOf(needle);
+    if (idx !== -1) return norm.slice(idx + needle.length);
+    if (norm.startsWith(coursePrefix)) return norm.slice(coursePrefix.length);
+    return '';
+  }
+
   /**
-   * Query Firefox's Downloads index for files that STILL exist on disk under
-   * `<archiveFolder>/courses/<courseId>/`, returning course-relative paths.
+   * Query Firefox's Downloads index for VALID files that STILL exist on disk under
+   * `<archiveFolder>/courses/<courseId>/`, returning course-relative paths plus any
+   * broken/interrupted download IDs that need cleanup.
    */
   async function scanExistingDiskPathsForCourse(archiveFolder, courseId) {
     const diskPaths = new Set();
+    const interruptedPaths = new Set();
+    const interruptedDownloadIds = [];
+    const corruptDownloadIds = [];
     let verifyDisk = false;
     const ext = Spec.extApi;
     if (!ext || !ext.downloads || !ext.downloads.search) {
-      return { verifyDisk: false, diskPaths: diskPaths };
+      return {
+        verifyDisk: false,
+        diskPaths: diskPaths,
+        interruptedPaths: interruptedPaths,
+        interruptedDownloadIds: interruptedDownloadIds,
+        corruptDownloadIds: corruptDownloadIds
+      };
     }
     try {
       const coursePrefix = Spec.buildArchiveDiskPath(archiveFolder, courseId, '') + '/';
       const needle = '/' + coursePrefix;
-      const completed = await ext.downloads.search({ state: 'complete', exists: true });
+      const [completed, interrupted] = await Promise.all([
+        ext.downloads.search({ state: 'complete', exists: true }),
+        ext.downloads.search({ state: 'interrupted' }).catch(() => [])
+      ]);
       verifyDisk = true;
+
       for (const d of (completed || [])) {
         if (!d || !d.filename) continue;
-        const norm = String(d.filename).replace(/\\/g, '/');
-        const idx = norm.lastIndexOf(needle);
-        if (idx !== -1) {
-          diskPaths.add(norm.slice(idx + needle.length));
-        } else if (norm.startsWith(coursePrefix)) {
-          diskPaths.add(norm.slice(coursePrefix.length));
+        const rel = extractRelCoursePath(d.filename, coursePrefix, needle);
+        if (!rel) continue;
+        if (/\.part$/i.test(rel)) {
+          corruptDownloadIds.push(d.id);
+          continue;
         }
+        if (/\.(mp4|m4v|webm)$/i.test(rel)) {
+          const sz = Number(d.fileSize || d.bytesReceived || 0);
+          if (sz < MIN_VALID_VIDEO_BYTES) {
+            corruptDownloadIds.push(d.id);
+            continue;
+          }
+        }
+        diskPaths.add(rel);
+      }
+
+      for (const d of (interrupted || [])) {
+        if (!d || !d.filename) continue;
+        const rawRel = extractRelCoursePath(d.filename, coursePrefix, needle);
+        if (!rawRel) continue;
+        const cleanRel = rawRel.replace(/\.part$/i, '');
+        interruptedPaths.add(cleanRel);
+        interruptedDownloadIds.push(d.id);
       }
     } catch (_) {
       verifyDisk = false;
     }
-    return { verifyDisk: verifyDisk, diskPaths: diskPaths };
+    return {
+      verifyDisk: verifyDisk,
+      diskPaths: diskPaths,
+      interruptedPaths: interruptedPaths,
+      interruptedDownloadIds: interruptedDownloadIds,
+      corruptDownloadIds: corruptDownloadIds
+    };
+  }
+
+  /**
+   * Remove leftover `.part` / 0-byte stubs and stale Firefox Download Manager entries
+   * matching `<archiveFolder>/courses/<courseId>/<relPath>` before starting a fresh download.
+   */
+  async function cleanupDownloadEntriesForPath(archiveFolder, courseId, relPath) {
+    const ext = Spec.extApi;
+    if (!ext || !ext.downloads || !ext.downloads.search) return 0;
+    let cleaned = 0;
+    try {
+      const coursePrefix = Spec.buildArchiveDiskPath(archiveFolder, courseId, '') + '/';
+      const needle = '/' + coursePrefix;
+      const target = String(relPath || '').replace(/^\/+/, '');
+      const all = await ext.downloads.search({});
+      for (const d of (all || [])) {
+        if (!d || !d.filename) continue;
+        const rel = extractRelCoursePath(d.filename, coursePrefix, needle);
+        if (!rel) continue;
+        if (rel === target || rel === target + '.part') {
+          if (d.state === 'in_progress' && ext.downloads.cancel) {
+            await ext.downloads.cancel(d.id).catch(() => {});
+          }
+          if (ext.downloads.removeFile && (d.exists || d.state !== 'complete')) {
+            await ext.downloads.removeFile(d.id).catch(() => {});
+          }
+          if (ext.downloads.erase) {
+            await ext.downloads.erase({ id: d.id }).catch(() => {});
+          }
+          cleaned++;
+        }
+      }
+    } catch (_) {}
+    return cleaned;
+  }
+
+  /** Delete & erase specific broken/interrupted download IDs from Firefox's index + disk. */
+  async function cleanupDownloadIds(ids) {
+    const ext = Spec.extApi;
+    if (!ext || !ext.downloads || !Array.isArray(ids) || ids.length === 0) return 0;
+    let count = 0;
+    for (const id of ids) {
+      if (id == null) continue;
+      if (ext.downloads.removeFile) {
+        await ext.downloads.removeFile(id).catch(() => {});
+      }
+      if (ext.downloads.erase) {
+        await ext.downloads.erase({ id: id }).catch(() => {});
+      }
+      count++;
+    }
+    return count;
   }
 
   /**
@@ -651,11 +753,62 @@
    */
   async function reconcileCourseArchive(courseId, archiveFolder) {
     const cleanCourseId = Spec.slugify(courseId, 'archived-course');
+    const settings = await Spec.getSettings();
     const [record, storedFiles, diskScan] = await Promise.all([
       idbGet(STORE_COURSES, cleanCourseId),
       idbGetFilesByCourse(cleanCourseId),
       scanExistingDiskPathsForCourse(archiveFolder, cleanCourseId)
     ]);
+
+    // Prefer live Desktop Companion Bridge disk truth when available (handles fresh
+    // Firefox profiles or manually copied course folders whose downloads.search is empty!)
+    if (
+      record &&
+      DesktopBridge &&
+      typeof DesktopBridge.fetchArchiveHydration === 'function' &&
+      (settings.desktopSyncMode || 'auto') !== 'off'
+    ) {
+      const liveDisk = await DesktopBridge.fetchArchiveHydration(settings, {
+        course: cleanCourseId,
+        metadataOnly: true
+      }).catch(() => null);
+      const liveCourse =
+        liveDisk && liveDisk.ok && Array.isArray(liveDisk.courses)
+          ? liveDisk.courses.find((c) => Spec.slugify(c.id || c.dirName, '') === cleanCourseId)
+          : null;
+      if (liveCourse && Array.isArray(liveCourse.diskFiles)) {
+        const livePaths = [];
+        diskScan.diskPaths.clear();
+        for (const f of liveCourse.diskFiles) {
+          if (!f || !f.path || f.valid === false) continue;
+          if (/\.part$/i.test(f.path)) continue;
+          if (/\.(mp4|m4v|webm)$/i.test(f.path) && Number(f.size || 0) < MIN_VALID_VIDEO_BYTES) continue;
+          diskScan.diskPaths.add(f.path);
+          livePaths.push(f.path);
+        }
+        diskScan.verifyDisk = true;
+        record.verifiedDiskPaths = livePaths;
+        record.verifiedDiskSource = 'desktop';
+        record.verifiedDiskAt = new Date().toISOString();
+      }
+    }
+
+    // Fallback for fresh Firefox profiles where Download Manager history is empty:
+    // preserve `verifiedDiskPaths` captured from Desktop Hydration or Folder Import
+    // so valid pre-existing videos are NOT erroneously downgraded or re-downloaded.
+    if (
+      record &&
+      diskScan.verifyDisk &&
+      diskScan.diskPaths.size === 0 &&
+      Array.isArray(record.verifiedDiskPaths) &&
+      record.verifiedDiskPaths.length > 0
+    ) {
+      for (const rel of record.verifiedDiskPaths) {
+        if (rel && !/\.part$/i.test(rel)) {
+          diskScan.diskPaths.add(rel);
+        }
+      }
+    }
 
     if (!record || !record.manifest) {
       return {
@@ -805,8 +958,560 @@
   }
 
   // ===========================================================================
-  // 3. Course Archiving & Google Forms Bridge Operations
+  // 2C. 3-Layer Fresh-Install Library Hydration & Disk Discovery
   // ===========================================================================
+
+  let activeHydrationPromise = null;
+
+  /**
+   * Extract Wistia / MP4 / HLS stream descriptors from a saved `lesson.md`'s
+   * `## Captured Media Streams` section so hydrated courses immediately know
+   * where to repair or re-download missing videos on a fresh install.
+   */
+  function parseStreamsFromLessonMarkdown(mdText) {
+    const streams = [];
+    if (!mdText || typeof mdText !== 'string') return streams;
+    const seen = new Set();
+    const lines = mdText.split(/\r?\n/);
+    for (const line of lines) {
+      const m = line.match(/^\s*-\s*(WISTIA|MP4|HLS)\s*:\s*(https?:\/\/\S+)/i);
+      if (!m) continue;
+      const kindRaw = m[1].toLowerCase();
+      const url = m[2].replace(/[)>.,;]+$/, '');
+      const drmProtected = /\[DRM-PROTECTED\]/i.test(line);
+      let wistiaId = '';
+      const wm = url.match(/fast\.wistia\.(?:net|com)\/embed\/(?:iframe|medias)\/([a-z0-9]+)/i);
+      if (wm) wistiaId = wm[1];
+      const key = kindRaw + '::' + url;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const entry = {
+        kind: kindRaw === 'wistia' ? 'wistia' : kindRaw,
+        url: url,
+        drmProtected: drmProtected
+      };
+      if (wistiaId) entry.wistiaId = wistiaId;
+      streams.push(entry);
+    }
+    return streams;
+  }
+
+  /**
+   * Merge newly discovered on-disk courses (from Desktop Companion Bridge or the
+   * 1-click Folder Import page) into IndexedDB (`STORE_COURSES`, `STORE_FILES`)
+   * and `LINK_REGISTRY` without ever downgrading existing captures or answer keys.
+   */
+  async function ingestHydratedCourses(coursesPayload, options) {
+    const list = Array.isArray(coursesPayload) ? coursesPayload : [];
+    const opts = options || {};
+    const source = opts.source || 'desktop';
+    const settings = await Spec.getSettings();
+    const registry = await Spec.getLinkRegistry();
+    const nowIso = new Date().toISOString();
+
+    let hydratedCount = 0;
+    let restoredLessons = 0;
+    let restoredValidVideos = 0;
+    let restoredQuizzes = 0;
+    let restoredGradedQuizzes = 0;
+    let partFilesCount = 0;
+    let registryChanged = false;
+    const restoredCourseSummaries = [];
+
+    for (const item of list) {
+      if (!item || !item.manifest || typeof item.manifest !== 'object') continue;
+      const courseId = Spec.slugify(item.manifest.id || item.id || item.dirName, 'archived-course');
+      const incomingManifest = Object.assign({}, item.manifest, { id: courseId });
+
+      const diskFiles = Array.isArray(item.diskFiles) ? item.diskFiles : [];
+      const textFiles = Array.isArray(item.textFiles) ? item.textFiles : [];
+      const quizSummaries = item.quizSummaries && typeof item.quizSummaries === 'object'
+        ? item.quizSummaries
+        : {};
+      const partFiles = Array.isArray(item.partFiles) ? item.partFiles : [];
+      partFilesCount += partFiles.length;
+
+      const validDiskPaths = new Set();
+      const allScannedPaths = new Set();
+      for (const f of diskFiles) {
+        if (!f || !f.path) continue;
+        const cleanPath = String(f.path).replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!cleanPath || /\.part$/i.test(cleanPath)) continue;
+        allScannedPaths.add(cleanPath);
+        const isVid = /\.(mp4|m4v|webm)$/i.test(cleanPath);
+        const size = Number(f.size || 0);
+        const valid = f.valid !== false && (isVid ? size >= MIN_VALID_VIDEO_BYTES : size > 0);
+        if (valid) {
+          validDiskPaths.add(cleanPath);
+          if (isVid) restoredValidVideos++;
+        }
+      }
+
+      const existingRecord = await idbGet(STORE_COURSES, courseId);
+      const rawMerged = mergeCourseManifests(
+        existingRecord ? existingRecord.manifest : null,
+        incomingManifest
+      );
+
+      // Reconcile manifest asset statuses strictly against authoritative on-disk paths
+      const textFileByPath = new Map();
+      for (const tf of textFiles) {
+        if (!tf || !tf.path || typeof tf.content !== 'string') continue;
+        const cleanPath = String(tf.path).replace(/\\/g, '/').replace(/^\/+/, '');
+        if (cleanPath) textFileByPath.set(cleanPath, tf);
+      }
+
+      const streamsByLesson = Object.assign({}, existingRecord ? existingRecord.streamsByLesson : {});
+      let courseLessonsCount = 0;
+
+      for (const mod of (rawMerged.modules || [])) {
+        for (const lesson of (mod.lessons || [])) {
+          courseLessonsCount++;
+          const lessonKey = mod.id + '/' + lesson.id;
+          const mdEntry = textFileByPath.get(lessonKey + '/lesson.md');
+          const parsedStreams = mdEntry ? parseStreamsFromLessonMarkdown(mdEntry.content) : [];
+
+          for (const asset of (lesson.assets || [])) {
+            if (!asset) continue;
+            if (asset.file) {
+              const relAssetPath = asset.file.startsWith(lessonKey + '/')
+                ? asset.file
+                : (lessonKey + '/' + asset.file);
+              if (validDiskPaths.has(relAssetPath) && asset.status !== 'drm-protected') {
+                asset.status = 'archived';
+              } else if (
+                allScannedPaths.size > 0 &&
+                asset.type === 'video' &&
+                !validDiskPaths.has(relAssetPath) &&
+                asset.status === 'archived'
+              ) {
+                asset.status = 'pending';
+              }
+            }
+            if (asset.type === 'video' && Array.isArray(asset.streams)) {
+              for (const s of asset.streams) {
+                if (s && s.url && !parsedStreams.some((x) => x.url === s.url)) {
+                  parsedStreams.push(s);
+                }
+              }
+            }
+          }
+
+          if (parsedStreams.length > 0) {
+            const existingStreams = Array.isArray(streamsByLesson[lessonKey]) ? streamsByLesson[lessonKey] : [];
+            const combined = existingStreams.slice();
+            for (const s of parsedStreams) {
+              if (!combined.some((x) => x && x.url === s.url)) {
+                combined.push(s);
+              }
+            }
+            streamsByLesson[lessonKey] = combined;
+          }
+        }
+      }
+
+      // Store text files (`lesson.md`, `*.vtt`, `quiz.json`) in IndexedDB without downgrading answers
+      const filesToPut = [];
+      for (const [cleanPath, tf] of textFileByPath.entries()) {
+        let content = tf.content;
+        const isQuizJson = /(?:^|\/)quiz\.json$|\.quiz\.json$/i.test(cleanPath);
+        if (isQuizJson) {
+          try {
+            const incomingQuiz = JSON.parse(content);
+            const prevStored = await idbGet(STORE_FILES, courseId + '/' + cleanPath);
+            if (prevStored && typeof prevStored.content === 'string') {
+              const mergedQuiz = preserveCapturedQuizAnswers(incomingQuiz, JSON.parse(prevStored.content));
+              content = JSON.stringify(mergedQuiz, null, 2);
+            }
+          } catch (_) {}
+        }
+        filesToPut.push({
+          key: courseId + '/' + cleanPath,
+          courseId: courseId,
+          path: cleanPath,
+          mime: tf.mime || (isQuizJson ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8'),
+          isBinary: false,
+          scraperVersion: Spec.ARCHIVE_FORMAT_VERSION,
+          content: content,
+          updatedAt: nowIso
+        });
+      }
+      if (filesToPut.length > 0) {
+        await idbPutMany(STORE_FILES, filesToPut);
+      }
+
+      // Rebuild/merge Google Forms LINK_REGISTRY entries from quiz assets + quizSummaries
+      for (const mod of (rawMerged.modules || [])) {
+        for (const lesson of (mod.lessons || [])) {
+          for (const asset of (lesson.assets || [])) {
+            if (!asset || asset.type !== 'quiz' || !asset.externalUrl) continue;
+            if (!Spec.isGoogleFormsUrl(asset.externalUrl)) continue;
+            const formId = Spec.extractGoogleFormId(asset.externalUrl);
+            if (!formId) continue;
+
+            const qFile = normalizeNestedQuizFile(asset.file);
+            const relQuizPath = mod.id + '/' + lesson.id + '/' + qFile;
+            let qSum = quizSummaries[relQuizPath] || null;
+            if (!qSum && textFileByPath.has(relQuizPath)) {
+              try {
+                const parsedQ = JSON.parse(textFileByPath.get(relQuizPath).content);
+                const counts = Spec.countKnownAnswers(parsedQ);
+                qSum = {
+                  title: (parsedQ.meta && parsedQ.meta.title) || '',
+                  graded: Boolean((parsedQ.meta && parsedQ.meta.graded) || counts.known > 0),
+                  questionCount: Array.isArray(parsedQ.questions) ? parsedQ.questions.length : 0,
+                  knownAnswers: counts.known,
+                  totalGradable: counts.total
+                };
+              } catch (_) {}
+            }
+
+            const onDiskOrText = validDiskPaths.has(relQuizPath) || textFileByPath.has(relQuizPath);
+            if (qSum || onDiskOrText) restoredQuizzes++;
+            const prevReg = registry[formId];
+            const isGraded = Boolean((prevReg && prevReg.graded) || (qSum && qSum.graded));
+            if (isGraded) restoredGradedQuizzes++;
+
+            const statusVal =
+              (prevReg && prevReg.status === 'archived') || onDiskOrText || asset.status === 'archived'
+                ? 'archived'
+                : (asset.status || 'pending');
+
+            const nextEntry = Object.assign({}, prevReg || {}, {
+              formId: formId,
+              courseId: courseId,
+              courseTitle: rawMerged.title || courseId,
+              moduleId: mod.id,
+              moduleTitle: mod.title || mod.id,
+              lessonId: lesson.id,
+              lessonTitle: lesson.title || lesson.id,
+              quizFile: qFile,
+              externalUrl: asset.externalUrl,
+              isFeedback: Boolean(
+                (prevReg && prevReg.isFeedback) ||
+                Spec.isFeedbackOrSurveyText((qSum && qSum.title) || lesson.title || '')
+              ),
+              status: statusVal,
+              graded: isGraded,
+              questionCount: (qSum && qSum.questionCount) || (prevReg && prevReg.questionCount) || 0,
+              knownAnswers: Math.max((qSum && qSum.knownAnswers) || 0, (prevReg && prevReg.knownAnswers) || 0),
+              totalGradable: (qSum && qSum.totalGradable) || (prevReg && prevReg.totalGradable) || 0,
+              updatedAt: nowIso
+            });
+            registry[formId] = nextEntry;
+            registryChanged = true;
+          }
+        }
+      }
+
+      const idbFilesNow = await idbGetFilesByCourse(courseId);
+      const idbPathsNow = new Set(idbFilesNow.map((f) => f && f.path).filter(Boolean));
+      const finalRec = Spec.reconcileCourseManifest(rawMerged, {
+        diskPaths: validDiskPaths,
+        idbPaths: idbPathsNow,
+        verifyDisk: validDiskPaths.size > 0 || allScannedPaths.size > 0
+      });
+
+      await idbPut(STORE_COURSES, {
+        id: courseId,
+        formatVersion: Spec.ARCHIVE_FORMAT_VERSION,
+        manifest: finalRec.manifest,
+        streamsByLesson: streamsByLesson,
+        verifiedDiskPaths: Array.from(validDiskPaths),
+        verifiedDiskSource: source,
+        verifiedDiskAt: nowIso,
+        partFiles: partFiles,
+        updatedAt: nowIso
+      });
+
+      hydratedCount++;
+      restoredLessons += courseLessonsCount;
+      restoredCourseSummaries.push({
+        id: courseId,
+        title: finalRec.manifest.title || courseId,
+        lessonsCount: courseLessonsCount,
+        validVideos: Array.from(validDiskPaths).filter((p) => /\.(mp4|m4v|webm)$/i.test(p)).length,
+        partFiles: partFiles.length
+      });
+    }
+
+    if (registryChanged) {
+      await Spec.storageSet(Spec.STORAGE_KEYS.LINK_REGISTRY, registry);
+    }
+
+    // Zero-click onboarding completion when pre-existing library courses were hydrated!
+    if (opts.autoCompleteOnboarding && hydratedCount > 0 && !settings.archiveSetupComplete) {
+      const nextSettings = Object.assign({}, settings, { archiveSetupComplete: true });
+      if (
+        opts.suggestedArchiveFolder &&
+        (!settings.archiveFolder || settings.archiveFolder === 'Anamnesis')
+      ) {
+        nextSettings.archiveFolder = Spec.sanitizeArchiveFolder(opts.suggestedArchiveFolder);
+      }
+      await Spec.storageSet(Spec.STORAGE_KEYS.SETTINGS, nextSettings);
+    }
+
+    if (hydratedCount > 0 && Spec && Spec.extApi && Spec.extApi.runtime && Spec.extApi.runtime.sendMessage) {
+      try {
+        const p = Spec.extApi.runtime.sendMessage({
+          type: 'LIBRARY_HYDRATED',
+          source: source,
+          coursesCount: hydratedCount,
+          restoredLessons: restoredLessons,
+          restoredValidVideos: restoredValidVideos,
+          restoredQuizzes: restoredQuizzes,
+          restoredGradedQuizzes: restoredGradedQuizzes,
+          partFilesCount: partFilesCount
+        });
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) {}
+    }
+
+    return {
+      ok: true,
+      source: source,
+      coursesCount: hydratedCount,
+      restoredLessons: restoredLessons,
+      restoredValidVideos: restoredValidVideos,
+      restoredQuizzes: restoredQuizzes,
+      restoredGradedQuizzes: restoredGradedQuizzes,
+      partFilesCount: partFilesCount,
+      courses: restoredCourseSummaries
+    };
+  }
+
+  /**
+   * Layer 2 (Standalone / Offline): Inspect Firefox Downloads history for existing
+   * `<archiveFolder>/courses/<slug>/...` files on disk so a fresh install knows
+   * courses already exist even before the Desktop App is opened.
+   */
+  async function scanDownloadsHistoryLibrary(archiveFolder) {
+    const discoveredCourses = [];
+    const unindexedCourses = [];
+    const ext = Spec.extApi;
+    if (!ext || !ext.downloads || !ext.downloads.search) {
+      return { ok: true, discoveredCourses: discoveredCourses, unindexedCourses: unindexedCourses };
+    }
+
+    try {
+      const rootFolder = Spec.sanitizeArchiveFolder(archiveFolder);
+      const coursesSegment = rootFolder + '/courses/';
+      const needle = '/' + coursesSegment;
+      const [completed, indexedCourses] = await Promise.all([
+        ext.downloads.search({ state: 'complete', exists: true }),
+        idbGetAll(STORE_COURSES)
+      ]);
+
+      const indexedIds = new Set((indexedCourses || []).map((c) => c && c.id).filter(Boolean));
+      const bySlug = new Map();
+
+      for (const d of (completed || [])) {
+        if (!d || !d.filename) continue;
+        const norm = String(d.filename).replace(/\\/g, '/');
+        let tail = '';
+        const idx = norm.lastIndexOf(needle);
+        if (idx !== -1) tail = norm.slice(idx + needle.length);
+        else if (norm.startsWith(coursesSegment)) tail = norm.slice(coursesSegment.length);
+        if (!tail) continue;
+
+        const slashIdx = tail.indexOf('/');
+        if (slashIdx <= 0) continue;
+        const slug = Spec.slugify(tail.slice(0, slashIdx), '');
+        const relPath = tail.slice(slashIdx + 1);
+        if (!slug || !relPath || /\.part$/i.test(relPath)) continue;
+
+        let bucket = bySlug.get(slug);
+        if (!bucket) {
+          bucket = {
+            id: slug,
+            filesCount: 0,
+            validVideos: 0,
+            quizzes: 0,
+            lessons: 0,
+            hasCourseJson: false
+          };
+          bySlug.set(slug, bucket);
+        }
+        bucket.filesCount++;
+        if (relPath === 'course.json') bucket.hasCourseJson = true;
+        else if (/(?:^|\/)lesson\.md$/i.test(relPath)) bucket.lessons++;
+        else if (/(?:^|\/)quiz\.json$|\.quiz\.json$/i.test(relPath)) bucket.quizzes++;
+        else if (/\.(mp4|m4v|webm)$/i.test(relPath)) {
+          if (Number(d.fileSize || d.bytesReceived || 0) >= MIN_VALID_VIDEO_BYTES) {
+            bucket.validVideos++;
+          }
+        }
+      }
+
+      for (const bucket of bySlug.values()) {
+        discoveredCourses.push(bucket);
+        if (!indexedIds.has(bucket.id)) {
+          unindexedCourses.push(bucket);
+        }
+      }
+      discoveredCourses.sort((a, b) => a.id.localeCompare(b.id));
+      unindexedCourses.sort((a, b) => a.id.localeCompare(b.id));
+    } catch (_) {}
+
+    return { ok: true, discoveredCourses: discoveredCourses, unindexedCourses: unindexedCourses };
+  }
+
+  /**
+   * Look up an existing archived/hydrated course in `STORE_COURSES` matching a
+   * Thinkific course slug or page URL so saving/scanning reuses the exact
+   * on-disk folder layout instead of creating duplicate modules or course folders.
+   */
+  async function findExistingCourseForPage(msg) {
+    let all = await idbGetAll(STORE_COURSES);
+    if (!all || all.length === 0) {
+      await hydrateArchiveLibrary({ reason: 'course-lookup' }).catch(() => null);
+      all = await idbGetAll(STORE_COURSES);
+    }
+    if (!all || all.length === 0) {
+      return { ok: true, course: null };
+    }
+
+    const rawSlug = msg && msg.courseSlug ? String(msg.courseSlug) : '';
+    const targetSlug = rawSlug ? Spec.slugify(rawSlug, '') : '';
+    const rawPageUrl = msg && msg.pageUrl ? String(msg.pageUrl) : '';
+    const normPageUrl = rawPageUrl.split('?')[0].replace(/\/+$/, '').toLowerCase();
+    const contentMatch = normPageUrl.match(
+      /\/(?:lessons|quizzes|pdfs|downloads|surveys|multimedia|assignments|texts|discussions)\/(\d+)/i
+    );
+    const pageContentId = contentMatch ? contentMatch[1] : '';
+
+    let pageTakePrefix = '';
+    try {
+      if (rawPageUrl) {
+        const u = new URL(rawPageUrl);
+        const takeM = u.pathname.match(/^(\/courses\/take\/[^/?#]+)/i);
+        if (takeM) pageTakePrefix = (u.origin + takeM[1]).toLowerCase();
+      }
+    } catch (_) {}
+
+    // 1. Exact course slug match
+    if (targetSlug) {
+      const exact = all.find((rec) => {
+        if (!rec) return false;
+        const mId = rec.manifest && rec.manifest.id ? Spec.slugify(rec.manifest.id, '') : '';
+        return Spec.slugify(rec.id || '', '') === targetSlug || mId === targetSlug;
+      });
+      if (exact) return { ok: true, course: exact };
+    }
+
+    // 2. Lesson sourceUrl or Thinkific numeric content ID match
+    if (normPageUrl || pageContentId) {
+      for (const rec of all) {
+        const mods = rec && rec.manifest && Array.isArray(rec.manifest.modules) ? rec.manifest.modules : [];
+        for (const mod of mods) {
+          for (const l of (mod.lessons || [])) {
+            const lUrl = String((l && l.sourceUrl) || '').split('?')[0].replace(/\/+$/, '').toLowerCase();
+            if (!lUrl) continue;
+            if (normPageUrl && lUrl === normPageUrl) return { ok: true, course: rec };
+            if (pageContentId) {
+              const lm = lUrl.match(
+                /\/(?:lessons|quizzes|pdfs|downloads|surveys|multimedia|assignments|texts|discussions)\/(\d+)/i
+              );
+              if (lm && lm[1] === pageContentId) return { ok: true, course: rec };
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Same origin + `/courses/take/<slug>` prefix match
+    if (pageTakePrefix) {
+      const byPrefix = all.find((rec) => {
+        const sUrl = String((rec && rec.manifest && rec.manifest.sourceUrl) || '').toLowerCase();
+        return sUrl && sUrl.startsWith(pageTakePrefix);
+      });
+      if (byPrefix) return { ok: true, course: byPrefix };
+    }
+
+    return { ok: true, course: null };
+  }
+
+  /**
+   * Run Layer 1 (Desktop Bridge Zero-Click Hydration) + Layer 2 (Firefox Downloads
+   * history detection) and cache the scan summary for Popup & Sidebar UIs.
+   */
+  async function hydrateArchiveLibrary(opts) {
+    if (activeHydrationPromise && !(opts && opts.force)) {
+      return activeHydrationPromise;
+    }
+
+    const runner = (async () => {
+      const settings = await Spec.getSettings();
+      const archiveFolder = Spec.sanitizeArchiveFolder(settings.archiveFolder);
+      let desktopConnected = false;
+      let source = 'none';
+      let ingestResult = {
+        coursesCount: 0,
+        restoredLessons: 0,
+        restoredValidVideos: 0,
+        restoredQuizzes: 0,
+        restoredGradedQuizzes: 0,
+        partFilesCount: 0,
+        courses: []
+      };
+
+      if (
+        DesktopBridge &&
+        typeof DesktopBridge.fetchArchiveHydration === 'function' &&
+        (settings.desktopSyncMode || 'auto') !== 'off'
+      ) {
+        const res = await DesktopBridge.fetchArchiveHydration(settings).catch(() => null);
+        if (res && res.ok && Array.isArray(res.courses)) {
+          desktopConnected = true;
+          source = 'desktop';
+          lastDesktopStatus = {
+            connected: true,
+            channel: res.channel || 'http',
+            archiveRoot: res.archiveRoot || '',
+            checkedAt: new Date().toISOString()
+          };
+          if (res.courses.length > 0) {
+            ingestResult = await ingestHydratedCourses(res.courses, {
+              source: 'desktop',
+              suggestedArchiveFolder: res.suggestedArchiveFolder,
+              autoCompleteOnboarding: true
+            });
+          }
+        }
+      }
+
+      const historyScan = await scanDownloadsHistoryLibrary(archiveFolder);
+      if (!desktopConnected && historyScan.unindexedCourses.length > 0) {
+        source = 'downloads-history';
+      }
+
+      const state = {
+        ok: true,
+        source: source,
+        desktopConnected: desktopConnected,
+        hydratedCount: ingestResult.coursesCount,
+        restoredLessons: ingestResult.restoredLessons,
+        restoredValidVideos: ingestResult.restoredValidVideos,
+        restoredQuizzes: ingestResult.restoredQuizzes,
+        restoredGradedQuizzes: ingestResult.restoredGradedQuizzes,
+        partFilesCount: ingestResult.partFilesCount,
+        discoveredCourses: historyScan.discoveredCourses,
+        unindexedCourses: historyScan.unindexedCourses,
+        checkedAt: new Date().toISOString()
+      };
+      await Spec.storageSet(LIBRARY_SCAN_STORAGE_KEY, state);
+      return state;
+    })();
+
+    activeHydrationPromise = runner;
+    try {
+      return await runner;
+    } finally {
+      if (activeHydrationPromise === runner) {
+        activeHydrationPromise = null;
+      }
+    }
+  }
 
   /**
    * Save a batch of course metadata, files, direct media downloads, and Google Form
@@ -1023,20 +1728,49 @@
         } catch (_) {}
       }
 
-      // 3. Direct URL downloads (non-DRM .mp4 videos, cross-origin PDFs/images, course-level branding)
-      //    Smart resume: skip any video/file that ALREADY exists on disk in this course folder!
+      // 3. Direct URL downloads:
+      //    - Images & PDFs download immediately (lightweight).
+      //    - Videos (`kind === 'video'`) go through our bounded-concurrency Video Download Queue
+      //      (max 2 concurrent, .part/stub cleanup, and automatic Wistia re-resolve retries!).
       const directList = Array.isArray(msg.directDownloads) ? msg.directDownloads : [];
+      const nonVideoDownloads = [];
+      const videoQueueItems = [];
       for (const item of directList) {
         if (!item || !item.url || !item.path) continue;
+        if (item.kind === 'video') {
+          const alreadyValidOnDisk = Boolean(
+            !msg.singleLesson && preflight.verifyDisk && preflight.diskPaths.has(item.path)
+          );
+          if (!alreadyValidOnDisk) {
+            videoQueueItems.push({
+              archiveFolder: archiveFolder,
+              courseId: courseId,
+              path: item.path,
+              url: item.url,
+              wistiaId: item.wistiaId || '',
+              force: Boolean(msg.singleLesson),
+              attempt: 0,
+              needsResolve: false
+            });
+          }
+        } else {
+          nonVideoDownloads.push(item);
+        }
+      }
+
+      for (const item of nonVideoDownloads) {
         // Skip re-downloading course-level assets (logo, cover, banner) once already archived
         if (isAlreadySavedCourseAsset(item.path, item.url, item.courseLevel)) continue;
-        // Skip re-downloading videos/PDFs/images already present on disk from a previous run
-        if (preflight.verifyDisk && preflight.diskPaths.has(item.path)) continue;
+        // Skip re-downloading PDFs/images already present on disk from a previous run
+        if (!msg.singleLesson && preflight.verifyDisk && preflight.diskPaths.has(item.path)) continue;
         try {
           await downloadDirectUrlToArchiveDisk(archiveFolder, courseId, item.path, item.url);
-          // Polite stagger so Firefox never drops back-to-back downloads
-          await new Promise((r) => setTimeout(r, item.kind === 'video' ? 250 : 80));
+          await new Promise((r) => setTimeout(r, 80));
         } catch (_) {}
+      }
+
+      if (videoQueueItems.length > 0) {
+        enqueueVideoDownloads(videoQueueItems);
       }
     }
 
@@ -2175,7 +2909,216 @@
     });
   }
 
-  /** Queue non-DRM MP4 downloads for every captured video lesson in an archived course. */
+  /** Queue non-DRM MP4 downloads via our bounded-concurrency queue + broken-file cleanup. */
+  const videoDownloadQueue = [];
+  const activeVideoDownloads = new Map(); // downloadId -> queueItem
+  let videoQueueCancelled = false;
+  let videoQueuePumping = false;
+  let videoQueueStats = { total: 0, completed: 0, failed: 0 };
+
+  function syncVideoQueueJobUi() {
+    if (!activeDownloadJob || !activeDownloadJob.active) return;
+    const total = Math.max(1, videoQueueStats.total);
+    const done = videoQueueStats.completed + videoQueueStats.failed;
+    const pct = Math.max(5, Math.min(99, Math.round((done / total) * 100)));
+    updateDownloadJob({
+      current: done,
+      total: total,
+      percent: pct,
+      waitingForVideos: true,
+      statusText:
+        'Downloading videos (' + done + '/' + total + ' done, ' +
+        activeVideoDownloads.size + ' active, max ' + VIDEO_MAX_CONCURRENT + ')...'
+    });
+  }
+
+  function finishPendingVideoJobIfDrained() {
+    if (videoQueuePumping || videoDownloadQueue.length > 0 || activeVideoDownloads.size > 0) return;
+    if (activeDownloadJob && activeDownloadJob.active && activeDownloadJob.waitingForVideos) {
+      const baseText = activeDownloadJob.pendingVideoBaseResult
+        ? activeDownloadJob.pendingVideoBaseResult + ' '
+        : '';
+      const summary =
+        baseText +
+        'Videos complete: ' + videoQueueStats.completed + '/' + videoQueueStats.total + ' saved' +
+        (videoQueueStats.failed ? ' (' + videoQueueStats.failed + ' failed after retries).' : '.');
+      finishDownloadJob(summary, false);
+    }
+    videoQueueStats = { total: 0, completed: 0, failed: 0 };
+  }
+
+  function enqueueVideoDownloads(items) {
+    if (!Array.isArray(items) || items.length === 0) return 0;
+    videoQueueCancelled = false;
+    if (videoDownloadQueue.length === 0 && activeVideoDownloads.size === 0) {
+      videoQueueStats = { total: 0, completed: 0, failed: 0 };
+    }
+    const pendingPaths = new Set(videoDownloadQueue.map((x) => x.courseId + '/' + x.path));
+    for (const activeItem of activeVideoDownloads.values()) {
+      pendingPaths.add(activeItem.courseId + '/' + activeItem.path);
+    }
+    let added = 0;
+    for (const raw of items) {
+      if (!raw || !raw.path || (!raw.url && !raw.wistiaId)) continue;
+      const key = raw.courseId + '/' + raw.path;
+      if (pendingPaths.has(key)) continue;
+      pendingPaths.add(key);
+      videoDownloadQueue.push(Object.assign({ attempt: 0, needsResolve: false }, raw));
+      videoQueueStats.total++;
+      added++;
+    }
+    if (added > 0) {
+      syncVideoQueueJobUi();
+      pumpVideoDownloadQueue().catch(() => {});
+    }
+    return added;
+  }
+
+  async function pumpVideoDownloadQueue() {
+    if (videoQueuePumping) return;
+    videoQueuePumping = true;
+    try {
+      while (
+        !videoQueueCancelled &&
+        activeVideoDownloads.size < VIDEO_MAX_CONCURRENT &&
+        videoDownloadQueue.length > 0
+      ) {
+        const item = videoDownloadQueue.shift();
+        if (!item) continue;
+
+        try {
+          await cleanupDownloadEntriesForPath(item.archiveFolder, item.courseId, item.path);
+
+          let targetUrl = item.url;
+          if ((item.needsResolve || !targetUrl) && item.wistiaId) {
+            const resolved = await resolveWistiaMedia(item.wistiaId);
+            if (resolved && resolved.ok && resolved.mp4Url) {
+              targetUrl = resolved.mp4Url;
+              item.url = targetUrl;
+            }
+          }
+
+          if (!targetUrl) {
+            videoQueueStats.failed++;
+            continue;
+          }
+
+          const downloadId = await downloadDirectUrlToArchiveDisk(
+            item.archiveFolder,
+            item.courseId,
+            item.path,
+            targetUrl
+          );
+          if (videoQueueCancelled) {
+            await cleanupDownloadIds([downloadId]);
+            continue;
+          }
+          item.downloadId = downloadId;
+          activeVideoDownloads.set(downloadId, item);
+          syncVideoQueueJobUi();
+          await new Promise((r) => setTimeout(r, 150));
+        } catch (_) {
+          if (!videoQueueCancelled && item.attempt < VIDEO_MAX_RETRIES) {
+            item.attempt++;
+            item.needsResolve = Boolean(item.wistiaId);
+            setTimeout(() => {
+              if (!videoQueueCancelled) {
+                videoDownloadQueue.push(item);
+                pumpVideoDownloadQueue().catch(() => {});
+              }
+            }, 1500 * item.attempt);
+          } else {
+            videoQueueStats.failed++;
+          }
+        }
+      }
+    } finally {
+      videoQueuePumping = false;
+      finishPendingVideoJobIfDrained();
+    }
+  }
+
+  async function cancelVideoDownloadQueue() {
+    videoQueueCancelled = true;
+    videoDownloadQueue.length = 0;
+    const ext = Spec.extApi;
+    const activeIds = Array.from(activeVideoDownloads.keys());
+    activeVideoDownloads.clear();
+    for (const id of activeIds) {
+      if (ext && ext.downloads && ext.downloads.cancel) {
+        await ext.downloads.cancel(id).catch(() => {});
+      }
+      await cleanupDownloadIds([id]);
+    }
+    videoQueueStats = { total: 0, completed: 0, failed: 0 };
+  }
+
+  if (Spec && Spec.extApi && Spec.extApi.downloads && Spec.extApi.downloads.onChanged) {
+    Spec.extApi.downloads.onChanged.addListener((delta) => {
+      if (!delta || delta.id == null || !activeVideoDownloads.has(delta.id)) return;
+      const item = activeVideoDownloads.get(delta.id);
+      if (!delta.state || !delta.state.current) return;
+      const nextState = delta.state.current;
+
+      if (nextState === 'complete') {
+        activeVideoDownloads.delete(delta.id);
+        (async () => {
+          let isValidVideo = true;
+          try {
+            const found = await Spec.extApi.downloads.search({ id: delta.id });
+            const info = found && found[0];
+            if (info && Number(info.fileSize || info.bytesReceived || 0) < MIN_VALID_VIDEO_BYTES) {
+              isValidVideo = false;
+            }
+          } catch (_) {}
+
+          if (isValidVideo) {
+            videoQueueStats.completed++;
+            syncVideoQueueJobUi();
+            pumpVideoDownloadQueue().catch(() => {});
+            return;
+          }
+
+          await cleanupDownloadIds([delta.id]);
+          if (!videoQueueCancelled && item.attempt < VIDEO_MAX_RETRIES) {
+            item.attempt++;
+            item.needsResolve = Boolean(item.wistiaId);
+            setTimeout(() => {
+              if (!videoQueueCancelled) {
+                videoDownloadQueue.push(item);
+                pumpVideoDownloadQueue().catch(() => {});
+              }
+            }, 1500 * item.attempt);
+          } else {
+            videoQueueStats.failed++;
+            syncVideoQueueJobUi();
+            pumpVideoDownloadQueue().catch(() => {});
+          }
+        })().catch(() => {});
+      } else if (nextState === 'interrupted') {
+        activeVideoDownloads.delete(delta.id);
+        (async () => {
+          await cleanupDownloadIds([delta.id]);
+          if (!videoQueueCancelled && item.attempt < VIDEO_MAX_RETRIES) {
+            item.attempt++;
+            item.needsResolve = Boolean(item.wistiaId);
+            setTimeout(() => {
+              if (!videoQueueCancelled) {
+                videoDownloadQueue.push(item);
+                pumpVideoDownloadQueue().catch(() => {});
+              }
+            }, 1500 * item.attempt);
+          } else {
+            videoQueueStats.failed++;
+            syncVideoQueueJobUi();
+            pumpVideoDownloadQueue().catch(() => {});
+          }
+        })().catch(() => {});
+      }
+    });
+  }
+
+  /** Repair broken/missing non-DRM MP4 downloads for an archived course (cleans .part & stubs first!). */
   async function downloadCourseVideos(courseId) {
     const settings = await Spec.getSettings();
     const archiveFolder = Spec.sanitizeArchiveFolder(settings.archiveFolder);
@@ -2184,13 +3127,21 @@
     if (!record || !record.manifest) {
       return { ok: false, error: 'Course not found' };
     }
-    let started = 0;
+
+    // Clean up any leftover `.part`, interrupted, or 0-byte downloads first
+    const cleanedBroken =
+      (await cleanupDownloadIds(preflight.interruptedDownloadIds || [])) +
+      (await cleanupDownloadIds(preflight.corruptDownloadIds || []));
+
     let skippedDrm = 0;
     let skippedNoMp4 = 0;
+    let skippedValid = 0;
+    const itemsToQueue = [];
 
     for (const mod of (record.manifest.modules || [])) {
       for (const lesson of (mod.lessons || [])) {
         const key = mod.id + '/' + lesson.id;
+        const relVideoPath = key + '/video.mp4';
         const streams = (record.streamsByLesson && record.streamsByLesson[key]) || [];
         const videoAsset = (lesson.assets || []).find((a) => a.type === 'video');
 
@@ -2199,38 +3150,66 @@
           continue;
         }
 
-        let mp4Stream = streams.find((s) => s.kind === 'mp4' && !s.drmProtected);
-        if (!mp4Stream) {
-          const wistiaStream = streams.find((s) => s.wistiaId);
-          if (wistiaStream) {
-            const resolved = await resolveWistiaMedia(wistiaStream.wistiaId);
-            if (resolved && resolved.ok && resolved.mp4Url) {
-              mp4Stream = { url: resolved.mp4Url, kind: 'mp4' };
-            }
+        // Skip only if a VALID (>= 100 KB) video file already exists on disk!
+        if (preflight.verifyDisk && preflight.diskPaths.has(relVideoPath)) {
+          skippedValid++;
+          continue;
+        }
+
+        const wistiaStream =
+          streams.find((s) => s.wistiaId) ||
+          ((videoAsset && Array.isArray(videoAsset.streams)) ? videoAsset.streams.find((s) => s.wistiaId) : null);
+        const mp4Stream =
+          streams.find((s) => s.kind === 'mp4' && !s.drmProtected) ||
+          ((videoAsset && Array.isArray(videoAsset.streams)) ? videoAsset.streams.find((s) => s.kind === 'mp4' && !s.drmProtected) : null);
+
+        let freshUrl = mp4Stream ? mp4Stream.url : '';
+        if (wistiaStream && wistiaStream.wistiaId) {
+          const resolved = await resolveWistiaMedia(wistiaStream.wistiaId);
+          if (resolved && resolved.ok && resolved.mp4Url) {
+            freshUrl = resolved.mp4Url;
           }
         }
 
-        if (!mp4Stream || !mp4Stream.url) {
+        if (!freshUrl && !(wistiaStream && wistiaStream.wistiaId)) {
           if (videoAsset) skippedNoMp4++;
           continue;
         }
 
-        try {
-          await downloadDirectUrlToArchiveDisk(
-            archiveFolder,
-            record.manifest.id,
-            mod.id + '/' + lesson.id + '/video.mp4',
-            mp4Stream.url
-          );
-          started++;
-          await new Promise((r) => setTimeout(r, 350));
-        } catch (_) {
-          skippedNoMp4++;
-        }
+        itemsToQueue.push({
+          archiveFolder: archiveFolder,
+          courseId: record.manifest.id,
+          path: relVideoPath,
+          url: freshUrl,
+          wistiaId: wistiaStream ? wistiaStream.wistiaId : '',
+          force: true,
+          attempt: 0,
+          needsResolve: !freshUrl && Boolean(wistiaStream && wistiaStream.wistiaId)
+        });
       }
     }
 
-    return { ok: true, started: started, skippedDrm: skippedDrm, skippedNoMp4: skippedNoMp4 };
+    if (itemsToQueue.length > 0) {
+      if (!activeDownloadJob || !activeDownloadJob.active) {
+        startDownloadJob({
+          kind: 'videos',
+          courseTitle: record.manifest.title || courseId,
+          label: 'Downloading missing videos...',
+          total: itemsToQueue.length,
+          statusText: 'Starting video repair queue...'
+        });
+      }
+      enqueueVideoDownloads(itemsToQueue);
+    }
+
+    return {
+      ok: true,
+      started: itemsToQueue.length,
+      skippedValid: skippedValid,
+      cleanedBroken: cleanedBroken,
+      skippedDrm: skippedDrm,
+      skippedNoMp4: skippedNoMp4
+    };
   }
 
   /**
@@ -2795,6 +3774,8 @@
           return handleAsync(listCoursesSummary().then((courses) => ({ ok: true, courses: courses })));
         case 'GET_COURSE':
           return handleAsync(idbGet(STORE_COURSES, msg.courseId).then((rec) => ({ ok: true, course: rec })));
+        case 'FIND_EXISTING_COURSE_FOR_URL':
+          return handleAsync(findExistingCourseForPage(msg));
         case 'DELETE_COURSE':
           return handleAsync(
             idbDeleteCourse(msg.courseId).then(async () => {
@@ -2901,7 +3882,14 @@
           return false;
         }
         case 'FINISH_DOWNLOAD_JOB': {
-          finishDownloadJob(msg.resultText, Boolean(msg.isError));
+          if (!msg.isError && (videoQueuePumping || videoDownloadQueue.length > 0 || activeVideoDownloads.size > 0)) {
+            if (activeDownloadJob && activeDownloadJob.active) {
+              activeDownloadJob.pendingVideoBaseResult = msg.resultText || '';
+              syncVideoQueueJobUi();
+            }
+          } else {
+            finishDownloadJob(msg.resultText, Boolean(msg.isError));
+          }
           sendResponse({ ok: true, job: activeDownloadJob });
           return false;
         }
@@ -2915,7 +3903,9 @@
                   await Spec.extApi.tabs.sendMessage(targetTabId, { type: 'THINKIFIC_CANCEL_SCAN' });
                 } catch (_) {}
               }
-              // 2. Drain queued Google Forms auto-progress tabs too
+              // 2. Cancel queued/active video downloads & clean up `.part` stubs
+              await cancelVideoDownloadQueue();
+              // 3. Drain queued Google Forms auto-progress tabs too
               pendingAutoProgressQueue.length = 0;
               const activeJobs = new Set(autoProgressTabs.values());
               for (const j of activeJobs) {
@@ -2933,9 +3923,68 @@
           return handleAsync(getTrackedSites().then((sites) => ({ ok: true, trackedSites: sites })));
         case 'SET_SITE_TRACKING':
           return handleAsync(setSiteTracking(msg.origin, Boolean(msg.enabled)));
+        case 'HYDRATE_ARCHIVE_LIBRARY':
+          return handleAsync(hydrateArchiveLibrary({ force: true, reason: msg.reason || 'manual' }));
+        case 'GET_LIBRARY_SCAN_STATE':
+          return handleAsync(
+            (async () => {
+              const settings = await Spec.getSettings();
+              const cached = await Spec.storageGet(LIBRARY_SCAN_STORAGE_KEY);
+              const historyScan = await scanDownloadsHistoryLibrary(settings.archiveFolder);
+              return Object.assign({}, cached || {}, {
+                ok: true,
+                discoveredCourses: historyScan.discoveredCourses,
+                unindexedCourses: historyScan.unindexedCourses
+              });
+            })()
+          );
+        case 'IMPORT_LOCAL_LIBRARY_COURSES':
+          return handleAsync(
+            ingestHydratedCourses(msg.courses || [], {
+              source: 'folder-import',
+              suggestedArchiveFolder: msg.suggestedArchiveFolder,
+              autoCompleteOnboarding: true
+            }).then(async (res) => {
+              const settings = await Spec.getSettings();
+              const historyScan = await scanDownloadsHistoryLibrary(settings.archiveFolder);
+              await Spec.storageSet(LIBRARY_SCAN_STORAGE_KEY, {
+                ok: true,
+                source: 'folder-import',
+                desktopConnected: Boolean(lastDesktopStatus && lastDesktopStatus.connected),
+                hydratedCount: res.coursesCount,
+                discoveredCourses: historyScan.discoveredCourses,
+                unindexedCourses: historyScan.unindexedCourses,
+                checkedAt: new Date().toISOString()
+              });
+              return res;
+            })
+          );
         default:
           return false;
       }
     });
   }
+
+  // Zero-click fresh-install hydration hooks
+  if (Spec && Spec.extApi && Spec.extApi.runtime) {
+    if (Spec.extApi.runtime.onInstalled) {
+      Spec.extApi.runtime.onInstalled.addListener(() => {
+        hydrateArchiveLibrary({ reason: 'onInstalled' }).catch(() => {});
+      });
+    }
+    if (Spec.extApi.runtime.onStartup) {
+      Spec.extApi.runtime.onStartup.addListener(() => {
+        hydrateArchiveLibrary({ reason: 'onStartup' }).catch(() => {});
+      });
+    }
+  }
+
+  // Gentle auto-hydrate if background script initializes with an empty course store
+  idbGetAll(STORE_COURSES)
+    .then((existing) => {
+      if (!existing || existing.length === 0) {
+        return hydrateArchiveLibrary({ reason: 'empty-store-init' });
+      }
+    })
+    .catch(() => {});
 })();

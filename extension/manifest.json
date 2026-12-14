@@ -37,7 +37,8 @@
     "https://docs.google.com/forms/*",
     "https://forms.gle/*",
     "https://fast.wistia.com/*",
-    "https://fast.wistia.net/*"
+    "https://fast.wistia.net/*",
+    "http://127.0.0.1:47291/*"
   ],
   "optional_host_permissions": [
     "https://*/*",

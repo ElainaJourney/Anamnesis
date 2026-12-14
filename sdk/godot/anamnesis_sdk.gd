@@ -71,6 +71,9 @@ signal social_post_created(post: Dictionary)
 ## and due FSRS flashcards/quiz items for 3D Course Screens & Hex Totems.
 signal study_data_loaded(courses: Array, cards: Array)
 
+## Emitted after `fetch_plugins()` returns installed & available on-demand tool plugins.
+signal plugins_loaded(installed_plugins: Array, catalog: Array)
+
 ## Emitted after `record_learning_event()` is persisted to `state/events.jsonl`.
 signal event_recorded(accepted_ids: Array)
 
@@ -176,6 +179,16 @@ func create_social_post(channel: String, text: String, udc_code: String = "") ->
 	_send_json_request("/api/v1/social/posts", HTTPClient.METHOD_POST, body, func(data: Dictionary) -> void:
 		var post: Dictionary = data.get("post", {})
 		social_post_created.emit(post)
+	)
+
+
+## Fetch installed & available on-demand tool plugins (`SPEC.md` Section 9).
+func fetch_plugins() -> void:
+	_send_json_request("/api/v1/plugins", HTTPClient.METHOD_GET, {}, func(data: Dictionary) -> void:
+		var reg: Dictionary = data.get("registry", {})
+		var installed_list: Array = reg.get("installed", [])
+		var catalog_list: Array = reg.get("catalog", [])
+		plugins_loaded.emit(installed_list, catalog_list)
 	)
 
 

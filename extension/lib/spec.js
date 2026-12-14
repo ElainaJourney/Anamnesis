@@ -493,6 +493,47 @@
       });
     }
 
+    // 1B. Auto-heal synthetic ghost modules (e.g., stray `27_Module_27` or `01_Course_Lessons`
+    //     created by an earlier DOM fallback) by folding duplicate lessons back into the real module
+    const isGhostModuleId = (id) =>
+      /^\d+_Module_\d+$/i.test(String(id || '')) ||
+      /^01_(?:Lessons|Course_Lessons)$/i.test(String(id || ''));
+
+    const realLessonsByKey = new Map();
+    (clone.modules || []).forEach((mod) => {
+      if (!mod || isGhostModuleId(mod.id)) return;
+      (mod.lessons || []).forEach((lesson) => {
+        if (!lesson) return;
+        const idKey = lessonIdentityKey(lesson);
+        if (idKey && !realLessonsByKey.has(idKey)) {
+          realLessonsByKey.set(idKey, { mod: mod, lesson: lesson });
+        }
+      });
+    });
+
+    if (realLessonsByKey.size > 0) {
+      clone.modules = (clone.modules || []).filter((mod) => {
+        if (!mod || !isGhostModuleId(mod.id)) return true;
+        const remaining = [];
+        (mod.lessons || []).forEach((lesson) => {
+          if (!lesson) return;
+          const idKey = lessonIdentityKey(lesson);
+          const realTarget = idKey ? realLessonsByKey.get(idKey) : null;
+          if (!realTarget) {
+            remaining.push(lesson);
+            return;
+          }
+          stats.mergedDuplicateLessons++;
+          remappedLessonKeys[mod.id + '/' + lesson.id] =
+            realTarget.mod.id + '/' + realTarget.lesson.id;
+          realTarget.lesson.sourceUrl = realTarget.lesson.sourceUrl || lesson.sourceUrl;
+          realTarget.lesson.assets = (realTarget.lesson.assets || []).concat(lesson.assets || []);
+        });
+        mod.lessons = remaining;
+        return remaining.length > 0;
+      });
+    }
+
     // 2. Reconcile every module & lesson
     clone.modules = (clone.modules || []).map((mod) => {
       const dedupedLessons = [];

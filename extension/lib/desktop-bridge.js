@@ -100,11 +100,12 @@
     }
   }
 
-  /** Send a request to the optional localhost Companion HTTP API with a tight timeout. */
-  async function sendLocalHttp(baseUrl, path, method, bodyObj) {
+  /** Send a request to the optional localhost Companion HTTP API with a configurable timeout. */
+  async function sendLocalHttp(baseUrl, path, method, bodyObj, timeoutMs) {
     const safeBase = sanitizeLoopbackBaseUrl(baseUrl);
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+    const ms = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 3000;
+    const timer = controller ? setTimeout(() => controller.abort(), ms) : null;
 
     try {
       const init = {
@@ -263,6 +264,28 @@
     return { ok: false, error: 'Desktop app offline' };
   }
 
+  /** Pull full on-disk course archive snapshot from Desktop Companion Bridge (`GET /api/v1/archive/hydrate`). */
+  async function fetchArchiveHydration(settings, opts) {
+    const s = settings || {};
+    const mode = s.desktopSyncMode || 'auto';
+    if (mode === 'off') {
+      return { ok: false, connected: false, channel: 'off' };
+    }
+    if (mode === 'native') {
+      return { ok: false, connected: false, channel: 'native' };
+    }
+    const o = opts || {};
+    const params = [];
+    if (o.course) params.push('course=' + encodeURIComponent(String(o.course)));
+    if (o.metadataOnly) params.push('metadataOnly=1');
+    const path = '/api/v1/archive/hydrate' + (params.length ? '?' + params.join('&') : '');
+    const httpRes = await sendLocalHttp(s.desktopBridgeUrl, path, 'GET', undefined, 12000);
+    if (httpRes && httpRes.ok && Array.isArray(httpRes.courses)) {
+      return Object.assign({ ok: true, connected: true, channel: 'http' }, httpRes);
+    }
+    return { ok: false, connected: false, channel: 'offline', error: httpRes && httpRes.error };
+  }
+
   const AnamnesisDesktopBridge = {
     PROTOCOL_VERSION: PROTOCOL_VERSION,
     NATIVE_HOST_ID: NATIVE_HOST_ID,
@@ -273,6 +296,7 @@
     pingDesktop: pingDesktop,
     pushEvents: pushEvents,
     fetchSidebarSnapshot: fetchSidebarSnapshot,
+    fetchArchiveHydration: fetchArchiveHydration,
     sendFriendCheer: sendFriendCheer
   };
 

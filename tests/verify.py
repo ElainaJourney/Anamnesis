@@ -46,6 +46,7 @@ def test_manifest_and_amo():
 
     for hp in m.get("host_permissions", []):
         assert "<all_urls>" not in hp and hp != "*://*/*", f"Invasive host permission: {hp}"
+    assert "http://127.0.0.1:47291/*" in m.get("host_permissions", []), "Missing loopback bridge host permission"
 
     for perm in ["storage", "activeTab", "scripting", "downloads"]:
         assert perm in m["permissions"], f"Missing permission: {perm}"
@@ -53,6 +54,9 @@ def test_manifest_and_amo():
     referenced = [
         m["action"]["default_popup"],
         m["sidebar_action"]["default_panel"],
+        "import/import.html",
+        "import/import.css",
+        "import/import.js",
         *m["icons"].values(),
         *m["action"]["default_icon"].values(),
         *m["sidebar_action"]["default_icon"].values(),
@@ -81,7 +85,7 @@ def test_all_js_syntax():
 
 
 def test_popup_csp():
-    for rel in ["popup/popup.html", "sidebar/sidebar.html"]:
+    for rel in ["popup/popup.html", "sidebar/sidebar.html", "import/import.html"]:
         with open(os.path.join(EXT_DIR, rel), "r", encoding="utf-8") as f:
             html = f.read()
         assert not re.search(r"\son[a-z]+\s*=", html, re.I), f"Inline event handler found in {rel}"
@@ -91,7 +95,7 @@ def test_popup_csp():
 def test_firefox_sandbox_globalthis_lookup():
     """Verify content scripts read shared libs from globalThis (not only window),
     because in Firefox content scripts globalThis (sandbox) !== window (Xray)."""
-    for rel in ["adapters/thinkific.js", "adapters/thinkific-tracker.js", "adapters/google-forms.js", "popup/popup.js", "sidebar/sidebar.js"]:
+    for rel in ["adapters/thinkific.js", "adapters/thinkific-tracker.js", "adapters/google-forms.js", "popup/popup.js", "sidebar/sidebar.js", "import/import.js"]:
         with open(os.path.join(EXT_DIR, rel), "r", encoding="utf-8") as f:
             src = f.read()
         assert "globalThis.AnamnesisSpec" in src, f"{rel} must read Spec from globalThis"
@@ -382,6 +386,52 @@ def test_spec_exporter_markdown_parser_in_jsc():
     const healedVideo = healedAssets.find((a) => a.type === 'video');
     assertEq(healedVideo.status, 'expected', 'deleted video on disk reset to expected');
 
+    // 5C-2. Cross-module synthetic ghost module (`27_Module_27`) collapses into owning real module
+    const ghostManifest = Spec.buildCourseManifest({{
+      id: 'german-foundations',
+      title: 'German Foundations',
+      modules: [
+        {{
+          id: '02_M1_Noun_Gender',
+          title: 'M1: Noun Gender',
+          lessons: [{{
+            id: '02_M1_L1_What_is_noun_gender',
+            title: 'M1, L1: What is noun gender?',
+            sourceUrl: 'https://learn.example.com/courses/take/gf/lessons/37123092',
+            assets: [{{ type: 'notes', file: 'lesson.md', status: 'archived' }}]
+          }}]
+        }},
+        {{
+          id: '27_Module_27',
+          title: 'Module 27',
+          lessons: [{{
+            id: '01_Lesson_1',
+            title: 'M1, L1: What is noun gender?',
+            sourceUrl: 'https://learn.example.com/courses/take/gf/lessons/37123092',
+            assets: [{{ type: 'quiz', file: 'quiz_01/quiz.json', sourcePlatform: 'thinkific', status: 'archived' }}]
+          }}]
+        }}
+      ]
+    }});
+    const healedGhost = Spec.reconcileCourseManifest(ghostManifest, {{
+      diskPaths: new Set([
+        '02_M1_Noun_Gender/02_M1_L1_What_is_noun_gender/lesson.md',
+        '02_M1_Noun_Gender/02_M1_L1_What_is_noun_gender/quiz_01/quiz.json'
+      ]),
+      idbPaths: new Set(['02_M1_Noun_Gender/02_M1_L1_What_is_noun_gender/lesson.md']),
+      verifyDisk: true
+    }});
+    assertEq(healedGhost.manifest.modules.length, 1, 'ghost module 27_Module_27 collapsed');
+    assertEq(healedGhost.manifest.modules[0].id, '02_M1_Noun_Gender', 'real module kept');
+    assertEq(
+      healedGhost.remappedLessonKeys['27_Module_27/01_Lesson_1'],
+      '02_M1_Noun_Gender/02_M1_L1_What_is_noun_gender',
+      'ghost lesson key remapped'
+    );
+    if (!healedGhost.manifest.modules[0].lessons[0].assets.some((a) => a.type === 'quiz' && a.status === 'archived')) {{
+      throw new Error('Archived quiz asset from ghost module was not merged back onto real module');
+    }}
+
     // 5D. SPEC v1.1 LearningEvent log, retroactive streaks, and Desktop Bridge protocol tests
     const Ev = globalThis.AnamnesisEvents;
     const Bridge = globalThis.AnamnesisDesktopBridge;
@@ -425,6 +475,9 @@ def test_spec_exporter_markdown_parser_in_jsc():
     assertEq(streak.averageQuizScore, 0.85, 'quiz average');
     assertEq(Bridge.sanitizeLoopbackBaseUrl('https://evil.example.com/steal'), 'http://127.0.0.1:47291', 'bridge enforces loopback only');
     assertEq(Bridge.buildEnvelope('PING').protocolVersion, 1, 'bridge protocol version');
+    if (typeof Bridge.fetchArchiveHydration !== 'function') {{
+      throw new Error('Missing AnamnesisDesktopBridge.fetchArchiveHydration');
+    }}
     const zipBytes = Zip.buildZip([
       {{ name: 'german-a2-mastery/course.json', data: JSON.stringify(course, null, 2) }},
       {{ name: 'german-a2-mastery/01_Noun_Gender/01_Brötchen.md', data: '# Brötchen\\nDas Brötchen ist lecker.\\n' }},

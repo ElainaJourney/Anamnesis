@@ -21,6 +21,9 @@ Numeric prefixes (`01_`, `02_`) guarantee ordering even if `course.json` is omit
     │   ├── logo.png                             # Course player header / school logo
     │   ├── cover.jpg                            # Course card / thumbnail image
     │   └── banner.jpg                           # Optional course banner
+    ├── loci/                                    # Optional curated Loci scenes & lab configs (Anamnesis-native courses)
+    │   ├── 01_workshop.glb                      # Optional custom glTF 2.0 tile scene referenced by `lociJourney`
+    │   └── lab_bevel_workbench.json             # Optional declarative in-world tool workbench definition
     ├── 01_Noun_Gender/                          # Module 1
     │   ├── 01_Why_Gender_Matters/               # Lesson 1 folder (one folder per lesson/webpage)
     │   │   ├── lesson.md                        # Lesson body text, instructor notes & transcript
@@ -217,6 +220,65 @@ Anamnesis intentionally standardizes on the **Universal Decimal Classification (
 * **Visiting Friends, Digital Echoes & The Shared Commons:** Learners can visit one another's personal Libraries (over Level 1 `iroh` P2P / Level 2 Freenet) to explore what friends have built, and step through a portal into a **Shared Commons**—a social hub for studying together, chatting (WebRTC voice/VR), and discovering new courses, decks, and environments to bring back and materialize inside their own *Loci*. Even while studying solo on shared UDC tiles, opted-in peers may shimmer softly as **Digital Echoes** (luminous ghostly silhouettes whose visual clarity reflects **Progress Resonance**—appearing more vivid and solid the closer your progress is along that branch, and more ethereal/translucent the further apart you are).
 * **Single Source of Truth:** The Obsidian World Vault (`world/loci/`) is the canonical source of truth for *Loci* lore. Community-submitted environments and lore entries attach to UDC coordinates; once reviewed and approved into the vault, they become part of the living world and interact with surrounding lore.
 
+### Continuous Terrain, Winding Paths & Cohesive District Grammar
+* **Shared Continuous Heightfield + Bounded Slope Per Hex:** Instead of forcing flat tile borders, every 124 m Mega-Hex samples a single continuous world elevation field (combining macro mountain/canyon waves with gentle rolling hills). Touching hexes read the exact same border heights so terrain stitches with zero seams while steadily rising across multiple hexes into alpine ridges or descending into sheltered valleys. A bounded elevation delta per hex (target `<= 18 m` across 124 m) preserves VR and walking comfort and lets winding paths switchback naturally across hills.
+* **Zero-Seam Heart Transition:** Elevation blends smoothly from `y = 0.0` around the central 3-Hex Trefoil Garden outward across Ring 1, keeping the Heart Library & Garden level while surrounding UDC branches unfold organically into rolling terrain.
+* **Modular Human-Authored Biome Kits (Zero AI):** Community artists author reusable glTF 2.0 (`.glb`) biome pieces—lanterns, trees, bioluminescent flora, stone pavers, and landmarks with grounded **foundation skirts** extending below `y = 0` so buildings seat cleanly on sloped hills without floating corners. Deterministic assembly (seeded by learner ID, UDC branch, and mastery progress) causes each tile to bloom as lessons complete while syncing across P2P/Freenet in a few kilobytes.
+* **Cohesive Multi-Hex Districts & Transition Rules (Adjacency Grammar):** A single UDC subject can naturally span multiple contrasting environments—such as an elevated solarpunk mountain hamlet in one area and a luminous futuristic skyline district deeper along the branch—while enforcing neighbor adjacency rules so mismatched biomes never collide abruptly (`alpine_terrace` ↔ `starlight_meadow` / `skybridge_pass` ↔ `prism_promenade`, weaving natural pass/meadow buffers between rural slopes and urban plazas).
+* **Outer-Ring Canopy Arcologies (Opaque Lattice Vault Cities, Ring 4+):** Much further out along deep UDC branches (`ring >= 4`, keeping the Heart Library and inner rings wide open to the dream sky), clusters of neighboring hexes may form multi-tier covered arcology cities. Instead of sealed shiny glass snowglobes, these use **opaque structural lattice vaults** pierced by massive **circular open-sky oculi** draped in cascading vines framing the cosmic nebula above, with elevated sky-bridges, warm-lit tiered galleries, and calm reflective lotus pools below. Adjacency rules buffer `canopy_arcology` clusters with `skybridge_pass` or `prism_promenade` transitions so they never abut alpine villages or wilderness hollows without a natural threshold.
+
+### Curated Course Journeys (`lociJourney`) & Interactive In-World Labs
+Anamnesis supports both **100% procedural worlds** (for archived third-party courses) and **ordered, hand-crafted journeys with live interactive tool sandboxes** (for courses built natively for Anamnesis, such as Blender modeling workshops or Godot scene/physics courses) using a strict **3-tier tile priority rule**:
+1. **Tier 1 — Course-Curated Ordered Sequence (`course.json -> lociJourney`):** When an Anamnesis-native course defines a `lociJourney` array, those hexes materialize in exact sequential order along the course's UDC branch using bundled `<course>/loci/` `.glb` scenes and interactive **Labs**—while allowing authors to omit `scene` on transitional steps so procedural terrain seamlessly fills any gaps.
+2. **Tier 2 — Community UDC Biome Kit:** When a course omits `lociJourney`, *Loci* falls back to the community-authored Biome Kit registered for the course's UDC classification code.
+3. **Tier 3 — Procedural Rolling Terrain + Neighbor Adjacency Grammar:** Every surrounding hex around a curated path is procedurally sculpted and automatically reads neighboring curated `district` values so surrounding hills and transition buffers (`skybridge_pass`, `starlight_meadow`) stitch seamlessly onto curated tiles.
+
+```json
+"lociJourney": [
+  {
+    "step": 1,
+    "moduleId": "01_Mesh_Fundamentals",
+    "district": "alpine_terrace",
+    "scene": "loci/01_atelier_courtyard.glb",
+    "labs": [
+      {
+        "id": "lab-extrude-bevel",
+        "kind": "blender-mesh-sandbox",
+        "title": "Live Extrude, Loop Cut & Bevel Bench",
+        "anchor": "Workbench_01",
+        "tools": ["extrude", "inset", "bevel", "subdivide"],
+        "concepts": ["3d:blender:bevel", "3d:blender:topology"],
+        "goal": { "minBevelSegments": 2, "targetManifold": true }
+      }
+    ]
+  },
+  {
+    "step": 2,
+    "moduleId": "02_Shaders_And_Materials",
+    "district": "skybridge_pass"
+  },
+  {
+    "step": 3,
+    "moduleId": "03_Godot_Physics_And_Lighting",
+    "district": "prism_promenade",
+    "scene": "loci/03_godot_sandbox_plaza.glb",
+    "labs": [
+      {
+        "id": "lab-scene-physics",
+        "kind": "godot-scene-sandbox",
+        "title": "Live Node Transform, Light & Collider Rig",
+        "anchor": "TestBay_01",
+        "tools": ["gizmo-translate", "gizmo-rotate", "collider-shape", "omni-light", "material-roughness"],
+        "concepts": ["3d:godot:nodes", "3d:godot:physics"]
+      }
+    ]
+  }
+]
+```
+
+* **Built-In Portable In-World Labs (Zero Platform-Split Binaries):** Hands-on 3D tool sandboxes (live mesh manipulators, UV/shader roughness sliders, node transform gizmos, lighting & collider testers, or future domain tools) run using *Loci*'s built-in interactive primitives, declarative JSON rules, or sandboxed WebAssembly so the exact same course folder works across Mac, Windows, Linux, Steam Deck, and VR headsets.
+* **Unified Progress & Clean 2D Degradation:** Completing a curated in-world lab emits a standard `LearningEvent` (`"verb": "completed"`, `"modality": "spatial"`, `"evaluations": [...]`) into `state/events.jsonl`, updating the same streak and FSRS memory graph—while 2D desktop/mobile clients safely ignore `lociJourney` and `labs` without errors.
+
 ---
 
 ## 7. Open Portable Avatars, Accessories & Interconnected P2P Metaverse (`v1.2`)
@@ -287,3 +349,40 @@ To build a truly user-friendly open ecosystem across **2D GUIs**, **3D *Loci***,
   * **Public Feeds:** Hosted serverlessly as signed personal repositories on **Freenet** contracts and mirrored as lightweight text over **Reticulum LXMF** off-grid.
   * **Neighborhood Servers:** Hosted as **River-style Freenet WebAssembly room contracts** (channels, threads, invites, zero hosting bills) with live voice/VR presence handed off directly to **`iroh` QUIC / WebRTC**.
 * **Homes → Reading Nook → Library of Loci:** Personal homes can drop into community Neighborhoods; sitting in a home's Reading Nook transitions seamlessly into the learner's private **Library of Loci** while keeping their **In-World 2D Holo-Tablet** (`Tab` / VR wrist gesture) synced live with the 2D Desktop App.
+
+---
+
+## 9. Modular On-Demand Tool Plugins & Companion Bridges (`v1.2`)
+
+Anamnesis keeps the base installer lightweight and zero-bloat by shipping **zero pre-installed external creative/engineering toolsets**. Tools like Blender, Godot, FreeCAD, Krita, or VSCodium are packaged as portable, shared plugins installed strictly **on demand** (either bundled inside a downloaded course or installed manually by the learner):
+
+### 9.1 Zero-Bloat Layout & Shared Course Dependencies
+```text
+<archiveRoot>/
+├── plugins/                                    # Empty on fresh install; populated only on demand
+│   └── org.anamnesis.tool.blender/
+│       ├── plugin.json                         # Plugin manifest (modes, capabilities, license)
+│       └── anamnesis_blender_bridge.py         # Optional companion add-on for external Blender 4.x
+└── courses/<course-slug>/
+    ├── course.json                             # Declares optional `"requiresPlugins": [...]`
+    └── plugins/<plugin-id>/                    # Optional course-bundled plugin promoted once to root `plugins/`
+```
+* **Course Promotion & Cross-Course Reuse:** When a learner downloads a course carrying `<course>/plugins/<plugin-id>/` or declares `"requiresPlugins": [{ "id": "org.anamnesis.tool.blender", "minVersion": "1.0.0", "optional": false }]`, Anamnesis promotes the plugin once into `<archiveRoot>/plugins/<plugin-id>/`. Other courses reuse that shared installation without duplicating assets, and learners can launch installed plugins **standalone** outside any course.
+* **Two-Mode Hybrid Architecture:**
+  * **`spatial-workbench`:** Native Godot 4 / OpenXR interactive 3D practice benches inside *Loci* (for tactile VR & flat-screen manipulation without platform-split builds).
+  * **`companion-bridge`:** Loopback telemetry & asset hot-reload bridge (`POST http://127.0.0.1:47291/api/v1/plugins/telemetry`) connecting external full-power desktop software (such as Blender, FreeCAD, Krita, or VSCodium) straight to `state/events.jsonl` and `loci-godot/assets/models/`.
+
+### 9.2 1-to-1 Tool Parity & VR Ergonomics Standard
+Every `spatial-workbench` plugin inside *Loci* MUST preserve **1-to-1 muscle memory** with its upstream open-source desktop software so learners can move effortlessly between in-world spatial learning and full external desktop tools:
+* **Identical Mode Hierarchy & Terminology:** Keep upstream mode names and mental models verbatim (e.g., Blender's `Object`, `Edit`, `Sculpt`, and `Texture Paint` modes; `Vertex` / `Edge` / `Face` selection; `Extrude`, `Inset`, `Bevel`, `Loop Cut`, and `Knife`).
+* **Matching Iconography & Toolbar Ordering:** Reuse or faithfully mirror upstream tool icons (honoring upstream open licenses such as GPL/CC-BY-SA where applicable) and preserve the general left-to-right / top-to-bottom ordering of tools so learners recognize every control immediately when opening the desktop app.
+* **Upstream Hotkeys on Flat-Screen + Spatial Ergonomics in VR:** Support upstream keyboard shortcuts on desktop/flat-screen (e.g., `G` Grab, `R` Rotate, `S` Scale, `E` Extrude, `I` Inset, `Ctrl+B` Bevel, `Ctrl+R` Loop Cut, `K` Knife, `Tab` Edit Mode toggle), while adapting spatial layout for VR and handheld controllers (floating curved tool racks, wrist/hand radial palettes, two-handed scale/orbit, and direct tactile grab/pull handles) rather than cramming flat 2D desktop menus into 3D.
+
+### 9.3 Seamless Round-Trip Project File Sharing (Zero Platform Fracture)
+To let projects move seamlessly between *Loci*'s in-world `spatial-workbench` (across PC, Mac, Steam Deck, Quest VR, and mobile) and full external desktop software without splitting mobile vs. desktop builds:
+* **Open Universal Project Bundles:** Because binary desktop formats like `.blend` are tightly coupled to internal C memory structures and specific software versions, `spatial-workbench` plugins save human-readable, cross-platform open project bundles inside `<archiveRoot>/projects/<project-slug>/`:
+  * **3D Modeling (Blender parity):** `<project>.glb` (universal glTF 2.0 mesh, materials, armature, animations) paired with `<project>.modifiers.json` sidecar storing non-destructive modifier stacks (`Mirror`, `Bevel`, `Subdivision`, `Array`, `Solidify`), object collections, pivot origins, and material slot metadata.
+  * **CAD / Parametric (FreeCAD parity):** `<project>.step` + `<project>.glb` preview + `<project>.params.json` sketch/constraint parameters.
+  * **2D / Texture Painting (Krita parity):** `<project>.kra` / layered `.png` textures + `<project>.layers.json`.
+  * **Game / Scene Authoring (Godot parity):** Native `.tscn` / `.gd` / `.tres` text resources directly shareable with desktop Godot.
+* **1-Click Two-Way Companion Sync:** When a learner opens a project on desktop via the `companion-bridge` add-on (e.g., `anamnesis_blender_bridge.py`), the bridge imports `<project>.glb` and reconstructs its non-destructive modifiers, collections, and origins from `<project>.modifiers.json`. Saving in the desktop app updates both the native file (e.g., `.blend`) and the synced `.glb` + sidecar bundle so the exact same project immediately hot-reloads in *Loci* across desktop, handheld, and standalone VR headsets.

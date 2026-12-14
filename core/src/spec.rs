@@ -37,6 +37,8 @@ pub struct CourseManifest {
     #[serde(default)]
     pub concepts: Vec<String>,
     #[serde(default)]
+    pub requires_plugins: Vec<crate::plugins::PluginDependencyRef>,
+    #[serde(default)]
     pub modules: Vec<CourseModule>,
 }
 

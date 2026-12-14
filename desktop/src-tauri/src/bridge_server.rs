@@ -9,7 +9,8 @@
 
 use crate::p2p_iroh::IrohP2pHandle;
 use anamnesis_core::events::{
-    append_events, compute_course_progress, compute_streak_summary, load_events, LearningEvent,
+    append_events, compute_course_progress, compute_streak_summary, load_events, now_iso,
+    EventEvaluation, EventResult, EventTarget, LearningEvent,
 };
 use anamnesis_core::fsrs::derive_card_states;
 use anamnesis_core::loci::load_loci_world;
@@ -17,6 +18,7 @@ use anamnesis_core::network::{
     build_sync_envelope, ingest_sync_envelope, load_network_config, probe_all_transports,
     SyncEnvelope,
 };
+use anamnesis_core::plugins::load_plugin_registry_snapshot;
 use anamnesis_core::social::{
     build_my_profile_card, create_post, default_social_channels, derive_did_key,
     encode_invite_code, load_friends, load_or_create_identity, load_posts, send_cheer,
@@ -59,6 +61,24 @@ struct CreatePostRequest {
     text: String,
     #[serde(default)]
     udc_code: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginTelemetryRequest {
+    plugin_id: String,
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    object_name: String,
+    #[serde(default)]
+    target_path: String,
+    #[serde(default)]
+    course_id: String,
+    #[serde(default)]
+    concepts: Vec<String>,
+    #[serde(default)]
+    duration_sec: Option<u64>,
 }
 
 /// Start the background loopback HTTP bridge on `127.0.0.1:47291`.
@@ -183,6 +203,28 @@ fn handle_bridge_request(
                 // optional friends list (`<archive_root>/state/friends.json`) in one call.
                 (Method::Get, "/api/v1/sidebar") => {
                     let body = build_sidebar_snapshot_json(&current_archive, &current_loci);
+                    (200, body)
+                }
+
+                // Full on-disk course archive hydration for fresh Extension installs & disk reconciliation
+                (Method::Get, "/api/v1/archive/hydrate") => {
+                    let mut course_filter: Option<String> = None;
+                    let mut metadata_only = false;
+                    for kv in query_str.split('&').filter(|s| !s.is_empty()) {
+                        if let Some(raw) = kv.strip_prefix("course=") {
+                            let decoded = decode_query_component(raw);
+                            if !decoded.is_empty() {
+                                course_filter = Some(decoded);
+                            }
+                        } else if let Some(val) = kv.strip_prefix("metadataOnly=") {
+                            metadata_only = val == "1" || val.eq_ignore_ascii_case("true");
+                        }
+                    }
+                    let body = build_archive_hydrate_json(
+                        &current_archive,
+                        course_filter.as_deref(),
+                        metadata_only,
+                    );
                     (200, body)
                 }
 
@@ -373,6 +415,103 @@ fn handle_bridge_request(
                     }
                 }
 
+                // Expose installed & available on-demand tool plugins (`SPEC.md` Section 9)
+                (Method::Get, "/api/v1/plugins") => {
+                    let registry = load_plugin_registry_snapshot(&current_archive);
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "registry": registry
+                        })
+                        .to_string(),
+                    )
+                }
+
+                // Receive companion telemetry from external open-source tools (Blender, FreeCAD, Krita, VSCodium)
+                (Method::Post, "/api/v1/plugins/telemetry") => {
+                    let mut raw_body = String::new();
+                    if request.as_reader().read_to_string(&mut raw_body).is_err() {
+                        (400, json!({ "ok": false, "error": "Could not read telemetry body" }).to_string())
+                    } else {
+                        match serde_json::from_str::<PluginTelemetryRequest>(&raw_body) {
+                            Ok(payload) => {
+                                let clean_plugin = payload.plugin_id.trim().to_string();
+                                let action = if payload.action.trim().is_empty() {
+                                    "practice".to_string()
+                                } else {
+                                    payload.action.trim().to_string()
+                                };
+                                let obj_name = if payload.object_name.trim().is_empty() {
+                                    action.clone()
+                                } else {
+                                    payload.object_name.trim().to_string()
+                                };
+                                let course_id = if payload.course_id.trim().is_empty() {
+                                    clean_plugin.clone()
+                                } else {
+                                    payload.course_id.trim().to_string()
+                                };
+                                let evaluations: Vec<EventEvaluation> = payload
+                                    .concepts
+                                    .into_iter()
+                                    .map(|c| EventEvaluation {
+                                        concept: Some(c),
+                                        item_id: Some(obj_name.clone()),
+                                        outcome: "correct".to_string(),
+                                        fsrs_rating: None,
+                                    })
+                                    .collect();
+                                let ev = LearningEvent {
+                                    id: format!(
+                                        "evt_plugin_{}",
+                                        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+                                    ),
+                                    timestamp: now_iso(),
+                                    client: clean_plugin.clone(),
+                                    verb: "practiced".to_string(),
+                                    modality: "spatial".to_string(),
+                                    target: EventTarget {
+                                        course_id: Some(course_id),
+                                        lesson_id: Some(action.clone()),
+                                        item_id: Some(obj_name.clone()),
+                                        platform: Some(clean_plugin),
+                                        title: Some(obj_name),
+                                        url: if payload.target_path.trim().is_empty() {
+                                            None
+                                        } else {
+                                            Some(payload.target_path.trim().to_string())
+                                        },
+                                    },
+                                    evaluations,
+                                    result: EventResult {
+                                        duration_sec: payload.duration_sec,
+                                        progress: Some(1.0),
+                                        ..EventResult::default()
+                                    },
+                                    dedupe_key: None,
+                                };
+                                match append_events(&current_archive, &[ev]) {
+                                    Ok(accepted) => (
+                                        200,
+                                        json!({
+                                            "ok": true,
+                                            "acceptedIds": accepted
+                                        })
+                                        .to_string(),
+                                    ),
+                                    Err(err) => (500, json!({ "ok": false, "error": err }).to_string()),
+                                }
+                            }
+                            Err(err) => (
+                                400,
+                                json!({ "ok": false, "error": format!("Invalid telemetry JSON: {}", err) })
+                                    .to_string(),
+                            ),
+                        }
+                    }
+                }
+
                 _ => (
                     404,
                     json!({ "ok": false, "error": "Unknown Anamnesis bridge endpoint" }).to_string(),
@@ -476,4 +615,418 @@ fn cors_json_response(status: u16, body: String) -> Response<std::io::Cursor<Vec
         }
     }
     resp
+}
+
+const MIN_VALID_VIDEO_BYTES: u64 = 100 * 1024;
+const MAX_HYDRATE_TEXT_BYTES: u64 = 4 * 1024 * 1024;
+
+fn decode_query_component(raw: &str) -> String {
+    let mut out = Vec::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(h), Some(l)) = (
+                    (bytes[i + 1] as char).to_digit(16),
+                    (bytes[i + 2] as char).to_digit(16),
+                ) {
+                    out.push((h * 16 + l) as u8);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).trim().to_string()
+}
+
+fn derive_suggested_archive_folder(archive_root: &Path) -> String {
+    let norm = archive_root.to_string_lossy().replace('\\', "/");
+    let lower = norm.to_ascii_lowercase();
+    if let Some(idx) = lower.rfind("/downloads/") {
+        let sub = norm[idx + "/downloads/".len()..].trim_matches('/');
+        if !sub.is_empty() && !sub.contains("..") {
+            return sub.to_string();
+        }
+    }
+    "Anamnesis".to_string()
+}
+
+fn is_video_extension(rel_lower: &str) -> bool {
+    rel_lower.ends_with(".mp4") || rel_lower.ends_with(".m4v") || rel_lower.ends_with(".webm")
+}
+
+fn is_quiz_json_rel(rel_lower: &str) -> bool {
+    rel_lower == "quiz.json"
+        || rel_lower.ends_with("/quiz.json")
+        || rel_lower.ends_with(".quiz.json")
+}
+
+fn summarize_quiz_json(quiz: &Value) -> Value {
+    let meta = quiz.get("meta");
+    let title = meta
+        .and_then(|m| m.get("title"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let source_platform = meta
+        .and_then(|m| m.get("sourcePlatform"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let source_url = meta
+        .and_then(|m| m.get("sourceUrl"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let meta_graded = meta
+        .and_then(|m| m.get("graded"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let questions = quiz
+        .get("questions")
+        .and_then(|v| v.as_array())
+        .map(|a| a.as_slice())
+        .unwrap_or(&[]);
+
+    let mut total_gradable: usize = 0;
+    let mut known_answers: usize = 0;
+    for q in questions {
+        let qtype = q.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if qtype == "context" {
+            continue;
+        }
+        total_gradable += 1;
+        let has_direct_correct = q
+            .get("correct")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        let has_grid_correct = q
+            .get("rows")
+            .and_then(|v| v.as_array())
+            .map(|rows| {
+                rows.iter().any(|r| {
+                    r.get("correct")
+                        .and_then(|c| c.as_array())
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if has_direct_correct || has_grid_correct {
+            known_answers += 1;
+        }
+    }
+
+    let graded = meta_graded || known_answers > 0;
+    json!({
+        "title": title,
+        "sourcePlatform": source_platform,
+        "sourceUrl": source_url,
+        "graded": graded,
+        "questionCount": questions.len(),
+        "knownAnswers": known_answers,
+        "totalGradable": total_gradable,
+    })
+}
+
+fn walk_course_directory(
+    course_dir: &Path,
+    rel_prefix: &str,
+    metadata_only: bool,
+    disk_files: &mut Vec<Value>,
+    part_files: &mut Vec<String>,
+    text_files: &mut Vec<Value>,
+    quiz_summaries: &mut serde_json::Map<String, Value>,
+) {
+    let entries = match fs::read_dir(course_dir) {
+        Ok(rd) => rd,
+        Err(_) => return,
+    };
+    let mut children: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
+    children.sort();
+
+    for path in children {
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.is_empty() || name == ".DS_Store" || name.eq_ignore_ascii_case("Thumbs.db") {
+            continue;
+        }
+        let rel = if rel_prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}/{}", rel_prefix, name)
+        };
+        if meta.is_dir() {
+            walk_course_directory(
+                &path,
+                &rel,
+                metadata_only,
+                disk_files,
+                part_files,
+                text_files,
+                quiz_summaries,
+            );
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+
+        let rel_lower = rel.to_ascii_lowercase();
+        if rel_lower.ends_with(".part") {
+            part_files.push(rel);
+            continue;
+        }
+
+        let size = meta.len();
+        let valid = if is_video_extension(&rel_lower) {
+            size >= MIN_VALID_VIDEO_BYTES
+        } else {
+            size > 0
+        };
+
+        disk_files.push(json!({
+            "path": rel,
+            "size": size,
+            "valid": valid,
+        }));
+
+        if is_quiz_json_rel(&rel_lower) && size <= MAX_HYDRATE_TEXT_BYTES {
+            if let Ok(text) = fs::read_to_string(&path) {
+                if let Ok(parsed_quiz) = serde_json::from_str::<Value>(&text) {
+                    quiz_summaries.insert(rel.clone(), summarize_quiz_json(&parsed_quiz));
+                    if !metadata_only {
+                        text_files.push(json!({
+                            "path": rel,
+                            "mime": "application/json;charset=utf-8",
+                            "content": text,
+                        }));
+                    }
+                }
+            }
+        } else if !metadata_only && size <= MAX_HYDRATE_TEXT_BYTES {
+            if rel_lower == "lesson.md" || rel_lower.ends_with("/lesson.md") {
+                if let Ok(text) = fs::read_to_string(&path) {
+                    text_files.push(json!({
+                        "path": rel,
+                        "mime": "text/markdown;charset=utf-8",
+                        "content": text,
+                    }));
+                }
+            } else if rel_lower.ends_with(".vtt") {
+                if let Ok(text) = fs::read_to_string(&path) {
+                    text_files.push(json!({
+                        "path": rel,
+                        "mime": "text/vtt;charset=utf-8",
+                        "content": text,
+                    }));
+                }
+            }
+        }
+    }
+}
+
+/// Build full disk archive hydration payload for `GET /api/v1/archive/hydrate`.
+pub fn build_archive_hydrate_json(
+    archive_root: &Path,
+    course_filter: Option<&str>,
+    metadata_only: bool,
+) -> String {
+    let suggested_folder = derive_suggested_archive_folder(archive_root);
+    let courses_dir = archive_root.join("courses");
+    let mut courses: Vec<Value> = Vec::new();
+
+    if let Ok(entries) = fs::read_dir(&courses_dir) {
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+
+        for dir in dirs {
+            let dir_name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let manifest_path = dir.join("course.json");
+            let manifest_raw = match fs::read_to_string(&manifest_path) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let manifest: Value = match serde_json::from_str::<Value>(&manifest_raw) {
+                Ok(v) if v.is_object() => v,
+                _ => continue,
+            };
+            let manifest_id = manifest
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&dir_name)
+                .to_string();
+
+            if let Some(filter) = course_filter {
+                if !dir_name.eq_ignore_ascii_case(filter)
+                    && !manifest_id.eq_ignore_ascii_case(filter)
+                {
+                    continue;
+                }
+            }
+
+            let mut disk_files: Vec<Value> = Vec::new();
+            let mut part_files: Vec<String> = Vec::new();
+            let mut text_files: Vec<Value> = Vec::new();
+            let mut quiz_summaries = serde_json::Map::new();
+
+            walk_course_directory(
+                &dir,
+                "",
+                metadata_only,
+                &mut disk_files,
+                &mut part_files,
+                &mut text_files,
+                &mut quiz_summaries,
+            );
+
+            courses.push(json!({
+                "id": manifest_id,
+                "dirName": dir_name,
+                "manifest": manifest,
+                "diskFiles": disk_files,
+                "partFiles": part_files,
+                "textFiles": text_files,
+                "quizSummaries": Value::Object(quiz_summaries),
+            }));
+        }
+    }
+
+    json!({
+        "ok": true,
+        "protocolVersion": PROTOCOL_VERSION,
+        "archiveRoot": archive_root.to_string_lossy(),
+        "suggestedArchiveFolder": suggested_folder,
+        "courses": courses,
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hydrate_scans_courses_videos_parts_and_quizzes() {
+        let base = std::env::temp_dir().join(format!(
+            "anamnesis_hydrate_test_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let archive = base.join("Downloads").join("Anamnesis");
+        let lesson1 = archive
+            .join("courses")
+            .join("german-a1")
+            .join("01_M1_Basics")
+            .join("01_Greetings");
+        let quiz_dir = lesson1.join("quiz_01");
+        let course2_dir = archive.join("courses").join("other-course");
+        fs::create_dir_all(&quiz_dir).unwrap();
+        fs::create_dir_all(&course2_dir).unwrap();
+
+        fs::write(
+            archive.join("courses").join("german-a1").join("course.json"),
+            r#"{"schemaVersion":1,"id":"german-a1","title":"German A1","modules":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            course2_dir.join("course.json"),
+            r#"{"schemaVersion":1,"id":"other-course","title":"Other Course","modules":[]}"#,
+        )
+        .unwrap();
+
+        // Valid >= 100 KB video
+        fs::write(lesson1.join("video.mp4"), vec![0u8; 110 * 1024]).unwrap();
+        // Partial .part file and corrupt < 100 KB video stub in module 2
+        let lesson2 = archive
+            .join("courses")
+            .join("german-a1")
+            .join("01_M1_Basics")
+            .join("02_Broken");
+        fs::create_dir_all(&lesson2).unwrap();
+        fs::write(lesson2.join("video.mp4"), vec![0u8; 1024]).unwrap();
+        fs::write(lesson2.join("video.mp4.part"), vec![0u8; 2048]).unwrap();
+
+        fs::write(lesson1.join("lesson.md"), "# Greetings\nHallo!").unwrap();
+        fs::write(
+            quiz_dir.join("quiz.json"),
+            r#"{"schemaVersion":1,"meta":{"title":"Q1","graded":true},"questions":[{"id":"ctx-1","type":"context"},{"id":"q-1","type":"radio","correct":["Hallo"]},{"id":"q-2","type":"radio","correct":[]}]}"#,
+        )
+        .unwrap();
+
+        let full_raw = build_archive_hydrate_json(&archive, None, false);
+        let full: Value = serde_json::from_str(&full_raw).unwrap();
+        assert_eq!(full["ok"], true);
+        assert_eq!(full["suggestedArchiveFolder"], "Anamnesis");
+        let courses = full["courses"].as_array().unwrap();
+        assert_eq!(courses.len(), 2);
+
+        let a1 = courses.iter().find(|c| c["id"] == "german-a1").unwrap();
+        let disk_files = a1["diskFiles"].as_array().unwrap();
+        let vid1 = disk_files
+            .iter()
+            .find(|f| f["path"] == "01_M1_Basics/01_Greetings/video.mp4")
+            .unwrap();
+        assert_eq!(vid1["valid"], true);
+        let vid2 = disk_files
+            .iter()
+            .find(|f| f["path"] == "01_M1_Basics/02_Broken/video.mp4")
+            .unwrap();
+        assert_eq!(vid2["valid"], false);
+        assert!(disk_files
+            .iter()
+            .all(|f| !f["path"].as_str().unwrap().ends_with(".part")));
+
+        let part_files = a1["partFiles"].as_array().unwrap();
+        assert_eq!(part_files, &vec![json!("01_M1_Basics/02_Broken/video.mp4.part")]);
+
+        let text_files = a1["textFiles"].as_array().unwrap();
+        assert!(text_files
+            .iter()
+            .any(|t| t["path"] == "01_M1_Basics/01_Greetings/lesson.md"));
+        assert!(text_files
+            .iter()
+            .any(|t| t["path"] == "01_M1_Basics/01_Greetings/quiz_01/quiz.json"));
+
+        let qsum = &a1["quizSummaries"]["01_M1_Basics/01_Greetings/quiz_01/quiz.json"];
+        assert_eq!(qsum["graded"], true);
+        assert_eq!(qsum["knownAnswers"], 1);
+        assert_eq!(qsum["totalGradable"], 2);
+
+        // Filtered + metadataOnly query
+        let filtered_raw = build_archive_hydrate_json(&archive, Some("german-a1"), true);
+        let filtered: Value = serde_json::from_str(&filtered_raw).unwrap();
+        assert_eq!(filtered["courses"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            filtered["courses"][0]["textFiles"].as_array().unwrap().len(),
+            0
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

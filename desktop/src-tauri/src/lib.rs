@@ -26,6 +26,10 @@ use anamnesis_core::network::{
     load_network_config, probe_all_transports, save_network_config, NetworkConfig, PeerSyncOutcome,
     TransportStatus,
 };
+use anamnesis_core::plugins::{
+    install_catalog_plugin, install_plugin_from_course, load_plugin_registry_snapshot,
+    uninstall_plugin, InstalledPluginRecord, PluginRegistrySnapshot,
+};
 use anamnesis_core::social::{
     create_post, decode_invite_code, load_friends, load_or_create_identity, load_posts,
     load_social_snapshot, remove_friend, save_identity, send_cheer, upsert_friend_from_card,
@@ -583,6 +587,37 @@ fn sync_direct_peers_now(state: State<'_, AppState>) -> Result<PeerSyncOutcome, 
     state.iroh_p2p.sync_all_friends_blocking()
 }
 
+#[tauri::command]
+fn get_plugin_registry(state: State<'_, AppState>) -> Result<PluginRegistrySnapshot, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    Ok(load_plugin_registry_snapshot(&root))
+}
+
+#[tauri::command]
+fn install_tool_plugin(
+    state: State<'_, AppState>,
+    plugin_id: String,
+) -> Result<InstalledPluginRecord, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    install_catalog_plugin(&root, &plugin_id)
+}
+
+#[tauri::command]
+fn install_course_plugin(
+    state: State<'_, AppState>,
+    course_id: String,
+    plugin_id: String,
+) -> Result<InstalledPluginRecord, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    install_plugin_from_course(&root, &course_id, &plugin_id)
+}
+
+#[tauri::command]
+fn uninstall_tool_plugin(state: State<'_, AppState>, plugin_id: String) -> Result<(), String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    uninstall_plugin(&root, &plugin_id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let config_path = default_config_path();
@@ -644,6 +679,10 @@ pub fn run() {
             get_udc_wings,
             search_udc,
             set_course_udc,
+            get_plugin_registry,
+            install_tool_plugin,
+            install_course_plugin,
+            uninstall_tool_plugin,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Anamnesis desktop application");

@@ -1,15 +1,82 @@
 <script>
   /**
-   * LociWorldView.svelte — Human-Authored *Loci* World Hub & Godot Launcher Bridge.
+   * LociWorldView.svelte — Human-Authored *Loci* World Hub, Tool Plugins & Godot Bridge.
    *
    * Displays characters, locations, and story beats directly from `world/loci/*.md`
-   * (zero AI-generated art or lore!) and connects directly to upcoming Godot 4
-   * 2D/3D/OpenXR (Desktop, Steam Frame, Meta Quest) builds via `anamnesis_sdk.gd`.
+   * (zero AI-generated art or lore!) plus on-demand open-source Tool Plugins
+   * (zero pre-installed bloat; courses share installed toolkits & companion bridges).
    */
+  import { onMount } from 'svelte';
+  import {
+    getPluginRegistry,
+    installToolPlugin,
+    installCoursePlugin,
+    uninstallToolPlugin
+  } from './api.js';
+
   let {
     lociWorld = { characters: [], locations: [], storyBeats: [], vaultPath: '' },
     streak = { currentStreak: 0, completedLessonsCount: 0 }
   } = $props();
+
+  let pluginRegistry = $state({ pluginsRoot: '', installed: [], catalog: [], missingDependencies: [] });
+  let pluginBusyId = $state('');
+  let pluginStatusMsg = $state('');
+
+  async function refreshPlugins() {
+    const res = await getPluginRegistry().catch(() => null);
+    if (res) pluginRegistry = res;
+  }
+
+  async function handleInstallCatalog(pluginId) {
+    pluginBusyId = pluginId;
+    pluginStatusMsg = '';
+    try {
+      const rec = await installToolPlugin(pluginId);
+      pluginStatusMsg = rec
+        ? `Installed ${rec.manifest.name} on demand into ${rec.installDir}.`
+        : 'Plugin installed.';
+      await refreshPlugins();
+    } catch (err) {
+      pluginStatusMsg = `Install failed: ${err}`;
+    } finally {
+      pluginBusyId = '';
+    }
+  }
+
+  async function handleInstallFromCourse(courseId, pluginId) {
+    pluginBusyId = pluginId;
+    pluginStatusMsg = '';
+    try {
+      const rec = await installCoursePlugin(courseId, pluginId);
+      pluginStatusMsg = rec
+        ? `Promoted ${rec.manifest.name} from course '${courseId}' for shared & standalone use.`
+        : 'Plugin promoted.';
+      await refreshPlugins();
+    } catch (err) {
+      pluginStatusMsg = `Install failed: ${err}`;
+    } finally {
+      pluginBusyId = '';
+    }
+  }
+
+  async function handleUninstall(pluginId) {
+    pluginBusyId = pluginId;
+    pluginStatusMsg = '';
+    try {
+      await uninstallToolPlugin(pluginId);
+      pluginStatusMsg = `Removed plugin ${pluginId}.`;
+      await refreshPlugins();
+    } catch (err) {
+      pluginStatusMsg = `Uninstall failed: ${err}`;
+    } finally {
+      pluginBusyId = '';
+    }
+  }
+
+  onMount(() => {
+    refreshPlugins();
+  });
 </script>
 
 <div class="loci-header">
@@ -125,6 +192,106 @@
   </div>
 </section>
 
+<section class="card plugins-card">
+  <div class="loci-header" style="margin-bottom: 0.65rem;">
+    <div>
+      <h3 style="margin: 0 0 0.25rem;">On-Demand Open-Source Tool Plugins ({pluginRegistry.installed.length} installed)</h3>
+      <p class="muted" style="margin: 0;">
+        Zero tools installed by default to keep Anamnesis tiny. Install a toolkit on demand (or promote from a course) to unlock spatial workbenches, shared course dependencies, and standalone use.
+      </p>
+    </div>
+    <button class="small secondary" onclick={refreshPlugins}>Refresh Plugins</button>
+  </div>
+
+  {#if pluginStatusMsg}
+    <p class="plugin-status">{pluginStatusMsg}</p>
+  {/if}
+
+  {#if pluginRegistry.missingDependencies && pluginRegistry.missingDependencies.length > 0}
+    <div class="dep-alert">
+      <strong>Course Tool Dependencies Needed:</strong>
+      {#each pluginRegistry.missingDependencies as dep}
+        <div class="dep-row">
+          <span>
+            <code>{dep.courseTitle || dep.courseId}</code> uses <code>{dep.pluginId}</code>
+          </span>
+          {#if dep.bundledInCourse}
+            <button
+              class="small"
+              disabled={pluginBusyId === dep.pluginId}
+              onclick={() => handleInstallFromCourse(dep.courseId, dep.pluginId)}
+            >
+              Promote from Course
+            </button>
+          {:else}
+            <button
+              class="small"
+              disabled={pluginBusyId === dep.pluginId}
+              onclick={() => handleInstallCatalog(dep.pluginId)}
+            >
+              Install Shared Dependency
+            </button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  <div class="plugin-list">
+    {#each (pluginRegistry.catalog || []) as item}
+      <div class="entity">
+        <div class="entity-top" style="justify-content: space-between;">
+          <div class="entity-top" style="margin-bottom: 0;">
+            <strong>{item.manifest.name}</strong>
+            <span class="badge">{item.manifest.toolApp}</span>
+            {#if item.manifest.udcCode}
+              <span class="badge">UDC {item.manifest.udcCode}</span>
+            {/if}
+            {#if item.installed}
+              <span class="badge ok">Installed · Standalone Ready</span>
+            {:else}
+              <span class="badge">Not Installed (On-Demand)</span>
+            {/if}
+          </div>
+          <div>
+            {#if item.installed}
+              <button
+                class="small secondary"
+                disabled={pluginBusyId === item.manifest.id}
+                onclick={() => handleUninstall(item.manifest.id)}
+              >
+                Uninstall
+              </button>
+            {:else}
+              <button
+                class="small"
+                disabled={pluginBusyId === item.manifest.id}
+                onclick={() => handleInstallCatalog(item.manifest.id)}
+              >
+                {pluginBusyId === item.manifest.id ? 'Installing...' : 'Install Plugin'}
+              </button>
+            {/if}
+          </div>
+        </div>
+        <p class="muted" style="margin: 0.25rem 0;">{item.manifest.description}</p>
+        <div class="tag-row">
+          {#each (item.manifest.modes || []) as mode}
+            <span class="badge">{mode}</span>
+          {/each}
+          {#if item.usedByCourses && item.usedByCourses.length > 0}
+            <span class="badge ok">Shared by: {item.usedByCourses.join(', ')}</span>
+          {/if}
+        </div>
+        {#if item.installed && item.companionAddonPath}
+          <p class="muted" style="margin: 0.35rem 0 0; font-size: 0.82rem;">
+            Companion Add-on ready (install in Blender Preferences -> Add-ons): <code>{item.companionAddonPath}</code>
+          </p>
+        {/if}
+      </div>
+    {/each}
+  </div>
+</section>
+
 <style>
   .loci-header {
     display: flex;
@@ -176,5 +343,35 @@
     background: var(--accent-soft);
     border: 1px solid var(--accent);
     font-size: 0.88rem;
+  }
+
+  .plugins-card {
+    margin-top: 1rem;
+  }
+
+  .plugin-status {
+    padding: 0.55rem 0.75rem;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    font-size: 0.85rem;
+  }
+
+  .dep-alert {
+    padding: 0.7rem 0.85rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: rgba(244, 46, 177, 0.08);
+    margin-bottom: 0.6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .dep-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
   }
 </style>

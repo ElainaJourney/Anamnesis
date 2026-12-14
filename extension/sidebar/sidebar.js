@@ -50,6 +50,7 @@
   const elBtnDownloadLesson = $('btn-download-lesson');
   const elBtnSyncDesktop = $('btn-sync-desktop');
   const elBtnExportEvents = $('btn-export-events');
+  const elBtnImportFolder = $('btn-import-folder');
   const elToolsToast = $('tools-toast');
 
   const elFriendsCount = $('friends-count-badge');
@@ -383,9 +384,18 @@
     }
   }
 
-  elBtnRefresh.addEventListener('click', () => {
+  elBtnRefresh.addEventListener('click', async () => {
+    await Spec.sendRuntimeMessage({ type: 'HYDRATE_ARCHIVE_LIBRARY', reason: 'sidebar-refresh' }).catch(() => null);
     refreshAll();
   });
+
+  if (elBtnImportFolder) {
+    elBtnImportFolder.addEventListener('click', () => {
+      if (ext && ext.tabs && ext.tabs.create && ext.runtime && ext.runtime.getURL) {
+        ext.tabs.create({ url: ext.runtime.getURL('import/import.html') });
+      }
+    });
+  }
 
   elBtnStopJob.addEventListener('click', async () => {
     elBtnStopJob.disabled = true;
@@ -479,6 +489,8 @@
         if (msg.job && !msg.job.active) {
           refreshAll();
         }
+      } else if (msg.type === 'LIBRARY_HYDRATED') {
+        refreshAll();
       } else if (msg.type === 'SCAN_PROGRESS') {
         const pct = msg.total > 0 ? Math.round((msg.current / msg.total) * 100) : 10;
         renderActiveJob({

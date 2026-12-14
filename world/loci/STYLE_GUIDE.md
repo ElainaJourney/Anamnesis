@@ -38,6 +38,18 @@ ai_generated: false
 - **Living Elements:** *(Plants, water, glasshouses, organic shapes)*
 - **Digital / Cyberpunk Touches:** *(Subtle glowing interfaces, floating call-number markers, tactile futurism)*
 
+### 3B. Rolling Terrain, Winding Paths & Modular Biome Kits
+* **No Flat Game-Board Tiles:** *Loci* worlds weave gently across a continuous elevation field (hills, alpine terraces, sheltered canyons, and luminous valleys) bridged by curved, lantern-lit walking trails instead of flat slabs.
+* **Cohesive Districts & Natural Buffers:** Subjects span cohesive multi-hex districts that transition smoothly between natural and futuristic zones:
+  * **`starlight_meadow`** — Rolling twilight meadows, warm stone trails, lanterns, and soft glowing wildflowers (bridges cleanly to any neighboring district).
+  * **`alpine_terrace`** — Elevated solarpunk mountain slopes with timber-and-stone overlooks and cozy tiered gazebos (`y > 4.5 m`; borders meadows or skybridge passes, never abrupt urban skylines).
+  * **`luminous_hollow`** — Sheltered valleys and canyon glades with reflective pools and bioluminescent flora (`y < -3.0 m`; borders meadows or skybridge passes).
+  * **`skybridge_pass`** — Scenic arched gateways and spanning walkways bridging elevation shifts and separating rural groves from futuristic plazas.
+  * **`prism_promenade`** — Sleek cyberpunk-solarpunk terraces trimmed with `#17e8e2` / `#f42eb1` / `#cc00ff` light ribs on outer high plateaus (always buffered from mountain villages or hollows by meadows or passes).
+  * **`canopy_arcology`** *(Outer Frontiers Only, Ring 4+)* — Monumental covered solarpunk city clusters spanning multiple connected hexes deep along a branch. Built with **opaque dark-metallic lattice ribs and tiered structural rings** (never sealed glass snowglobes) framing a huge **circular open-sky oculus** draped in hanging greenery, crossed by elevated sky-bridges and anchored by calm lotus reflection pools below. Always buffered from inner/rural districts by `skybridge_pass` or `prism_promenade`.
+* **Foundation Skirt Rule (for Blender Artists):** Extend the stone/timber base of every building, gazebo, lamp pedestal, and shrine **`0.5–1.5 m` below local `y = 0`** (while keeping the asset's origin at ground contact `(0, 0, 0)`) so props seat snugly into hillsides with zero floating corners.
+* **Drop-In Biome Kit Folders:** Artists can override or extend any district kit in `loci-godot/assets/models/biomes/<district>/` (`lantern.glb`, `tree_01.glb`, `flora_01.glb`, `landmark.glb`, plus `oculus_ring.glb` and `sky_bridge.glb` for `canopy_arcology`).
+
 ## 4. Character Design Guidelines
 - **Silhouette & Proportions:** *(Style notes so community-designed characters feel native to the same world)*
 - **Wardrobe & Props:** *(Recurring visual language, badges, tools)*

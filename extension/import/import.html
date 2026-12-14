@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Import Existing Library — Anamnesis</title>
+  <link rel="stylesheet" href="import.css">
+</head>
+<body>
+  <main class="import-shell">
+    <header class="import-header">
+      <img src="../icons/icon-128.png" alt="" class="logo">
+      <div>
+        <h1>Import Existing Anamnesis Library</h1>
+        <p class="subtitle">Restore archived courses, video statuses, notes, and quiz answer keys into Firefox</p>
+      </div>
+    </header>
+
+    <section class="card hero-card">
+      <p class="lead">
+        Choose your existing archive folder (for example <code>Downloads/Anamnesis</code> or <code>Downloads/Anamnesis/courses</code>, or a single course folder). Firefox reads only the lightweight manifests, Markdown notes, and quiz files — your videos stay untouched right on disk.
+      </p>
+
+      <input id="folder-input" type="file" webkitdirectory multiple class="hidden">
+
+      <div class="btn-row">
+        <button id="btn-choose-folder" class="btn primary">Choose Anamnesis Courses Folder</button>
+        <button id="btn-sync-desktop" class="btn secondary">Sync from Desktop App Instead</button>
+      </div>
+
+      <p class="hint">
+        Zero upload, 100% local. Videos are checked by file size only (never loaded into browser memory).
+      </p>
+    </section>
+
+    <section id="progress-card" class="card hidden" aria-live="polite">
+      <div class="progress-head">
+        <strong id="progress-title">Scanning selected folder...</strong>
+        <span id="progress-count" class="muted">0%</span>
+      </div>
+      <div class="progress-track">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+      <div id="progress-detail" class="progress-detail">Preparing...</div>
+    </section>
+
+    <section id="summary-card" class="card summary-card hidden">
+      <h2 id="summary-heading">Library Restored</h2>
+      <div id="summary-stats" class="stats-grid"></div>
+      <div id="summary-warnings" class="warn-box hidden"></div>
+      <ul id="summary-courses" class="course-list"></ul>
+      <div class="btn-row">
+        <button id="btn-close-tab" class="btn primary">Done — Close Tab</button>
+        <button id="btn-import-another" class="btn secondary">Import Another Folder</button>
+      </div>
+    </section>
+
+    <div id="status-toast" class="toast hidden" role="status"></div>
+  </main>
+
+  <script src="../lib/spec.js"></script>
+  <script src="import.js"></script>
+</body>
+</html>

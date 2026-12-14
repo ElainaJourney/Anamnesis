@@ -154,11 +154,42 @@
   // 2. First-Launch Onboarding & Tab Navigation
   // ===========================================================================
 
-  function showOnboarding(currentFolder) {
+  function openImportFolderTab() {
+    if (ext && ext.tabs && ext.tabs.create && ext.runtime && ext.runtime.getURL) {
+      ext.tabs.create({ url: ext.runtime.getURL('import/import.html') });
+      window.close();
+    }
+  }
+
+  function formatDiscoveredCourseNames(list) {
+    const names = (Array.isArray(list) ? list : []).slice(0, 4).map((c) => c.id);
+    return names.join(', ') + (list.length > 4 ? (' (+' + (list.length - 4) + ' more)') : '');
+  }
+
+  function showOnboarding(currentFolder, discoveryState) {
     $('onboarding-view').classList.remove('hidden');
     $('main-view').classList.add('hidden');
     $('onboarding-folder-input').value = Spec.sanitizeArchiveFolder(currentFolder);
     updatePathPreviews(currentFolder);
+
+    const box = $('onboarding-discovery-box');
+    const unindexed = discoveryState && Array.isArray(discoveryState.unindexedCourses)
+      ? discoveryState.unindexedCourses
+      : [];
+    if (box && unindexed.length > 0) {
+      box.classList.remove('hidden');
+      if ($('onboarding-discovery-title')) {
+        $('onboarding-discovery-title').textContent =
+          'Found ' + unindexed.length + ' existing course(s) in Downloads!';
+      }
+      if ($('onboarding-discovery-copy')) {
+        $('onboarding-discovery-copy').textContent =
+          'Detected: ' + formatDiscoveredCourseNames(unindexed) +
+          '. Import your folder to restore syllabus, video status & saved quiz answers.';
+      }
+    } else if (box) {
+      box.classList.add('hidden');
+    }
   }
 
   function showMainView(currentFolder) {
@@ -170,6 +201,10 @@
   function bindOnboarding() {
     const input = $('onboarding-folder-input');
     input.addEventListener('input', () => updatePathPreviews(input.value));
+
+    if ($('btn-onboarding-import')) {
+      $('btn-onboarding-import').addEventListener('click', openImportFolderTab);
+    }
 
     $('btn-complete-onboarding').addEventListener('click', async () => {
       // Request host permissions on the very first onboarding click while user gesture is active
@@ -591,8 +626,31 @@
     const empty = $('courses-empty');
     list.textContent = '';
 
-    const res = await Spec.sendRuntimeMessage({ type: 'LIST_COURSES' });
+    const [res, scanState] = await Promise.all([
+      Spec.sendRuntimeMessage({ type: 'LIST_COURSES' }),
+      Spec.sendRuntimeMessage({ type: 'GET_LIBRARY_SCAN_STATE' }).catch(() => null)
+    ]);
     const courses = (res && res.ok && Array.isArray(res.courses)) ? res.courses : [];
+
+    // Show Layer 2 disk discovery banner if existing course folders weren't imported yet
+    const banner = $('disk-discovery-banner');
+    const unindexed = scanState && Array.isArray(scanState.unindexedCourses)
+      ? scanState.unindexedCourses
+      : [];
+    if (banner && unindexed.length > 0) {
+      banner.classList.remove('hidden');
+      if ($('disk-discovery-title')) {
+        $('disk-discovery-title').textContent =
+          'Found ' + unindexed.length + ' existing course folder(s) on disk';
+      }
+      if ($('disk-discovery-copy')) {
+        $('disk-discovery-copy').textContent =
+          'Not yet indexed in this Firefox profile: ' + formatDiscoveredCourseNames(unindexed) +
+          '. Import your folder to restore quizzes & skip re-downloading videos.';
+      }
+    } else if (banner) {
+      banner.classList.add('hidden');
+    }
 
     if (courses.length === 0) {
       empty.classList.remove('hidden');
@@ -643,18 +701,31 @@
       if (c.streamCount > 0) {
         const vidBtn = document.createElement('button');
         vidBtn.className = 'btn tiny secondary';
-        vidBtn.textContent = 'Re-Download Videos';
+        vidBtn.textContent = 'Repair / Get Missing Videos';
         vidBtn.addEventListener('click', async () => {
           vidBtn.disabled = true;
-          showToast('archive-toast', 'Downloading videos into your archive folder...');
+          showToast('archive-toast', 'Scanning for missing or broken videos...');
           const vRes = await Spec.sendRuntimeMessage({ type: 'DOWNLOAD_COURSE_VIDEOS', courseId: c.id });
           vidBtn.disabled = false;
           if (vRes && vRes.ok) {
-            showToast(
-              'archive-toast',
-              'Started ' + vRes.started + ' video download(s) into your course folder' +
-                (vRes.skippedDrm ? ' (' + vRes.skippedDrm + ' DRM skipped)' : '') + '.'
-            );
+            if (vRes.started === 0) {
+              showToast(
+                'archive-toast',
+                'All ' + (vRes.skippedValid || 0) + ' video(s) already valid on disk' +
+                  (vRes.cleanedBroken ? ' (cleaned ' + vRes.cleanedBroken + ' broken stub)' : '') +
+                  (vRes.skippedDrm ? ' (' + vRes.skippedDrm + ' DRM skipped)' : '') + '.'
+              );
+            } else {
+              const notes = [];
+              if (vRes.cleanedBroken) notes.push('cleaned ' + vRes.cleanedBroken + ' broken');
+              if (vRes.skippedValid) notes.push(vRes.skippedValid + ' already valid');
+              if (vRes.skippedDrm) notes.push(vRes.skippedDrm + ' DRM skipped');
+              showToast(
+                'archive-toast',
+                'Queued ' + vRes.started + ' missing/broken video(s) (2 at a time)' +
+                  (notes.length ? ' — ' + notes.join(', ') : '') + '.'
+              );
+            }
           } else {
             showToast('archive-toast', 'Video download failed.', true);
           }
@@ -975,6 +1046,38 @@
       });
     }
 
+    // My Courses header & discovery controls
+    if ($('btn-import-folder')) {
+      $('btn-import-folder').addEventListener('click', openImportFolderTab);
+    }
+    if ($('btn-discovery-import')) {
+      $('btn-discovery-import').addEventListener('click', openImportFolderTab);
+    }
+    if ($('btn-hydrate-desktop')) {
+      $('btn-hydrate-desktop').addEventListener('click', async () => {
+        const btn = $('btn-hydrate-desktop');
+        btn.disabled = true;
+        showToast('archive-toast', 'Scanning Anamnesis Desktop library folder...');
+        const hRes = await Spec.sendRuntimeMessage({ type: 'HYDRATE_ARCHIVE_LIBRARY', reason: 'manual-archive-tab' });
+        btn.disabled = false;
+        if (hRes && hRes.ok && hRes.desktopConnected) {
+          showToast(
+            'archive-toast',
+            'Synced ' + (hRes.hydratedCount || 0) + ' course(s) from Desktop (' +
+              (hRes.restoredValidVideos || 0) + ' videos, ' +
+              (hRes.restoredGradedQuizzes || 0) + ' graded quizzes).'
+          );
+          renderCoursesTab();
+        } else {
+          showToast(
+            'archive-toast',
+            'Anamnesis Desktop App is not running. Use "Import Folder" to scan directly from disk.',
+            true
+          );
+        }
+      });
+    }
+
     // One-click Firefox Native Sidebar toggle in the popup header
     if ($('btn-open-sidebar')) {
       $('btn-open-sidebar').addEventListener('click', async () => {
@@ -1002,6 +1105,10 @@
       if (!msg) return;
       if (msg.type === 'JOB_STATE_UPDATED') {
         applyActiveJobUi(msg.job || null, true);
+      } else if (msg.type === 'LIBRARY_HYDRATED') {
+        refreshStreakStrip();
+        renderCoursesTab();
+        renderBridgeTab();
       } else if (msg.type === 'SCAN_PROGRESS') {
         const pct = msg.total > 0 ? Math.round((msg.current / msg.total) * 100) : 0;
         if ($('scan-progress-box')) $('scan-progress-box').classList.remove('hidden');
@@ -1030,14 +1137,38 @@
     if (settings.autoSubmitGoogleFormsForAnswers) {
       await savePartialSettings({ autoSubmitGoogleFormsForAnswers: false });
     }
-    if (!settings.archiveSetupComplete) {
-      showOnboarding(settings.archiveFolder);
+    let effectiveSettings = settings;
+    let hydrateBannerText = '';
+    let discoveryState = null;
+
+    // On a fresh install, try zero-click Desktop Bridge hydration + Downloads scan right away!
+    if (!effectiveSettings.archiveSetupComplete) {
+      const hydrateRes = await Spec.sendRuntimeMessage({
+        type: 'HYDRATE_ARCHIVE_LIBRARY',
+        reason: 'popup-onboarding'
+      }).catch(() => null);
+      if (hydrateRes && hydrateRes.ok) {
+        discoveryState = hydrateRes;
+        if (hydrateRes.hydratedCount > 0) {
+          effectiveSettings = await Spec.getSettings();
+          hydrateBannerText =
+            'Welcome back! Synced ' + hydrateRes.hydratedCount +
+            ' existing course(s) from Anamnesis Desktop.';
+        }
+      }
+    }
+
+    if (!effectiveSettings.archiveSetupComplete) {
+      showOnboarding(effectiveSettings.archiveFolder, discoveryState);
     } else {
-      showMainView(settings.archiveFolder);
+      showMainView(effectiveSettings.archiveFolder);
       refreshStreakStrip();
       await inspectCurrentTab();
       // Restore any in-flight or just-finished background download after inspecting the tab
       await syncActiveJobFromBackground(true);
+      if (hydrateBannerText) {
+        showToast('page-toast', hydrateBannerText, false);
+      }
     }
   }
 

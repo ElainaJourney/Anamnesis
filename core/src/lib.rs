@@ -18,6 +18,7 @@ pub mod events;
 pub mod fsrs;
 pub mod loci;
 pub mod network;
+pub mod plugins;
 pub mod social;
 pub mod spec;
 

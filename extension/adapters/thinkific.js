@@ -885,7 +885,187 @@
     };
   }
 
-  /** Fallback syllabus scraper reading chapters & lesson links directly from the sidebar DOM. */
+  /** Identify synthetic/ghost module IDs created by fallback DOM scrapes (e.g. `27_Module_27`). */
+  function isSyntheticGhostModuleId(modId) {
+    return /^\d+_Module_\d+$/i.test(String(modId || '')) || /^01_(?:Lessons|Course_Lessons)$/i.test(String(modId || ''));
+  }
+
+  function thinkificLessonIdentityKey(sourceUrl) {
+    const clean = String(sourceUrl || '').split('?')[0].replace(/\/+$/, '').toLowerCase();
+    const numId = extractThinkificContentIdFromUrl(clean);
+    if (numId) return 'lesson_num:' + numId;
+    return clean ? 'url:' + clean : '';
+  }
+
+  function normalizeTitleMatchKey(text) {
+    return String(text || '')
+      .replace(/^\d+_\s*/, '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+  }
+
+  /** Ask background.js if an archived/hydrated course already exists for this Thinkific URL/slug. */
+  async function fetchExistingArchivedCourse(courseSlug) {
+    try {
+      const res = await Spec.sendRuntimeMessage({
+        type: 'FIND_EXISTING_COURSE_FOR_URL',
+        courseSlug: courseSlug || '',
+        pageUrl: window.location.href
+      });
+      return res && res.ok && res.course ? res.course : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * Anchor a freshly scraped Thinkific syllabus onto an existing archived/hydrated
+   * course manifest so updates build on the exact existing module/lesson folder names
+   * on disk instead of inventing new folders!
+   */
+  function alignSyllabusWithExistingManifest(syllabusResult, existingRecord) {
+    if (!syllabusResult || !syllabusResult.manifest || !existingRecord || !existingRecord.manifest) {
+      return syllabusResult;
+    }
+    const existingManifest = existingRecord.manifest;
+    const incomingManifest = syllabusResult.manifest;
+
+    const existingLessonByKey = new Map();
+    const existingModByTitle = new Map();
+
+    // First pass: real modules take precedence over any legacy synthetic ghost modules
+    for (const passGhost of [false, true]) {
+      for (const mod of (existingManifest.modules || [])) {
+        if (!mod || !mod.id) continue;
+        const isGhost = isSyntheticGhostModuleId(mod.id);
+        if (isGhost !== passGhost) continue;
+
+        if (!isGhost && mod.title) {
+          const mKey = normalizeTitleMatchKey(mod.title);
+          if (mKey && !existingModByTitle.has(mKey)) {
+            existingModByTitle.set(mKey, { modId: mod.id, modTitle: mod.title });
+          }
+        }
+        for (const l of (mod.lessons || [])) {
+          if (!l || !l.id) continue;
+          const idKey = thinkificLessonIdentityKey(l.sourceUrl);
+          if (idKey && !existingLessonByKey.has(idKey)) {
+            existingLessonByKey.set(idKey, {
+              modId: mod.id,
+              modTitle: mod.title,
+              lessonId: l.id,
+              lessonTitle: l.title
+            });
+          }
+        }
+      }
+    }
+
+    if (existingManifest.id) {
+      incomingManifest.id = existingManifest.id;
+    }
+
+    const oldToNewMod = new Map();
+    const oldToNewLessonKey = new Map();
+
+    for (const mod of (incomingManifest.modules || [])) {
+      if (!mod) continue;
+      const oldModId = mod.id;
+      const votes = new Map();
+      for (const l of (mod.lessons || [])) {
+        const match = existingLessonByKey.get(thinkificLessonIdentityKey(l && l.sourceUrl));
+        if (match && !isSyntheticGhostModuleId(match.modId)) {
+          votes.set(match.modId, (votes.get(match.modId) || 0) + 1);
+        }
+      }
+
+      let targetModId = '';
+      if (votes.size > 0) {
+        let bestCount = -1;
+        for (const [mId, cnt] of votes.entries()) {
+          if (cnt > bestCount) {
+            bestCount = cnt;
+            targetModId = mId;
+          }
+        }
+      } else if (mod.title) {
+        const byTitle = existingModByTitle.get(normalizeTitleMatchKey(mod.title));
+        if (byTitle) targetModId = byTitle.modId;
+      }
+
+      if (targetModId && targetModId !== oldModId) {
+        mod.id = targetModId;
+      }
+      oldToNewMod.set(oldModId, mod.id);
+
+      for (const l of (mod.lessons || [])) {
+        if (!l) continue;
+        const oldLessonId = l.id;
+        const match = existingLessonByKey.get(thinkificLessonIdentityKey(l.sourceUrl));
+        if (match && (!isSyntheticGhostModuleId(match.modId) || match.modId === mod.id)) {
+          l.id = match.lessonId;
+          oldToNewLessonKey.set(oldModId + '/' + oldLessonId, mod.id + '/' + match.lessonId);
+        } else if (oldModId !== mod.id) {
+          oldToNewLessonKey.set(oldModId + '/' + oldLessonId, mod.id + '/' + l.id);
+        }
+      }
+    }
+
+    for (const item of (syllabusResult.internalLessons || [])) {
+      if (!item) continue;
+      const remapped = oldToNewLessonKey.get(item.moduleId + '/' + item.lessonId);
+      if (remapped) {
+        const parts = remapped.split('/');
+        item.moduleId = parts[0];
+        item.lessonId = parts[1];
+      } else if (oldToNewMod.has(item.moduleId)) {
+        item.moduleId = oldToNewMod.get(item.moduleId);
+      }
+    }
+
+    return syllabusResult;
+  }
+
+  /** Build a syllabus result directly from an already-archived manifest when Thinkific's API is unavailable. */
+  function buildSyllabusResultFromCachedArchive(existingRecord) {
+    const manifestClone = JSON.parse(JSON.stringify(existingRecord.manifest));
+    const hasRealMods = (manifestClone.modules || []).some((m) => m && !isSyntheticGhostModuleId(m.id));
+    if (hasRealMods) {
+      manifestClone.modules = (manifestClone.modules || []).filter(
+        (m) => m && (!isSyntheticGhostModuleId(m.id) || (m.lessons && m.lessons.length > 0))
+      );
+    }
+
+    const internalLessons = [];
+    for (const mod of (manifestClone.modules || [])) {
+      for (const lesson of (mod.lessons || [])) {
+        const contentId = extractThinkificContentIdFromUrl(lesson.sourceUrl);
+        const isQuiz = String(lesson.sourceUrl || '').toLowerCase().includes('/quizzes/');
+        const isPdf = String(lesson.sourceUrl || '').toLowerCase().includes('/pdfs/');
+        internalLessons.push({
+          moduleId: mod.id,
+          moduleTitle: mod.title || mod.id,
+          lessonId: lesson.id,
+          lessonTitle: lesson.title || lesson.id,
+          sourceUrl: lesson.sourceUrl || '',
+          contentId: contentId || '',
+          contentableId: contentId || '',
+          contentableType: isQuiz ? 'Quiz' : (isPdf ? 'Pdf' : 'Lesson'),
+          contentUrl: ''
+        });
+      }
+    }
+
+    return {
+      manifest: manifestClone,
+      internalLessons: internalLessons,
+      courseImages: extractCourseLevelImages(null),
+      source: 'cached-archive'
+    };
+  }
+
+  /** Fallback syllabus scraper reading top-level chapters & lesson links from the sidebar DOM. */
   function scrapeDomSyllabus(courseSlug) {
     const titleEl =
       document.querySelector('[class*="course-player__course-title"], [data-qa="course-title"], .course-progress__title, h1');
@@ -897,32 +1077,57 @@
 
     const modules = [];
     const internalLessons = [];
+    const seenGlobalUrls = new Set();
 
-    const chapterEls = Array.from(
-      document.querySelectorAll(
-        '[class*="chapter-item"], [data-qa*="chapter"], .course-player__chapters-menu > li, .course-curriculum__chapter'
-      )
-    );
+    // Query chapter containers in strict specificity order so nested inner wrappers
+    // inside a chapter never spawn bogus `27_Module_27` folders!
+    const hasLessonLink = (el) => Boolean(el && el.querySelector('a[href*="/courses/take/"]'));
+    let chapterEls = [];
+    const specificSelectors = [
+      '.course-player__chapters-menu > li',
+      '.course-curriculum__chapter',
+      'li[class*="chapter-item"]',
+      '[data-qa="chapter-item"]'
+    ];
+    for (const sel of specificSelectors) {
+      const found = Array.from(document.querySelectorAll(sel)).filter(hasLessonLink);
+      if (found.length > 0) {
+        chapterEls = found;
+        break;
+      }
+    }
+    if (chapterEls.length === 0) {
+      const candidates = Array.from(
+        document.querySelectorAll('[class*="chapter-item"], [data-qa*="chapter"]')
+      ).filter(hasLessonLink);
+      // Keep only outermost containers so child divs are never treated as extra modules
+      chapterEls = candidates.filter((el) => !candidates.some((other) => other !== el && other.contains(el)));
+    }
 
     if (chapterEls.length > 0) {
       chapterEls.forEach((chEl, chIdx) => {
-        const chHeading =
-          chEl.querySelector('h2, h3, [class*="chapter-title"], [class*="chapter__title"], button');
-        const chTitle = (chHeading && chHeading.textContent ? chHeading.textContent.trim() : '') || ('Module ' + (chIdx + 1));
-        const moduleId = Spec.formatOrderedId(chIdx + 1, chTitle, 'Module');
+        const chHeading = chEl.querySelector(
+          'h2, h3, [class*="chapter-title"], [class*="chapter__title"], [class*="chapter-name"], button'
+        );
+        const rawHeading = (chHeading && chHeading.textContent ? chHeading.textContent : '')
+          .replace(/\s+/g, ' ')
+          .replace(/\s*\d+\s*\/\s*\d+\s*$/, '')
+          .trim();
+        const chTitle = rawHeading || ('Module ' + (chIdx + 1));
+        const moduleId = Spec.formatOrderedId(modules.length + 1, chTitle, 'Module');
 
         const lessonLinks = Array.from(
           chEl.querySelectorAll('a[href*="/courses/take/"], [class*="content-item"] a, li[class*="content-item"]')
         );
-        const seenUrls = new Set();
         const lessons = [];
 
         lessonLinks.forEach((el) => {
           const anchor = el.tagName === 'A' ? el : el.querySelector('a');
           const href = anchor ? anchor.getAttribute('href') : '';
           const absUrl = href ? new URL(href, window.location.origin).href : window.location.href;
-          if (href && seenUrls.has(absUrl)) return;
-          if (href) seenUrls.add(absUrl);
+          const normUrl = absUrl.split('?')[0].replace(/\/+$/, '');
+          if (href && seenGlobalUrls.has(normUrl)) return;
+          if (href) seenGlobalUrls.add(normUrl);
 
           const rawText = (el.textContent || '').replace(/\s+/g, ' ').trim();
           if (!rawText) return;
@@ -965,7 +1170,7 @@
           id: lessonId,
           title: text,
           sourceUrl: absUrl,
-          assets: [{ type: 'notes', file: lessonId + '.md', status: 'pending' }]
+          assets: [{ type: 'notes', file: 'lesson.md', status: 'pending' }]
         });
         internalLessons.push({
           moduleId: '01_Course_Lessons',
@@ -998,20 +1203,42 @@
     };
   }
 
-  /** Try Thinkific's same-origin Course Player API first, falling back to DOM scraping. */
+  /**
+   * Try Thinkific's same-origin Course Player API first (retrying once on transient failure),
+   * aligning against any existing archived/hydrated course manifest; fall back to cached
+   * archive structure before ever scraping DOM chapter wrappers.
+   */
   async function scanSyllabus() {
     const info = detectThinkific();
+    const existingRecord = await fetchExistingArchivedCourse(info.courseSlug);
+
     if (info.courseSlug) {
-      try {
-        const apiData = await fetchJsonSameOrigin('/api/course_player/v2/courses/' + encodeURIComponent(info.courseSlug));
-        if (apiData && (apiData.chapters || apiData.course || apiData.contents)) {
-          return parseThinkificApiSyllabus(apiData, info.courseSlug);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const apiData = await fetchJsonSameOrigin('/api/course_player/v2/courses/' + encodeURIComponent(info.courseSlug));
+          if (apiData && (apiData.chapters || apiData.course || apiData.contents)) {
+            const apiSyllabus = parseThinkificApiSyllabus(apiData, info.courseSlug);
+            return alignSyllabusWithExistingManifest(apiSyllabus, existingRecord);
+          }
+        } catch (_) {
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 300));
+          }
         }
-      } catch (_) {
-        // Fall through to DOM scraper
       }
     }
-    return scrapeDomSyllabus(info.courseSlug);
+
+    if (
+      existingRecord &&
+      existingRecord.manifest &&
+      Array.isArray(existingRecord.manifest.modules) &&
+      existingRecord.manifest.modules.length > 0
+    ) {
+      return buildSyllabusResultFromCachedArchive(existingRecord);
+    }
+
+    const domSyllabus = scrapeDomSyllabus(info.courseSlug);
+    return alignSyllabusWithExistingManifest(domSyllabus, existingRecord);
   }
 
   // ===========================================================================
@@ -1625,11 +1852,17 @@
     // 5. Video (`<lessonDir>/video.mp4`) + DRM boundary
     const videoStreams = pageStreams.filter((s) => ['mp4', 'hls', 'dash', 'wistia', 'embed'].includes(s.kind));
     const mp4Stream = videoStreams.find((s) => s.kind === 'mp4' && !s.drmProtected);
+    const wistiaStream = videoStreams.find((s) => s.wistiaId);
     if (videoStreams.length > 0 || mediaSnapshot.drmDetected) {
       const isDrm = mediaSnapshot.drmDetected || videoStreams.some((s) => s.drmProtected);
       const willDownloadMp4 = !isDrm && Boolean(mp4Stream) && opts.downloadVideos !== false;
       if (willDownloadMp4) {
-        directDownloads.push({ url: mp4Stream.url, path: lessonDir + '/video.mp4', kind: 'video' });
+        directDownloads.push({
+          url: mp4Stream.url,
+          wistiaId: mp4Stream.wistiaId || (wistiaStream && wistiaStream.wistiaId) || '',
+          path: lessonDir + '/video.mp4',
+          kind: 'video'
+        });
       }
       assets.push({
         type: 'video',
@@ -1682,6 +1915,7 @@
       directDownloads: directDownloads,
       linkEntries: linkEntries,
       streamsByLesson: { [mod.id + '/' + lesson.id]: pageStreams },
+      singleLesson: true,
       writeToDisk: opts.writeToDisk !== false,
       autoSubmitForms: Boolean(opts.autoSubmitForms)
     });
@@ -2014,12 +2248,18 @@
       // 6. Video (`<lessonDir>/video.mp4`) + DRM boundary
       const videoStreams = nonPdfStreams.filter((s) => ['mp4', 'hls', 'dash', 'wistia', 'embed'].includes(s.kind));
       const mp4Stream = videoStreams.find((s) => s.kind === 'mp4' && !s.drmProtected);
+      const wistiaStream = videoStreams.find((s) => s.wistiaId);
       const isVideoLesson = String(meta.contentableType || '').toLowerCase().includes('video');
       if (videoStreams.length > 0 || isVideoLesson || mediaInfo.drmProtected) {
         if (mediaInfo.drmProtected) drmCount++;
         const willDownloadMp4 = !mediaInfo.drmProtected && Boolean(mp4Stream) && opts.downloadVideos !== false;
         if (willDownloadMp4) {
-          directDownloads.push({ url: mp4Stream.url, path: lessonDir + '/video.mp4', kind: 'video' });
+          directDownloads.push({
+            url: mp4Stream.url,
+            wistiaId: mp4Stream.wistiaId || (wistiaStream && wistiaStream.wistiaId) || '',
+            path: lessonDir + '/video.mp4',
+            kind: 'video'
+          });
         }
         assets.push({
           type: 'video',

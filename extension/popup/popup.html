@@ -53,6 +53,12 @@
         <div class="path-preview" id="onboarding-path-preview">Downloads/Anamnesis/courses/</div>
       </div>
 
+      <div id="onboarding-discovery-box" class="discovery-box hidden">
+        <div class="discovery-title" id="onboarding-discovery-title">Existing courses found on disk!</div>
+        <div class="discovery-copy" id="onboarding-discovery-copy"></div>
+        <button id="btn-onboarding-import" class="btn tiny primary" type="button">Import Existing Folder</button>
+      </div>
+
       <p class="hint-box">
         Tip: Firefox restricts extensions to saving inside your Downloads folder. To archive onto an external drive or NAS, set your Firefox Downloads folder there in Firefox Settings.
       </p>
@@ -155,9 +161,23 @@
 
       <!-- TAB 2: MY COURSES -->
       <section id="tab-archive" class="tab-panel">
+        <div class="section-header">
+          <h2>Archived Courses</h2>
+          <div class="header-actions">
+            <button id="btn-hydrate-desktop" class="btn tiny secondary" title="Scan Anamnesis Desktop library folder">Sync Desktop</button>
+            <button id="btn-import-folder" class="btn tiny secondary" title="Import existing Downloads/Anamnesis folder">Import Folder</button>
+          </div>
+        </div>
+        <div id="disk-discovery-banner" class="discovery-box hidden">
+          <div class="discovery-title" id="disk-discovery-title">Found existing courses on disk</div>
+          <div class="discovery-copy" id="disk-discovery-copy"></div>
+          <div class="btn-row">
+            <button id="btn-discovery-import" class="btn tiny primary">Import Folder to Restore</button>
+          </div>
+        </div>
         <div id="courses-list" class="stack"></div>
         <div id="courses-empty" class="empty-state hidden">
-          No courses saved yet. Open any course lesson and click <strong>Download Current Lesson</strong> or <strong>Download Full Course</strong>.
+          No courses saved yet. Open any course lesson and click <strong>Download Current Lesson</strong> or <strong>Download Full Course</strong>, or click <strong>Import Folder</strong> if you already have courses on disk.
         </div>
         <div id="archive-toast" class="toast hidden"></div>
       </section>
