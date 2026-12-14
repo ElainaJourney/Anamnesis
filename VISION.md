@@ -6,9 +6,16 @@
 
 ## 1. The Vision
 
+***Learning as remembering. Knowledge as cartography.***
+
 **Anamnesis** is an open-source, offline-first **"Jellyfin for Learning"** ecosystem paired with **The World of *Loci***—an open, decentralized, human-first learning and creation metaverse.
 
-Learning is the process of **cartography**: every course you study, flashcard you master, and skill you practice maps new territory across your possibilities. Inside *Loci*, a cosmic nebula recedes to reveal your personal **Library of *Loci*** and an infinitely branching landscape organized by open library decimals. Personal homes drop into community Neighborhoods; sitting down in a home's Reading Nook transitions seamlessly into your private Library of *Loci*, while layered peer-to-peer networking lets friends visit each other's worlds, cross paths as **Digital Echoes**, or meet in shared Commons.
+Three core ideas anchor the project's name and design:
+* **Plato's *Anamnesis*** (*ἀνάμνησις*, "un-forgetting" / recollection): **learning as remembering**, reinforced through spaced repetition and lifelong personal archives.
+* **Simonides of Ceos's *Method of Loci*** (recorded by Cicero): grounding knowledge inside memorable 3D places you can inhabit and revisit.
+* **John Green's *Learning as Cartography*** (*"The Nerd's Guide to Learning Everything Online"*): every course you study, flashcard you master, and skill you practice maps new territory across the possibilities of your life.
+
+Inside *Loci*, a cosmic nebula recedes to reveal your personal **Library of *Loci*** and an infinitely branching landscape organized by open library decimals. Personal homes drop into community Neighborhoods; sitting down in a home's Reading Nook transitions seamlessly into your private Library of *Loci*, while layered peer-to-peer networking lets friends visit each other's worlds, cross paths as **Digital Echoes**, or meet in shared Commons.
 
 We believe creative tools and educational archives belong to the public. The tools are free and interoperable; **what humans create and learn with them holds the value.**
 

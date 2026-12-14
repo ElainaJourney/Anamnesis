@@ -1,0 +1,106 @@
+# Anamnesis & The World of *Loci*
+
+***Learning as remembering. Knowledge as cartography.***
+
+An open-source, offline-first **"Jellyfin for Learning"** paired with a cozy, human-first 3D learning and creation world.
+
+> **Early Development Preview:** Anamnesis is actively being built in the open. Core archiving, the Desktop player, FSRS spaced repetition, and the early *World of Loci* 3D client already run today—and artists, learners, educators, and developers are warmly invited to help shape what comes next.
+
+[Vision & Roadmap](./VISION.md) · [Technical Specification](./SPEC.md) · [*Loci* Style Guide](./world/loci/STYLE_GUIDE.md) · [Code License (`AGPL-3.0-or-later`)](./LICENSE) · [Lore & Art License (`CC-BY-SA-4.0`)](./world/loci/LICENSE.md)
+
+---
+
+## What Is Anamnesis?
+
+Right now, your education is scattered across a dozen websites, expiring subscriptions, walled-off apps, and ad-driven platforms. If a site shuts down or changes its pricing, your notes, videos, and progress can vanish overnight. Meanwhile, mainstream virtual worlds often chase corporate lock-in instead of community and creativity.
+
+**Anamnesis flips that model.** Creative and educational tools should belong to the public, be free and interoperable, and stay completely under your control—while **what humans learn and create with them holds the value.**
+
+### The Ideas Behind the Name
+
+* **Anamnesis — Plato:** Named after Plato's concept of *anamnesis* (*ἀνάμνησις*, "un-forgetting" or recollection): the idea of **learning as remembering**, keeping what you study vivid and alive instead of losing it to scattered tabs and forgotten accounts.
+* **Loci — Simonides of Ceos:** Named after the ancient **Method of Loci** (memory palaces), traditionally credited to the Greek poet **Simonides of Ceos** (and later recorded by Cicero): tying knowledge to memorable *places* you can literally walk through.
+* **Cartography — John Green:** Inspired by **John Green**'s reflection on **learning as the act of cartography** (from his TED talk *"The Nerd's Guide to Learning Everything Online"*): every subject you explore maps new territory across the possibilities of your life.
+
+### Key Ideas at a Glance
+
+* **Own Your Learning Archive:** Save courses, videos, subtitles, notes, PDFs, quizzes, and flashcards in plain, human-readable folders on your own computer or home server. Your archive works 100% offline and stays readable even if Anamnesis disappears.
+* **Learning as Cartography (*The World of Loci*):** Step inside your personal **Library of *Loci***—a retro-futuristic, cozy solarpunk sanctuary surrounded by a deep cosmic nebula. Every lesson you finish and flashcard you master pushes back the mist, revealing rolling landscapes, winding trails, and infinite branching territories organized using the open **Universal Decimal Classification (UDC)** (so subjects can grow forever without hitting proprietary library walls).
+* **Zero Bloat, Free Creative Tools On Demand:** Anamnesis doesn't weigh your device down with gigabytes of pre-installed software. Need Blender for a 3D modeling course or FreeCAD for engineering? Tools install only when you want them, can be reused across courses or on their own, and round-trip projects cleanly between an in-world practice bench and full desktop apps.
+* **Strictly Human-First Creativity:** Anamnesis contains **zero AI-generated art, 3D models, textures, music, sound effects, lore, or course content**. Human craft comes first. Optional local-first AI features are strictly opt-in for interactive study help (like language conversation practice or optional feedback on your answers).
+* **Private by Default, Social on Your Terms:** No corporate accounts, subscriptions, or terminal commands required for everyday learners. Study solo offline, sync devices or invite close friends directly peer-to-peer with a simple invite, drop personal homes into community **Neighborhoods**, sit in your Reading Nook to return to your private Library, or cross paths with fellow learners as **Digital Echoes**.
+* **Avatars That Actually Represent You:** Built on open **VRM / glTF** standards supporting humans, anthropomorphic animals, flexible body proportions, and mobility/disability accessories (like futuristic wheelchairs)—using one universal asset pipeline across desktop, handhelds, mobile, and future VR headsets.
+
+---
+
+## What Works Today
+
+* **Firefox Archiver Extension ([`extension/`](./extension)):** Archives Thinkific courses (lesson notes, PDFs, subtitles, videos with automatic recovery) and Google Forms quizzes into portable offline folders and standalone, interactive `.quiz.html` files you can open in any browser.
+* **Anamnesis Desktop App — *The Library of Loci* ([`desktop/`](./desktop)):** Dark-mode course player for videos, Markdown lessons, PDFs, and quizzes, combined with built-in **FSRS** spaced-repetition practice, study streaks, on-demand tool plugin management, and a peer-to-peer & social hub.
+* **The World of *Loci* 3D Client ([`loci-godot/`](./loci-godot)):** Explore a 3-story Heart Library rotunda and surrounding 3-Hex Solarpunk Garden, walk across continuous rolling hills and winding paver trails, inspect **Flashcard Totems** and **Digital Echoes**, customize a VRM-ready avatar in the Wardrobe, and open your **In-World 2D Holo-Tablet** (`Tab`) synced live with the Desktop app.
+* **Canonical World Vault ([`world/loci/`](./world/loci)):** An Obsidian worldbuilding vault containing the *World of Loci* lore templates, biome direction, and community contribution rules.
+
+---
+
+## Get Involved (Coders & Non-Coders Welcome!)
+
+You do **not** have to be a programmer to help build Anamnesis and *The World of Loci*:
+
+* **3D Modelers (Blender / FreeCAD):** Replace early placeholder geometry with human-crafted `.glb` props, architectural bays, lanterns, and avatar accessories following [`world/loci/STYLE_GUIDE.md`](./world/loci/STYLE_GUIDE.md).
+* **Illustrators, Texture Painters & UI Artists:** Help bring our painterly, cozy solarpunk + cyberpunk-edge dream palette to life.
+* **Musicians & Sound Designers:** Contribute original ambient tracks and gentle spatial soundscapes.
+* **Writers & Worldbuilders:** Submit locations, characters, and story beats to the canonical lore vault — start with [`world/loci/CONTRIBUTING_LORE.md`](./world/loci/CONTRIBUTING_LORE.md).
+* **Educators & Course Creators:** Design open courses, flashcard decks, or native interactive labs for any subject.
+* **Learners & Testers:** Try the Desktop app, Firefox extension, and Godot 3D client, report rough edges, and share how it feels for real daily study.
+* **Developers:** Help build out FSRS deck importers, real-time `iroh` / WebRTC / Freenet / Reticulum networking, Godot spatial workbenches, and OpenXR VR support.
+
+---
+
+## For Technical Users & Developers
+
+If you want schemas, architecture, or build instructions, jump straight to the technical docs:
+
+| Document | What's Inside |
+| :--- | :--- |
+| [**`VISION.md`**](./VISION.md) | Full project vision, non-negotiable principles, architecture, roadmap & LLM context |
+| [**`SPEC.md`**](./SPEC.md) | Open Learning Archive Specification (`v1.1` / `v1.2`): schemas, companion bridge, UDC, P2P, avatars & tool plugins |
+| [**`AGENTS.md`**](./AGENTS.md) | Entry point & guardrails for AI coding assistants working in the repo |
+| [**`loci-godot/README.md`**](./loci-godot/README.md) | Controls, setup, and live-sync instructions for the Godot 4.8 3D client |
+| [**`world/loci/00_Vault_Home.md`**](./world/loci/00_Vault_Home.md) | Home note for the Obsidian lore & worldbuilding vault |
+
+<details>
+<summary><strong>Repository Layout & Local Dev / Verification Commands</strong></summary>
+
+* [`core/`](./core) — Shared `anamnesis-core` Rust library (`SPEC` parser, `events.jsonl` streaks, FSRS, UDC, *Loci*, P2P, social, on-demand tool plugins)
+* [`desktop/`](./desktop) — Tauri v2 + Svelte 5 Desktop app & local Companion Bridge (`127.0.0.1:47291`)
+* [`extension/`](./extension) — Firefox MV3 course & quiz archiver (`v2.0.0`)
+* [`loci-godot/`](./loci-godot) — Godot 4.8 3D *World of Loci* client
+* [`sdk/`](./sdk) — Client SDK helpers (e.g., GDScript live bridge SDK)
+* [`world/loci/`](./world/loci) — Canonical Obsidian world vault & environment style guide
+* [`tests/`](./tests) — Automated extension & spec regression suite
+
+```bash
+# Run extension & specification checks
+python3 tests/verify.py
+
+# Run Rust core & desktop backend tests
+cargo test --workspace --offline
+
+# Launch the Desktop app in dev mode (after `npm --prefix desktop install`)
+npm --prefix desktop run tauri dev
+
+# Headless Godot 4.8 scene/script check (macOS path)
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path loci-godot --quit
+```
+
+</details>
+
+---
+
+## Licensing — Free Tools, Creators Own Their Work
+
+Copyright (C) 2026 Elaina (ElainaJourney) and Anamnesis Contributors
+
+* **Software Codebase:** Licensed under the **GNU Affero General Public License v3.0 or later ([`AGPL-3.0-or-later`](./LICENSE))** — ensuring both the client apps and any hosted server deployments stay open source.
+* **Canonical Lore, Art & Documentation:** Licensed under **Creative Commons Attribution-ShareAlike 4.0 International ([`CC-BY-SA-4.0`](./world/loci/LICENSE.md))**.
+* **Independent Courses & Creator Works:** Courses, flashcard decks, avatars, and original worlds created *for* Anamnesis remain **100% owned by their creators** and may be shared freely or sold under any license.
