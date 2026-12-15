@@ -667,8 +667,12 @@ fn create_social_post(
     text: String,
     udc_code: Option<String>,
 ) -> Result<CommunityPost, String> {
-    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
-    create_post(&user_root, &channel, &text, udc_code.as_deref().unwrap_or(""))
+    let created = {
+        let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+        create_post(&user_root, &channel, &text, udc_code.as_deref().unwrap_or(""))?
+    };
+    state.iroh_p2p.trigger_all_friends_sync_async();
+    Ok(created)
 }
 
 #[tauri::command]

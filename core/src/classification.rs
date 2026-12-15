@@ -101,12 +101,15 @@ const UDC_CATALOG: &[StaticUdcRow] = &[
     // 6 — Applied Sciences, Medicine, Engineering & Practical Crafts
     StaticUdcRow { code: "6", label: "Applied Sciences, Medicine & Technology", keywords: "technology engineering craft maker practical" },
     StaticUdcRow { code: "61", label: "Medicine, Anatomy & Health", keywords: "medicine anatomy health fitness nutrition first aid" },
+    StaticUdcRow { code: "611", label: "Human Anatomy & Physiology", keywords: "anatomy bones muscles skeleton medical z-anatomy figure" },
     StaticUdcRow { code: "62", label: "Engineering & Hardware", keywords: "engineering mechanical cad freecad robotics" },
-    StaticUdcRow { code: "621.3", label: "Electrical Engineering & Electronics", keywords: "electronics circuits arduino soldering electrical" },
+    StaticUdcRow { code: "621.3", label: "Electrical Engineering & Electronics", keywords: "electronics circuits arduino soldering electrical kicad simulide pcb" },
+    StaticUdcRow { code: "621.7", label: "3D Printing, Fabrication & Manufacturing", keywords: "3d printing slicer orcaslicer prusaslicer cnc laser fabrication" },
     StaticUdcRow { code: "63", label: "Agriculture, Gardening & Permaculture", keywords: "gardening plants farming permaculture solarpunk" },
     StaticUdcRow { code: "641", label: "Cooking & Culinary Arts", keywords: "cooking baking culinary food recipes kitchen" },
     StaticUdcRow { code: "674", label: "Woodworking & Carpentry", keywords: "woodworking carpentry furniture timber joinery" },
     StaticUdcRow { code: "68", label: "Crafts, Sewing & Making", keywords: "sewing knitting leathercraft bookbinding making" },
+    StaticUdcRow { code: "687.016", label: "Pattern Making, Sewing & Garment Design", keywords: "sewing pattern drafting garment cloth fashion tailoring marvelous ac9 seamly2d draping" },
     // 7 — Arts, Architecture, Music & Recreation
     StaticUdcRow { code: "7", label: "The Arts, Recreation & Sports", keywords: "art creative design craft" },
     StaticUdcRow { code: "72", label: "Architecture & Spatial Design", keywords: "architecture buildings urbanism interior" },
@@ -133,7 +136,7 @@ const UDC_CATALOG: &[StaticUdcRow] = &[
     StaticUdcRow { code: "82", label: "Literature & Creative Writing", keywords: "literature novels poetry creative writing storytelling worldbuilding" },
     // 9 — Geography, Biography & History
     StaticUdcRow { code: "9", label: "Geography, Biography & History", keywords: "history geography cartography maps" },
-    StaticUdcRow { code: "91", label: "Geography & Cartography", keywords: "geography maps cartography world travel" },
+    StaticUdcRow { code: "91", label: "Geography, Cartography & OpenStreetMap", keywords: "geography maps cartography osm openstreetmap gis qgis surveying travel" },
     StaticUdcRow { code: "93", label: "History & World Civilizations", keywords: "history ancient medieval modern world history" },
 ];
 

@@ -25,9 +25,14 @@
   import PracticeView from './lib/PracticeView.svelte';
   import LociWorldView from './lib/LociWorldView.svelte';
   import SyncView from './lib/SyncView.svelte';
+  import { startGamepadController } from './lib/gamepad.js';
 
+  const TAB_ORDER = ['courses', 'practice', 'loci', 'sync'];
   let activeTab = $state('courses'); // 'courses' | 'practice' | 'loci' | 'sync'
   let theme = $state('dark');
+  let bigScreenMode = $state(false);
+  let controllerName = $state('');
+  let isFullscreen = $state(false);
   let config = $state(null);
   let profiles = $state({
     activeUserId: 'default',
@@ -58,6 +63,25 @@
   function applyTheme(nextTheme) {
     theme = nextTheme === 'light' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', theme);
+  }
+
+  function setBigScreenMode(next) {
+    bigScreenMode = Boolean(next);
+    document.documentElement.setAttribute('data-bigscreen', bigScreenMode ? 'true' : 'false');
+  }
+
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        isFullscreen = false;
+      } else {
+        await document.documentElement.requestFullscreen();
+        isFullscreen = true;
+      }
+    } catch (_) {
+      isFullscreen = Boolean(document.fullscreenElement);
+    }
   }
 
   async function refreshAll() {
@@ -146,12 +170,48 @@
 
   onMount(() => {
     refreshAll();
+    const stopGamepad = startGamepadController({
+      onActivate: (name) => {
+        controllerName = name || 'Controller';
+        setBigScreenMode(true);
+      },
+      onSwitchTab: (delta) => {
+        const idx = TAB_ORDER.indexOf(activeTab);
+        const nextIdx = (idx + delta + TAB_ORDER.length) % TAB_ORDER.length;
+        activeTab = TAB_ORDER[nextIdx];
+      },
+      onToggleFullscreen: () => {
+        toggleFullscreen();
+      },
+      onBack: () => {
+        if (profileMenuOpen) {
+          profileMenuOpen = false;
+          return;
+        }
+        const backBtn = document.querySelector('[data-gp-back="true"]');
+        if (backBtn && typeof backBtn.click === 'function') {
+          backBtn.click();
+          return;
+        }
+        if (document.activeElement && typeof document.activeElement.blur === 'function') {
+          document.activeElement.blur();
+        }
+      }
+    });
+    const onFsChange = () => {
+      isFullscreen = Boolean(document.fullscreenElement);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
     // Periodically refresh streaks so live Firefox Extension & Godot events appear automatically
     const timer = setInterval(async () => {
       const sum = await getStreakSummary().catch(() => null);
       if (sum) streak = sum;
     }, 10000);
-    return () => clearInterval(timer);
+    return () => {
+      stopGamepad();
+      document.removeEventListener('fullscreenchange', onFsChange);
+      clearInterval(timer);
+    };
   });
 </script>
 
@@ -248,6 +308,14 @@
           </div>
         {/if}
       </div>
+      <button
+        class="secondary small"
+        type="button"
+        onclick={() => setBigScreenMode(!bigScreenMode)}
+        title="Toggle Big Screen / Steam Deck / Controller UI mode"
+      >
+        {bigScreenMode ? '🎮 Big Screen On' : '🎮 Big Screen'}
+      </button>
       <button class="secondary small" onclick={toggleTheme}>
         {theme === 'dark' ? 'Light' : 'Dark'}
       </button>
@@ -306,10 +374,34 @@
       {:else if activeTab === 'loci'}
         <LociWorldView {lociWorld} {streak} />
       {:else}
-        <SyncView {config} {streak} onConfigChanged={refreshAll} />
+        <SyncView {config} {streak} {courses} onConfigChanged={refreshAll} />
       {/if}
     {/key}
   </main>
+
+  {#if bigScreenMode}
+    <aside class="controller-bar" aria-label="Controller and Big Screen Bar">
+      <div class="controller-hints">
+        <span class="badge ok">🎮 {controllerName || 'Big Screen Mode'}</span>
+        <span><strong>D-Pad</strong> Move</span>
+        <span><strong>A</strong> Select</span>
+        <span><strong>B</strong> Back</span>
+        <span><strong>LB / RB</strong> Tabs</span>
+        {#if activeTab === 'practice'}
+          <span><strong>X</strong> Again · <strong>Y</strong> Good</span>
+        {/if}
+        <span><strong>Start</strong> Fullscreen</span>
+      </div>
+      <div class="controller-actions">
+        <button type="button" class="secondary small" onclick={toggleFullscreen}>
+          {isFullscreen ? 'Exit Fullscreen' : '⛶ Fullscreen'}
+        </button>
+        <button type="button" class="secondary small" onclick={() => setBigScreenMode(false)}>
+          Exit Big Screen
+        </button>
+      </div>
+    </aside>
+  {/if}
 </div>
 
 <style>
@@ -553,5 +645,37 @@
   .small-err {
     font-size: 0.78rem;
     color: #f42eb1;
+  }
+
+  .controller-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.65rem 1.25rem;
+    background: var(--surface);
+    border-top: 2px solid var(--accent);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.45);
+  }
+
+  .controller-hints {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.85rem;
+    font-size: 0.86rem;
+  }
+
+  .controller-actions {
+    display: flex;
+    gap: 0.5rem;
   }
 </style>

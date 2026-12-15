@@ -209,3 +209,29 @@ code {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(23, 232, 226, 0.5);
 }
+
+/* ============================================================================
+ * Big-Screen / Steam Deck / Gamepad Controller Mode (`data-bigscreen="true"`)
+ * ============================================================================ */
+:root[data-bigscreen="true"] {
+  font-size: 18px;
+}
+
+:root[data-bigscreen="true"] body {
+  padding-bottom: 4.5rem;
+}
+
+:root[data-bigscreen="true"] button,
+:root[data-bigscreen="true"] select,
+:root[data-bigscreen="true"] input {
+  min-height: 44px;
+}
+
+:root[data-bigscreen="true"] :focus,
+:root[data-bigscreen="true"] :focus-visible {
+  outline: 3px solid #17e8e2 !important;
+  outline-offset: 2px !important;
+  box-shadow:
+    0 0 0 5px rgba(244, 46, 177, 0.4),
+    0 0 18px rgba(23, 232, 226, 0.45) !important;
+}

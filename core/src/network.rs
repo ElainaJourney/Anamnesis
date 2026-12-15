@@ -15,8 +15,9 @@
 
 use crate::events::now_iso;
 use crate::social::{
-    append_cheers, build_my_profile_card, load_cheers, load_friends, load_or_create_identity,
-    upsert_friend_from_card, Cheer, FriendProfileCard,
+    append_cheers, append_posts, build_my_profile_card, load_cheers, load_friends,
+    load_or_create_identity, load_posts, upsert_friend_from_card, Cheer, CommunityPost,
+    FriendProfileCard,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -117,6 +118,8 @@ pub struct SyncEnvelope {
     pub profile: FriendProfileCard,
     #[serde(default)]
     pub cheers: Vec<Cheer>,
+    #[serde(default)]
+    pub posts: Vec<CommunityPost>,
     pub sent_at: String,
 }
 
@@ -127,6 +130,8 @@ pub struct PeerSyncOutcome {
     pub synced_peers: usize,
     pub failed_peers: usize,
     pub received_cheers: usize,
+    #[serde(default)]
+    pub received_posts: usize,
     pub messages: Vec<String>,
 }
 
@@ -315,8 +320,8 @@ pub fn save_network_config(archive_root: &Path, cfg: &NetworkConfig) -> Result<(
 // 4. Transport-Agnostic Sync Envelope Exchange (Used by P2P, Freenet & LXMF)
 // ============================================================================
 
-/// Build an outgoing `SyncEnvelope` containing our live profile card and recent cheers
-/// addressed to `target_peer_id` (if specified).
+/// Build an outgoing `SyncEnvelope` containing our live profile card, recent cheers
+/// addressed to `target_peer_id` (if specified), and recent study/subject/course posts.
 pub fn build_sync_envelope(
     archive_root: &Path,
     target_peer_id: Option<&str>,
@@ -335,22 +340,26 @@ pub fn build_sync_envelope(
         .rev()
         .take(20)
         .collect();
+    let mut posts = load_posts(archive_root, None).unwrap_or_default();
+    posts.truncate(50);
 
     Ok(SyncEnvelope {
         schema_version: 1,
         profile,
         cheers,
+        posts,
         sent_at: now_iso(),
     })
 }
 
 /// Merge an incoming `SyncEnvelope` received over ANY transport (Direct P2P, Freenet,
-/// or Reticulum): updates the sender's friend streak card and stores any cheers for us.
-pub fn ingest_sync_envelope(
+/// or Reticulum): updates the sender's friend streak card, stores cheers for us, and
+/// deduplicates incoming subject/course/feed posts. Returns `(received_cheers, received_posts)`.
+pub fn ingest_sync_envelope_counts(
     archive_root: &Path,
     envelope: &SyncEnvelope,
     transport_name: &str,
-) -> Result<usize, String> {
+) -> Result<(usize, usize), String> {
     let me = load_or_create_identity(archive_root)?;
     if envelope.profile.peer_id != me.peer_id {
         let _ = upsert_friend_from_card(archive_root, &envelope.profile, transport_name)?;
@@ -368,7 +377,18 @@ pub fn ingest_sync_envelope(
         })
         .collect();
 
-    append_cheers(archive_root, &incoming_for_me)
+    let received_cheers = append_cheers(archive_root, &incoming_for_me)?;
+    let received_posts = append_posts(archive_root, &envelope.posts)?;
+    Ok((received_cheers, received_posts))
+}
+
+/// Merge an incoming `SyncEnvelope` and return the count of newly stored cheers.
+pub fn ingest_sync_envelope(
+    archive_root: &Path,
+    envelope: &SyncEnvelope,
+    transport_name: &str,
+) -> Result<usize, String> {
+    ingest_sync_envelope_counts(archive_root, envelope, transport_name).map(|(cheers, _)| cheers)
 }
 
 // ============================================================================
@@ -475,6 +495,7 @@ pub fn sync_all_direct_peers(archive_root: &Path) -> Result<PeerSyncOutcome, Str
         synced_peers: 0,
         failed_peers: 0,
         received_cheers: 0,
+        received_posts: 0,
         messages: Vec::new(),
     };
 
@@ -505,7 +526,7 @@ pub fn sync_all_direct_peers(archive_root: &Path) -> Result<PeerSyncOutcome, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::social::{compute_card_digest, send_cheer};
+    use crate::social::{compute_card_digest, create_post, load_posts, send_cheer};
     use chrono::Utc;
 
     #[test]
@@ -536,11 +557,23 @@ mod tests {
         assert_ne!(id_a.peer_id, id_b.peer_id);
 
         let _ = send_cheer(&dir_a, &id_b.peer_id, "🎉", "Crushed chapter 3!").expect("cheer");
+        let _ = create_post(
+            &dir_a,
+            "course:811.112.2:german-a1",
+            "Finished lesson 4!",
+            "811.112.2",
+        )
+        .expect("course post");
         let mut env_from_a = build_sync_envelope(&dir_a, Some(&id_b.peer_id)).expect("env a");
         env_from_a.profile.payload_digest = compute_card_digest(&env_from_a.profile);
 
-        let received = ingest_sync_envelope(&dir_b, &env_from_a, "freenet").expect("ingest");
-        assert_eq!(received, 1);
+        let (received_cheers, received_posts) =
+            ingest_sync_envelope_counts(&dir_b, &env_from_a, "freenet").expect("ingest");
+        assert_eq!(received_cheers, 1);
+        assert_eq!(received_posts, 1);
+
+        let dedup = ingest_sync_envelope_counts(&dir_b, &env_from_a, "freenet").expect("dedup");
+        assert_eq!(dedup, (0, 0));
 
         let b_friends = load_friends(&dir_b).expect("b friends");
         assert_eq!(b_friends.len(), 1);
@@ -551,6 +584,11 @@ mod tests {
         assert_eq!(b_cheers.len(), 1);
         assert_eq!(b_cheers[0].direction, "received");
         assert_eq!(b_cheers[0].message, "Crushed chapter 3!");
+
+        let b_course_posts =
+            load_posts(&dir_b, Some("course:811.112.2:german-a1")).expect("b course posts");
+        assert_eq!(b_course_posts.len(), 1);
+        assert_eq!(b_course_posts[0].text, "Finished lesson 4!");
 
         let statuses = probe_all_transports(&loaded);
         assert_eq!(statuses.len(), 4);

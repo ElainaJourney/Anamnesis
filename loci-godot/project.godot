@@ -19,6 +19,7 @@ config/icon="res://icon.svg"
 [autoload]
 
 Anamnesis="*res://scripts/anamnesis_sdk.gd"
+PresenceHaptics="*res://scripts/presence_haptics_bus.gd"
 
 [display]
 

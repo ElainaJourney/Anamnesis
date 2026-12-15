@@ -15,7 +15,8 @@
 
 use anamnesis_core::events::now_iso;
 use anamnesis_core::network::{
-    build_sync_envelope, ingest_sync_envelope, load_network_config, PeerSyncOutcome, SyncEnvelope,
+    build_sync_envelope, ingest_sync_envelope_counts, load_network_config, PeerSyncOutcome,
+    SyncEnvelope,
 };
 use anamnesis_core::social::{
     is_authorized_iroh_peer, load_friends, load_or_create_identity, save_identity,
@@ -31,8 +32,8 @@ use tokio::runtime::Runtime;
 
 /// Dedicated ALPN protocol name for Anamnesis Level 1 encrypted P2P sync.
 pub const ANAMNESIS_SYNC_ALPN: &[u8] = b"anamnesis/sync/1";
-/// Maximum incoming `SyncEnvelope` payload size (256 KB — protects against oversized frames).
-const MAX_ENVELOPE_BYTES: usize = 256 * 1024;
+/// Maximum incoming `SyncEnvelope` payload size (512 KB — covers profile + cheers + recent posts).
+const MAX_ENVELOPE_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -257,7 +258,7 @@ impl IrohP2pHandle {
         friend_node_id: &str,
         friend_relay_url: &str,
         target_peer_id: &str,
-    ) -> Result<usize, String> {
+    ) -> Result<(usize, usize), String> {
         let h = self.clone();
         let nid = friend_node_id.trim().to_string();
         let rurl = friend_relay_url.trim().to_string();
@@ -284,6 +285,30 @@ impl IrohP2pHandle {
         });
     }
 
+    /// Fire-and-forget encrypted `iroh` sync across all paired friends that carry an
+    /// `iroh_node_id` (used when publishing a Subject/Course chat message or study feed post).
+    pub fn trigger_all_friends_sync_async(&self) {
+        let h = self.clone();
+        self.runtime.spawn(async move {
+            let archive = h.current_archive_root();
+            let Ok(friends) = load_friends(&archive) else {
+                return;
+            };
+            for friend in friends {
+                if friend.iroh_node_id.trim().is_empty() {
+                    continue;
+                }
+                let _ = h
+                    .sync_single_friend(
+                        &friend.iroh_node_id,
+                        &friend.iroh_relay_url,
+                        &friend.peer_id,
+                    )
+                    .await;
+            }
+        });
+    }
+
     /// Sync all paired friends that carry an `iroh_node_id` over encrypted QUIC streams.
     pub fn sync_all_friends_blocking(&self) -> Result<PeerSyncOutcome, String> {
         let h = self.clone();
@@ -294,6 +319,7 @@ impl IrohP2pHandle {
                 synced_peers: 0,
                 failed_peers: 0,
                 received_cheers: 0,
+                received_posts: 0,
                 messages: Vec::new(),
             };
 
@@ -309,9 +335,10 @@ impl IrohP2pHandle {
                     )
                     .await
                 {
-                    Ok(cheers) => {
+                    Ok((cheers, posts)) => {
                         outcome.synced_peers += 1;
                         outcome.received_cheers += cheers;
+                        outcome.received_posts += posts;
                         outcome
                             .messages
                             .push(format!("Synced with {} via iroh P2P", friend.display_name));
@@ -333,7 +360,7 @@ impl IrohP2pHandle {
         friend_node_id: &str,
         friend_relay_url: &str,
         target_peer_id: &str,
-    ) -> Result<usize, String> {
+    ) -> Result<(usize, usize), String> {
         self.ensure_started_if_enabled().await;
         let endpoint = self
             .inner
@@ -389,9 +416,10 @@ impl IrohP2pHandle {
         let reply_env: SyncEnvelope = serde_json::from_slice(&reply_bytes)
             .map_err(|e| format!("Invalid SyncEnvelope from peer: {}", e))?;
 
-        let received_cheers = ingest_sync_envelope(&archive, &reply_env, "iroh")?;
+        let (received_cheers, received_posts) =
+            ingest_sync_envelope_counts(&archive, &reply_env, "iroh")?;
         conn.close(0u32.into(), b"done");
-        Ok(received_cheers)
+        Ok((received_cheers, received_posts))
     }
 }
 
@@ -434,7 +462,7 @@ async fn handle_incoming_connection(
         .map_err(|e| format!("Malformed SyncEnvelope: {}", e))?;
     let sender_peer_id = incoming_env.profile.peer_id.clone();
 
-    let _ = ingest_sync_envelope(&archive, &incoming_env, "iroh")?;
+    let _ = ingest_sync_envelope_counts(&archive, &incoming_env, "iroh")?;
     let reply_env = build_sync_envelope(&archive, Some(&sender_peer_id))?;
     let reply_bytes = serde_json::to_vec(&reply_env)
         .map_err(|e| format!("Failed encoding reply envelope: {}", e))?;
@@ -510,22 +538,7 @@ fn load_or_create_secret_key(archive_root: &Path) -> Result<SecretKey, String> {
 }
 
 fn fill_os_random(dest: &mut [u8; 32]) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        let mut f = fs::File::open("/dev/urandom")
-            .map_err(|e| format!("Failed opening /dev/urandom: {}", e))?;
-        f.read_exact(dest)
-            .map_err(|e| format!("Failed reading OS entropy: {}", e))?;
-        return Ok(());
-    }
-    #[cfg(not(unix))]
-    {
-        // On non-Unix platforms, use iroh's built-in CSPRNG via SecretKey::generate
-        let generated = SecretKey::generate(&mut rand::rng());
-        dest.copy_from_slice(&generated.to_bytes());
-        Ok(())
-    }
+    getrandom::getrandom(dest).map_err(|e| format!("Failed reading OS entropy: {}", e))
 }
 
 fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {

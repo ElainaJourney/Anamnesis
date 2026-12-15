@@ -22,6 +22,48 @@
   let pluginRegistry = $state({ pluginsRoot: '', installed: [], catalog: [], missingDependencies: [] });
   let pluginBusyId = $state('');
   let pluginStatusMsg = $state('');
+  let pluginCategory = $state('all');
+  let pluginSearch = $state('');
+
+  const PLUGIN_CATEGORIES = [
+    { id: 'all', label: 'All Tools' },
+    { id: 'installed', label: 'Installed' },
+    { id: '3d-creative', label: '3D & Art' },
+    { id: 'engineering', label: 'Engineering & 3D Print' },
+    { id: 'architecture', label: 'Architecture' },
+    { id: 'sewing', label: 'Sewing & Patterns' },
+    { id: 'music', label: 'Music' },
+    { id: 'cartography', label: 'OSM Cartography' },
+    { id: 'science', label: 'Science & Anatomy' },
+    { id: 'code-media', label: 'Code, UI & Media' }
+  ];
+
+  const filteredPlugins = $derived.by(() => {
+    const q = pluginSearch.trim().toLowerCase();
+    return (pluginRegistry.catalog || []).filter((item) => {
+      if (pluginCategory === 'installed' && !item.installed) return false;
+      if (pluginCategory !== 'all' && pluginCategory !== 'installed' && item.manifest.category !== pluginCategory) {
+        return false;
+      }
+      if (!q) return true;
+      const hay = [
+        item.manifest.name,
+        item.manifest.toolApp,
+        item.manifest.description,
+        item.manifest.udcCode,
+        ...(item.manifest.capabilities || []),
+        ...(item.manifest.handoffFormats || [])
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  });
+
+  function shortToolLabel(pluginId) {
+    const found = (pluginRegistry.catalog || []).find((c) => c.manifest.id === pluginId);
+    return found ? found.manifest.toolApp || found.manifest.name : pluginId;
+  }
 
   async function refreshPlugins() {
     const res = await getPluginRegistry().catch(() => null);
@@ -237,15 +279,47 @@
     </div>
   {/if}
 
+  <div class="plugin-controls">
+    <input
+      type="text"
+      class="plugin-search"
+      placeholder="Search tools, formats (.glb, .ifc, .3mf, .musicxml, .osm), or UDC…"
+      bind:value={pluginSearch}
+    />
+    <div class="cat-pills">
+      {#each PLUGIN_CATEGORIES as cat}
+        <button
+          type="button"
+          class="small secondary"
+          class:cat-active={pluginCategory === cat.id}
+          onclick={() => (pluginCategory = cat.id)}
+        >
+          {cat.label}
+        </button>
+      {/each}
+    </div>
+  </div>
+
   <div class="plugin-list">
-    {#each (pluginRegistry.catalog || []) as item}
+    {#each filteredPlugins as item (item.manifest.id)}
       <div class="entity">
         <div class="entity-top" style="justify-content: space-between;">
           <div class="entity-top" style="margin-bottom: 0;">
             <strong>{item.manifest.name}</strong>
+            {#if item.manifest.preferred}
+              <span class="badge ok">★ Primary</span>
+            {/if}
             <span class="badge">{item.manifest.toolApp}</span>
             {#if item.manifest.udcCode}
               <span class="badge">UDC {item.manifest.udcCode}</span>
+            {/if}
+            {#if item.manifest.vrStrategy === 'native-vr-workbench'}
+              <span class="badge ok">Native VR Target</span>
+            {:else}
+              <span class="badge">VR Window Fallback</span>
+            {/if}
+            {#if item.manifest.hardwareRequirement}
+              <span class="badge">{item.manifest.hardwareRequirement}</span>
             {/if}
             {#if item.installed}
               <span class="badge ok">Installed · Standalone Ready</span>
@@ -274,10 +348,32 @@
           </div>
         </div>
         <p class="muted" style="margin: 0.25rem 0;">{item.manifest.description}</p>
+        {#if item.compatibilityNote}
+          <div class="dep-row" style="margin: 0.3rem 0;">
+            <span class="muted" style="font-size: 0.82rem;">{item.compatibilityNote}</span>
+            {#if !item.compatibleWithHost && item.manifest.fallbackPluginId && !item.installed}
+              <button
+                class="small secondary"
+                disabled={pluginBusyId === item.manifest.fallbackPluginId}
+                onclick={() => handleInstallCatalog(item.manifest.fallbackPluginId)}
+              >
+                Install Cross-Platform Fallback
+              </button>
+            {/if}
+          </div>
+        {/if}
         <div class="tag-row">
           {#each (item.manifest.modes || []) as mode}
             <span class="badge">{mode}</span>
           {/each}
+          {#each (item.manifest.handoffFormats || []) as fmt}
+            <span class="badge">{fmt}</span>
+          {/each}
+          {#if item.manifest.handoffTargets && item.manifest.handoffTargets.length > 0}
+            <span class="badge">
+              Handoff → {item.manifest.handoffTargets.map(shortToolLabel).join(', ')}
+            </span>
+          {/if}
           {#if item.usedByCourses && item.usedByCourses.length > 0}
             <span class="badge ok">Shared by: {item.usedByCourses.join(', ')}</span>
           {/if}
@@ -347,6 +443,36 @@
 
   .plugins-card {
     margin-top: 1rem;
+  }
+
+  .plugin-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .plugin-search {
+    width: 100%;
+    padding: 0.48rem 0.72rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.88rem;
+  }
+
+  .cat-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .cat-pills button.cat-active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--text);
   }
 
   .plugin-status {

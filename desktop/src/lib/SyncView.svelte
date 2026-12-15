@@ -30,7 +30,7 @@
   } from './api.js';
   import ActionableError from './ActionableError.svelte';
 
-  let { config = null, streak = {}, onConfigChanged = () => {} } = $props();
+  let { config = null, streak = {}, courses = [], onConfigChanged = () => {} } = $props();
 
   const AVATARS = ['🧭', '🦊', '📚', '🦉', '🌿', '⚡', '🎵', '🚀'];
   const CHEER_PRESETS = [
@@ -63,6 +63,45 @@
   let postDraft = $state('');
   let postUdcInput = $state('');
   let busyPost = $state(false);
+  let showRoomDirectory = $state(true);
+
+  let subjectGroups = $derived.by(() => {
+    const map = new Map();
+    for (const c of courses || []) {
+      const code = (c?.classification?.code || '0').trim();
+      const label = (c?.classification?.label || c?.subject || 'General Studies').trim();
+      if (!map.has(code)) {
+        map.set(code, {
+          udcCode: code,
+          subjectLabel: label,
+          subjectChannelId: `subject:${code}`,
+          courses: []
+        });
+      }
+      map.get(code).courses.push({
+        courseId: c.id,
+        title: c.title || c.id,
+        channelId: `course:${code}:${c.id}`
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => a.udcCode.localeCompare(b.udcCode));
+  });
+
+  let activeRoomBreadcrumb = $derived.by(() => {
+    if (activeChannel === 'public') return '🌐 Public Study Feed';
+    const base = (social?.channels || []).find((ch) => ch.id === activeChannel);
+    if (base) return `${base.label}${base.udcCode ? ` · UDC ${base.udcCode}` : ''}`;
+    for (const g of subjectGroups) {
+      if (g.subjectChannelId === activeChannel) {
+        return `📚 Subject: ${g.subjectLabel} (UDC ${g.udcCode})`;
+      }
+      const match = g.courses.find((c) => c.channelId === activeChannel);
+      if (match) {
+        return `📚 ${g.subjectLabel} (UDC ${g.udcCode}) › ↳ ${match.title}`;
+      }
+    }
+    return activeChannel;
+  });
 
   // Network config & live transport health from `core/src/network.rs` + `iroh`
   let netConfig = $state({
@@ -283,8 +322,11 @@
     }
   }
 
-  async function loadChannelPosts(ch) {
+  async function loadChannelPosts(ch, autoUdc = null) {
     activeChannel = ch;
+    if (typeof autoUdc === 'string') {
+      postUdcInput = autoUdc;
+    }
     const list = await listSocialPosts(ch).catch(() => []);
     channelPosts = list || [];
   }
@@ -300,8 +342,8 @@
         await loadChannelPosts(activeChannel);
         socialNotice =
           activeChannel === 'public'
-            ? 'Published to your Public Study Feed (also visible inside 3D Loci via Tab)!'
-            : `Posted to ${activeChannel} (synced live with 3D Loci)!`;
+            ? 'Published to your Public Study Feed (syncing with paired friends & 3D Loci)!'
+            : `Sent to ${activeRoomBreadcrumb} (syncing over encrypted iroh P2P)!`;
       }
     } catch (err) {
       socialError = String(err || 'Could not publish post');
@@ -349,8 +391,12 @@
       const res = await syncDirectPeersNow();
       await loadSocialAndNetwork();
       if (res.syncedPeers > 0) {
-        netNotice = `Synced with ${res.syncedPeers} friend(s) over encrypted iroh P2P` +
-          (res.receivedCheers > 0 ? ` · ${res.receivedCheers} new cheer(s)!` : '!');
+        const parts = [];
+        if (res.receivedCheers > 0) parts.push(`${res.receivedCheers} new cheer(s)`);
+        if (res.receivedPosts > 0) parts.push(`${res.receivedPosts} new post(s)`);
+        netNotice =
+          `Synced with ${res.syncedPeers} friend(s) over encrypted iroh P2P` +
+          (parts.length > 0 ? ` · ${parts.join(', ')}!` : '!');
       } else if (res.failedPeers > 0) {
         netNotice = `${res.failedPeers} paired friend(s) currently offline — queued cheers stay safe locally.`;
       } else {
@@ -499,9 +545,16 @@
                 <div class="friend-name">
                   {friend.displayName}
                   <span class="mini-pill">{friend.transport || 'invite'}</span>
+                  {#if friend.studiedToday}
+                    <span class="mini-pill today-pill">✓ Studied today</span>
+                  {/if}
                 </div>
                 <div class="muted small-text">
-                  🔥 {friend.currentStreak || 0}d streak · {friend.statusText || 'Ready to study'}
+                  🔥 {friend.currentStreak || 0}d streak
+                  {#if friend.completedLessonsCount > 0}
+                    · {friend.completedLessonsCount} done
+                  {/if}
+                  · {friend.statusText || 'Ready to study'}
                 </div>
               </div>
             </div>
@@ -512,6 +565,13 @@
                 onclick={() => handleCheer(friend, CHEER_PRESETS[0])}
               >
                 🔥 Cheer
+              </button>
+              <button
+                class="secondary small"
+                title="Celebrate today's study session"
+                onclick={() => handleCheer(friend, CHEER_PRESETS[1])}
+              >
+                🎉
               </button>
               <button
                 class="secondary small"
@@ -546,16 +606,23 @@
   </div>
 </div>
 
-<!-- 2.5 PUBLIC STUDY FEED (BLUESKY-STYLE) & NEIGHBORHOOD CHANNELS (RIVER / FLUXER-STYLE) -->
+<!-- 2.5 PUBLIC STUDY FEED, SUBJECT ROOMS & NESTED COURSE CHATS -->
 <div class="card feed-card">
   <div class="card-head-row">
     <div>
-      <h3 style="margin:0;">Public Study Feed &amp; Neighborhood Channels</h3>
+      <h3 style="margin:0;">Public Study Feed, Subject &amp; Course Chats</h3>
       <p class="muted small-text" style="margin-top:0.2rem;">
-        Stored as portable AT-Proto-style records in <code>state/posts.jsonl</code> — synced live with your <strong>3D Loci Holo-Tablet (Tab)</strong> and ready for Freenet &amp; Reticulum!
+        Syncs automatically with online paired friends via encrypted <strong>iroh P2P</strong> and mirrors to your <strong>3D Loci Holo-Tablet (Tab)</strong> (Freenet-ready schema in <code>state/posts.jsonl</code>).
       </p>
     </div>
-    <button class="secondary small" onclick={() => loadChannelPosts(activeChannel)}>Refresh</button>
+    <div style="display:flex; gap:0.4rem;">
+      {#if subjectGroups.length > 0}
+        <button class="secondary small" type="button" onclick={() => (showRoomDirectory = !showRoomDirectory)}>
+          {showRoomDirectory ? 'Hide Course Rooms' : 'Show Course Rooms'}
+        </button>
+      {/if}
+      <button class="secondary small" onclick={() => loadChannelPosts(activeChannel)}>Refresh</button>
+    </div>
   </div>
 
   <div class="channel-pills">
@@ -564,11 +631,46 @@
         type="button"
         class="channel-pill"
         class:active={activeChannel === ch.id}
-        onclick={() => loadChannelPosts(ch.id)}
+        onclick={() => loadChannelPosts(ch.id, ch.udcCode || '')}
       >
         {ch.label}
       </button>
     {/each}
+  </div>
+
+  {#if showRoomDirectory && subjectGroups.length > 0}
+    <div class="subject-tree">
+      <div class="field-label" style="margin-bottom:0.4rem;">Subjects (UDC) &amp; Nested Course Chats</div>
+      {#each subjectGroups as group (group.udcCode)}
+        <div class="subject-group">
+          <button
+            type="button"
+            class="channel-pill subject-pill"
+            class:active={activeChannel === group.subjectChannelId}
+            onclick={() => loadChannelPosts(group.subjectChannelId, group.udcCode)}
+          >
+            📚 {group.subjectLabel} <span class="udc-chip">UDC {group.udcCode}</span>
+          </button>
+          <div class="nested-courses">
+            {#each group.courses as course (course.courseId)}
+              <button
+                type="button"
+                class="channel-pill course-pill"
+                class:active={activeChannel === course.channelId}
+                onclick={() => loadChannelPosts(course.channelId, group.udcCode)}
+              >
+                ↳ {course.title}
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  <div class="active-room-banner">
+    <span class="badge ok">Active Room</span>
+    <strong>{activeRoomBreadcrumb}</strong>
   </div>
 
   <div class="composer-box">
@@ -577,7 +679,7 @@
       bind:value={postDraft}
       placeholder={activeChannel === 'public'
         ? 'Share a study milestone, German win, or open resource to your public feed…'
-        : `Message ${activeChannel} neighborhood channel…`}
+        : `Message ${activeRoomBreadcrumb}…`}
     ></textarea>
     <div class="composer-bar">
       <input
@@ -587,7 +689,7 @@
         placeholder="Optional UDC tag (e.g. 811.112.2)"
       />
       <button onclick={handlePublishPost} disabled={busyPost || !postDraft.trim()}>
-        {busyPost ? 'Posting…' : activeChannel === 'public' ? 'Post to Feed' : `Send to ${activeChannel}`}
+        {busyPost ? 'Sending…' : activeChannel === 'public' ? 'Post to Feed' : 'Send Message'}
       </button>
     </div>
   </div>
@@ -1120,6 +1222,63 @@
     background: var(--grad-brand);
     color: #fff;
     border-color: transparent;
+  }
+
+  .today-pill {
+    background: rgba(56, 232, 176, 0.14);
+    color: var(--ok);
+    border-color: rgba(56, 232, 176, 0.4);
+  }
+
+  .subject-tree {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: 0.75rem 0.85rem;
+    margin-bottom: 0.85rem;
+    border-radius: 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+
+  .subject-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .subject-pill {
+    align-self: flex-start;
+    font-weight: 600;
+  }
+
+  .udc-chip {
+    opacity: 0.78;
+    font-size: 0.75rem;
+    margin-left: 0.25rem;
+  }
+
+  .nested-courses {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-left: 1.15rem;
+    padding-left: 0.7rem;
+    border-left: 2px solid var(--border);
+  }
+
+  .course-pill {
+    font-size: 0.78rem;
+    padding: 0.28rem 0.68rem;
+  }
+
+  .active-room-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.6rem;
+    font-size: 0.88rem;
   }
 
   .composer-box {

@@ -49,6 +49,30 @@ pub struct ToolPluginManifest {
     pub standalone_capable: bool,
     #[serde(default)]
     pub companion_addon_file: String,
+    /// Empty means cross-platform; otherwise OS constants (e.g. `["windows"]`).
+    #[serde(default)]
+    pub supported_os: Vec<String>,
+    #[serde(default)]
+    pub hardware_requirement: String,
+    #[serde(default)]
+    pub fallback_plugin_id: String,
+    #[serde(default)]
+    pub upstream_url: String,
+    /// UI category slug (`"3d-creative"`, `"engineering"`, `"architecture"`, `"sewing"`, `"music"`, `"cartography"`, `"science"`, `"code-media"`).
+    #[serde(default)]
+    pub category: String,
+    /// `"native-vr-workbench"` (target full VR implementation) or `"spatial-window-fallback"` (2D fallback only when native VR is not yet built/possible).
+    #[serde(default = "default_vr_strategy")]
+    pub vr_strategy: String,
+    /// Open cross-app interchange formats supported by this tool (`.glb`, `.step`, `.3mf`, `.ifc`, `.dxf`, `.musicxml`, `.osm`, ...).
+    #[serde(default)]
+    pub handoff_formats: Vec<String>,
+    /// Sibling plugin IDs this tool can 1-click hand projects off to.
+    #[serde(default)]
+    pub handoff_targets: Vec<String>,
+    /// Highlights user-preferred flagship tool when alternatives share a workflow.
+    #[serde(default)]
+    pub preferred: bool,
 }
 
 fn default_plugin_schema() -> u32 {
@@ -57,6 +81,38 @@ fn default_plugin_schema() -> u32 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_vr_strategy() -> String {
+    "native-vr-workbench".to_string()
+}
+
+impl Default for ToolPluginManifest {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            id: String::new(),
+            name: String::new(),
+            version: "1.0.0".to_string(),
+            tool_app: String::new(),
+            udc_code: String::new(),
+            license: String::new(),
+            description: String::new(),
+            modes: vec!["companion-bridge".to_string()],
+            capabilities: Vec::new(),
+            standalone_capable: true,
+            companion_addon_file: String::new(),
+            supported_os: Vec::new(),
+            hardware_requirement: String::new(),
+            fallback_plugin_id: String::new(),
+            upstream_url: String::new(),
+            category: "code-media".to_string(),
+            vr_strategy: default_vr_strategy(),
+            handoff_formats: Vec::new(),
+            handoff_targets: Vec::new(),
+            preferred: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +143,10 @@ pub struct PluginCatalogItem {
     pub install_dir: String,
     #[serde(default)]
     pub companion_addon_path: String,
+    #[serde(default = "default_true")]
+    pub compatible_with_host: bool,
+    #[serde(default)]
+    pub compatibility_note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,83 +188,563 @@ pub fn sanitize_plugin_id(raw: &str) -> Result<String, String> {
 /// Built-in lightweight metadata catalog of modular open-source toolkits.
 /// Zero tool files are written to disk until the user installs a plugin or course!
 pub fn builtin_tool_catalog() -> Vec<ToolPluginManifest> {
+    let s = |v: &str| v.to_string();
+    let vec_s = |items: &[&str]| -> Vec<String> { items.iter().map(|x| (*x).to_string()).collect() };
+
     vec![
+        // --- 3D, Game Engines & Creative Art ---
         ToolPluginManifest {
-            schema_version: 1,
-            id: "org.anamnesis.tool.blender".to_string(),
-            name: "Blender Spatial Workbench & Bridge".to_string(),
-            version: "1.0.0".to_string(),
-            tool_app: "Blender 4.x".to_string(),
-            udc_code: "004.92".to_string(),
-            license: "GPL-3.0-or-later / CC-BY-SA-4.0".to_string(),
-            description: "In-world extrude/bevel/material workbench in Loci plus the optional Blender N-panel add-on to export .glb models and log practice streaks.".to_string(),
-            modes: vec!["spatial-workbench".to_string(), "companion-bridge".to_string()],
-            capabilities: vec![
-                "extrude".to_string(),
-                "bevel".to_string(),
-                "glb-export".to_string(),
-                "streak-telemetry".to_string(),
-            ],
-            standalone_capable: true,
-            companion_addon_file: "anamnesis_blender_bridge.py".to_string(),
+            id: s("org.anamnesis.tool.blender"),
+            name: s("Blender Spatial Workbench & Bridge"),
+            tool_app: s("Blender 4.x / 5.x"),
+            udc_code: s("004.92"),
+            license: s("GPL-3.0-or-later / CC-BY-SA-4.0"),
+            description: s("1-to-1 parity Blender workbench in Loci VR (Object/Edit/Sculpt modes) plus optional Blender N-panel add-on for .glb + .modifiers.json round-tripping and streak logs."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["extrude", "bevel", "glb-export", "modifiers-sidecar", "streak-telemetry"]),
+            companion_addon_file: s("anamnesis_blender_bridge.py"),
+            upstream_url: s("https://www.blender.org/"),
+            category: s("3d-creative"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".glb", ".modifiers.json", ".gltf"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.godot", "org.anamnesis.tool.orcaslicer", "org.anamnesis.tool.ac9-cloth"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
         },
         ToolPluginManifest {
-            schema_version: 1,
-            id: "org.anamnesis.tool.godot".to_string(),
-            name: "Godot Scene & Physics Sandbox".to_string(),
-            version: "1.0.0".to_string(),
-            tool_app: "Godot 4.8+".to_string(),
-            udc_code: "004.43".to_string(),
-            license: "MIT".to_string(),
-            description: "Interactive in-world node transform, collider, shader & GDScript lab toolkit for native Godot courses and standalone prototyping.".to_string(),
-            modes: vec!["spatial-workbench".to_string(), "companion-bridge".to_string()],
-            capabilities: vec!["node-gizmos".to_string(), "physics-lab".to_string(), "gdscript".to_string()],
-            standalone_capable: true,
-            companion_addon_file: String::new(),
+            id: s("org.anamnesis.tool.godot"),
+            name: s("Godot Scene & Physics Sandbox"),
+            tool_app: s("Godot 4.8+"),
+            udc_code: s("004.43"),
+            license: s("MIT"),
+            description: s("Interactive in-world node transform, collider, shader & GDScript lab toolkit for native Godot courses and Loci world creation."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["node-gizmos", "physics-lab", "gdscript"]),
+            upstream_url: s("https://godotengine.org/"),
+            category: s("3d-creative"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".tscn", ".gd", ".glb"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.blender", "org.anamnesis.tool.vscodium"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
         },
         ToolPluginManifest {
-            schema_version: 1,
-            id: "org.anamnesis.tool.freecad".to_string(),
-            name: "FreeCAD Parametric CAD Bridge".to_string(),
-            version: "1.0.0".to_string(),
-            tool_app: "FreeCAD 1.0+".to_string(),
-            udc_code: "621".to_string(),
-            license: "LGPL-2.1-or-later".to_string(),
-            description: "Connects external FreeCAD Sketcher & PartDesign exercises to Anamnesis concepts, FSRS decks, and real-world engineering courses.".to_string(),
-            modes: vec!["companion-bridge".to_string()],
-            capabilities: vec!["sketcher".to_string(), "partdesign".to_string(), "step-export".to_string()],
-            standalone_capable: true,
-            companion_addon_file: String::new(),
+            id: s("org.anamnesis.tool.krita"),
+            name: s("Krita Painterly Texture Studio"),
+            tool_app: s("Krita 5.x"),
+            udc_code: s("75"),
+            license: s("GPL-3.0-or-later"),
+            description: s("Hand-painted painterly/anime texture & material painting synced directly with Blender & Loci."),
+            capabilities: vec_s(&["brush-telemetry", "palette-sync"]),
+            upstream_url: s("https://krita.org/"),
+            category: s("3d-creative"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".kra", ".png"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.blender", "org.anamnesis.tool.godot"]),
+            ..ToolPluginManifest::default()
         },
         ToolPluginManifest {
-            schema_version: 1,
-            id: "org.anamnesis.tool.krita".to_string(),
-            name: "Krita Painterly Texture Studio Bridge".to_string(),
-            version: "1.0.0".to_string(),
-            tool_app: "Krita 5.x".to_string(),
-            udc_code: "75".to_string(),
-            license: "GPL-3.0-or-later".to_string(),
-            description: "Companion bridge for hand-painted anime/environment textures, color palettes, and brush practice logs.".to_string(),
-            modes: vec!["companion-bridge".to_string()],
-            capabilities: vec!["brush-telemetry".to_string(), "palette-sync".to_string()],
-            standalone_capable: true,
-            companion_addon_file: String::new(),
+            id: s("org.anamnesis.tool.tahoma2d"),
+            name: s("Tahoma2D Traditional Animation"),
+            tool_app: s("Tahoma2D"),
+            udc_code: s("74"),
+            license: s("BSD-3-Clause"),
+            description: s("Frame-by-frame 2D & stop-motion animation studio feeding sprites, cutscenes & storyboards into Loci and Kdenlive."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["frame-animation", "onion-skin", "camera-stage"]),
+            upstream_url: s("https://tahoma2d.org/"),
+            category: s("3d-creative"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".png", ".mp4"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.kdenlive", "org.anamnesis.tool.krita"]),
+            ..ToolPluginManifest::default()
+        },
+
+        // --- Engineering, Electronics & 3D Printing ---
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.orcaslicer"),
+            name: s("OrcaSlicer 3D Print Studio"),
+            tool_app: s("OrcaSlicer"),
+            udc_code: s("621.7"),
+            license: s("AGPL-3.0-or-later"),
+            description: s("Preferred open-source 3D print slicer: 1:1 VR build-plate inspection, overhang/tolerance visualization, and direct .3mf/.step handoff from FreeCAD & Blender."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["slicing", "3mf-project", "buildplate-vr-preview", "tolerance-lab"]),
+            upstream_url: s("https://github.com/OrcaSlicer/OrcaSlicer"),
+            category: s("engineering"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".3mf", ".step", ".stl"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.freecad", "org.anamnesis.tool.prusaslicer"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
         },
         ToolPluginManifest {
-            schema_version: 1,
-            id: "org.anamnesis.tool.vscodium".to_string(),
-            name: "VSCodium / Open Code Workspace Bridge".to_string(),
-            version: "1.0.0".to_string(),
-            tool_app: "VSCodium".to_string(),
-            udc_code: "004.4".to_string(),
-            license: "MIT".to_string(),
-            description: "Logs hands-on coding exercises, project builds, and test completions from an open-source editor directly into your learning streak.".to_string(),
-            modes: vec!["companion-bridge".to_string()],
-            capabilities: vec!["code-telemetry".to_string(), "test-runner".to_string()],
-            standalone_capable: true,
-            companion_addon_file: String::new(),
+            id: s("org.anamnesis.tool.prusaslicer"),
+            name: s("PrusaSlicer 3D Print Bridge"),
+            tool_app: s("PrusaSlicer"),
+            udc_code: s("621.7"),
+            license: s("AGPL-3.0-or-later"),
+            description: s("Open-source 3D print slicing companion for Prusa & Klipper/Marlin fabrication workflows sharing .3mf and .step files seamlessly with OrcaSlicer."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["slicing", "3mf-project", "organic-supports"]),
+            upstream_url: s("https://github.com/prusa3d/PrusaSlicer"),
+            category: s("engineering"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".3mf", ".step", ".stl"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.orcaslicer", "org.anamnesis.tool.freecad"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.freecad"),
+            name: s("FreeCAD Parametric CAD"),
+            tool_app: s("FreeCAD 1.0+"),
+            udc_code: s("621"),
+            license: s("LGPL-2.1-or-later"),
+            description: s("Parametric Sketcher & PartDesign engineering with 3D assembly inspection in Loci and 1-click export to OrcaSlicer, PrusaSlicer, and KiCad."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["sketcher", "partdesign", "step-export", "assembly-inspect"]),
+            upstream_url: s("https://www.freecad.org/"),
+            category: s("engineering"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".step", ".3mf", ".glb"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.orcaslicer", "org.anamnesis.tool.prusaslicer", "org.anamnesis.tool.kicad", "org.anamnesis.tool.blender"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.openscad"),
+            name: s("OpenSCAD Code-Driven CAD"),
+            tool_app: s("OpenSCAD"),
+            udc_code: s("621"),
+            license: s("GPL-2.0-or-later"),
+            description: s("Scripted constructive solid geometry in VR & desktop—edit parametric formulas and inspect generated parts live for math & 3D printing."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["parametric-code", "csg-preview", "stl-3mf-export"]),
+            upstream_url: s("https://openscad.org/"),
+            category: s("engineering"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".scad", ".stl", ".3mf"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.orcaslicer", "org.anamnesis.tool.freecad"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.kicad"),
+            name: s("KiCad Schematic & 3D PCB Studio"),
+            tool_app: s("KiCad 8+"),
+            udc_code: s("621.3"),
+            license: s("GPL-3.0-or-later"),
+            description: s("Full schematic capture & PCB layout with 1:1 3D board inspection in Loci VR and .step handoff to FreeCAD for custom enclosures."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["schematic", "pcb-3d-view", "step-export", "glb-export"]),
+            upstream_url: s("https://www.kicad.org/"),
+            category: s("engineering"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".kicad_pcb", ".step", ".glb"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.freecad", "org.anamnesis.tool.simulide"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.simulide"),
+            name: s("SimulIDE / ngspice Circuit Lab"),
+            tool_app: s("SimulIDE + ngspice"),
+            udc_code: s("621.3"),
+            license: s("GPL-3.0-or-later"),
+            description: s("Tactile VR breadboard & real-time SPICE electronics simulator for microcontrollers, sensors, and KiCad schematics."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["breadboard-vr", "spice-sim", "mcu-debug"]),
+            upstream_url: s("https://simulide.com/"),
+            category: s("engineering"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".sim1", ".cir"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.kicad"]),
+            ..ToolPluginManifest::default()
+        },
+
+        // --- Architecture & OpenBIM ---
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.bonsai"),
+            name: s("Bonsai OpenBIM Architecture"),
+            tool_app: s("Blender + Bonsai BIM"),
+            udc_code: s("72"),
+            license: s("GPL-3.0-or-later"),
+            description: s("OpenBIM (IFC) architecture inside Blender paired with 1:1 human-scale & wheelchair-accessibility VR walkthroughs inside Loci."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["openbim-ifc", "1to1-walkthrough", "wheelchair-clearance-check", "sun-study"]),
+            upstream_url: s("https://bonsaibim.org/"),
+            category: s("architecture"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".ifc", ".glb"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.blender", "org.anamnesis.tool.sweethome3d", "org.anamnesis.tool.librecad"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.sweethome3d"),
+            name: s("Sweet Home 3D Interior & Neighborhood Planner"),
+            tool_app: s("Sweet Home 3D"),
+            udc_code: s("72"),
+            license: s("GPL-2.0-or-later"),
+            description: s("Approachable floorplan & interior furnishing designer with 1:1 VR room visits—also great for designing Loci Neighborhood homes."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["floorplan-3d", "interior-walkthrough", "loci-home-export"]),
+            upstream_url: s("https://www.sweethome3d.com/"),
+            category: s("architecture"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".obj", ".glb"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.bonsai", "org.anamnesis.tool.blender"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.librecad"),
+            name: s("LibreCAD 2D Architectural Drafting"),
+            tool_app: s("LibreCAD"),
+            udc_code: s("72"),
+            license: s("GPL-2.0-only"),
+            description: s("Clean 2D CAD floorplans, elevations & DXF blueprints feeding directly into Bonsai BIM or FreeCAD (floating desktop view in VR)."),
+            capabilities: vec_s(&["2d-drafting", "dxf-blueprints"]),
+            upstream_url: s("https://librecad.org/"),
+            category: s("architecture"),
+            vr_strategy: s("spatial-window-fallback"),
+            handoff_formats: vec_s(&[".dxf", ".svg"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.bonsai", "org.anamnesis.tool.freecad"]),
+            ..ToolPluginManifest::default()
+        },
+
+        // --- Sewing & Garment Pattern Drafting ---
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.ac9-cloth"),
+            name: s("AC9 Cloth Sim — 2D Pattern & 3D Garment Draping"),
+            tool_app: s("Blender 5.2+ + AC9 Cloth Sim"),
+            udc_code: s("687.016"),
+            license: s("GPL-3.0-or-later"),
+            description: s("Open-source 2D sewing pattern drafting & NVIDIA Newton (VBD) 3D garment draping in Blender with fit heatmaps, fabric presets, DXF import & VRM avatar wearables."),
+            capabilities: vec_s(&["2d-pattern-drafting", "3d-cloth-draping", "fit-heatmap", "dxf-import", "glb-avatar-garment"]),
+            supported_os: vec_s(&["windows"]),
+            hardware_requirement: s("Windows + NVIDIA CUDA GPU"),
+            fallback_plugin_id: s("org.anamnesis.tool.seamly2d"),
+            upstream_url: s("https://github.com/openfashion-labs/ac9_cloth_sim"),
+            category: s("sewing"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".dxf", ".glb", ".fabric.json"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.seamly2d", "org.anamnesis.tool.blender"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.seamly2d"),
+            name: s("Seamly2D + Blender Sewing Pattern Studio"),
+            tool_app: s("Seamly2D + Blender Cloth"),
+            udc_code: s("687.016"),
+            license: s("GPL-3.0-or-later"),
+            description: s("Cross-platform parametric 2D sewing pattern drafting (macOS, Linux, Windows) exporting .dxf/.svg patterns for IRL sewing and Blender Sewing Springs draping."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["parametric-patterns", "dxf-export", "svg-export", "blender-sewing-springs", "glb-avatar-garment"]),
+            upstream_url: s("https://seamly.io/"),
+            category: s("sewing"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".dxf", ".svg", ".glb", ".fabric.json"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.ac9-cloth", "org.anamnesis.tool.blender", "org.anamnesis.tool.inkscape"]),
+            ..ToolPluginManifest::default()
+        },
+
+        // --- Music & Ear Training (fee[dB]ack flagship) ---
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.feedback"),
+            name: s("fee[dB]ack — Interactive Music & Instrument Studio"),
+            tool_app: s("fee[dB]ack"),
+            udc_code: s("78"),
+            license: s("GPL-3.0-or-later"),
+            description: s("Open-source interactive guitar, bass, drums & keys trainer with native VR 3D note highways, MIDI/audio-interface detection, Virtuoso skill ladders & chart authoring."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["3d-note-highway-vr", "midi-audio-detect", "virtuoso-practice", "musicxml-charts"]),
+            upstream_url: s("https://github.com/got-feedBack"),
+            category: s("music"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".musicxml", ".mid", ".gp"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.musescore", "org.anamnesis.tool.ardour"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.musescore"),
+            name: s("MuseScore Studio Notation & Theory"),
+            tool_app: s("MuseScore 4+"),
+            udc_code: s("78"),
+            license: s("GPL-3.0"),
+            description: s("Open sheet music composition, counterpoint & theory workbench exporting MusicXML/MIDI straight into fee[dB]ack highways and spatial VR scores."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["notation", "musicxml", "midi-export"]),
+            upstream_url: s("https://musescore.org/"),
+            category: s("music"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".musicxml", ".mid", ".mscz"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.feedback", "org.anamnesis.tool.ardour"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.ardour"),
+            name: s("Ardour / LMMS Recording & Mixing"),
+            tool_app: s("Ardour / LMMS"),
+            udc_code: s("78"),
+            license: s("GPL-2.0-or-later"),
+            description: s("Full multi-track audio recording, mixing & synthesis (desktop window fallback in VR with unified project folder)."),
+            capabilities: vec_s(&["multitrack-daw", "midi-synth", "audio-export"]),
+            upstream_url: s("https://ardour.org/"),
+            category: s("music"),
+            vr_strategy: s("spatial-window-fallback"),
+            handoff_formats: vec_s(&[".wav", ".flac", ".mid"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.feedback", "org.anamnesis.tool.musescore", "org.anamnesis.tool.kdenlive"]),
+            ..ToolPluginManifest::default()
+        },
+
+        // --- Cartography & OpenStreetMap (OSM-first) ---
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.openstreetmap"),
+            name: s("OpenStreetMap + JOSM Field Cartography"),
+            tool_app: s("OpenStreetMap + JOSM"),
+            udc_code: s("91"),
+            license: s("GPL-2.0-or-later / ODbL"),
+            description: s("Primary open cartography studio: contribute real OpenStreetMap surveys, explore 3D terrain elevation inside Loci VR, and hand off GeoJSON layers to QGIS & Blender."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["osm-mapping", "gpx-survey", "geojson", "3d-terrain-table-vr"]),
+            upstream_url: s("https://www.openstreetmap.org/"),
+            category: s("cartography"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".osm", ".geojson", ".gpx", ".glb"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.qgis", "org.anamnesis.tool.blender"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.qgis"),
+            name: s("QGIS Geospatial Analysis Studio"),
+            tool_app: s("QGIS"),
+            udc_code: s("91"),
+            license: s("GPL-2.0-or-later"),
+            description: s("Professional GIS & ecological/watershed mapping over OpenStreetMap data, exporting terrain meshes & maps into Loci and Blender."),
+            capabilities: vec_s(&["gis-layers", "osm-basemaps", "elevation-dem"]),
+            upstream_url: s("https://qgis.org/"),
+            category: s("cartography"),
+            vr_strategy: s("spatial-window-fallback"),
+            handoff_formats: vec_s(&[".geojson", ".gpkg", ".osm", ".glb"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.openstreetmap", "org.anamnesis.tool.blender"]),
+            ..ToolPluginManifest::default()
+        },
+
+        // --- Sciences, Math, Astronomy & Open Anatomy ---
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.zanatomy"),
+            name: s("Z-Anatomy Open 3D Human Atlas"),
+            tool_app: s("Z-Anatomy (Blender / GLB)"),
+            udc_code: s("611"),
+            license: s("CC-BY-SA-4.0"),
+            description: s("100% open-source 3D human anatomy atlas rendered natively in Loci VR with interactive organ/muscle layer peeling and spatial FSRS flashcards."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["3d-anatomy-vr", "layer-isolation", "spatial-flashcards"]),
+            upstream_url: s("https://www.z-anatomy.com/"),
+            category: s("science"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".glb"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.blender"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.avogadro"),
+            name: s("Avogadro 2 Molecular Lab"),
+            tool_app: s("Avogadro 2"),
+            udc_code: s("54"),
+            license: s("BSD-3-Clause"),
+            description: s("Grab, bond, and inspect 3D molecules and crystal lattices at room scale in VR or desktop with live geometry optimization."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["molecule-builder-vr", "pdb-mol", "glb-export"]),
+            upstream_url: s("https://two.avogadro.cc/"),
+            category: s("science"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".mol", ".pdb", ".glb"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.blender"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.stellarium"),
+            name: s("Stellarium Sky & Planetarium"),
+            tool_app: s("Stellarium"),
+            udc_code: s("52"),
+            license: s("GPL-2.0-or-later"),
+            description: s("Interactive celestial sky & constellation navigation woven right into Loci's cosmic dome."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["sky-dome-vr", "ephemeris", "constellation-quiz"]),
+            upstream_url: s("https://stellarium.org/"),
+            category: s("science"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".json"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.manim"),
+            name: s("Manim & Math Visualization Lab"),
+            tool_app: s("Manim Community"),
+            udc_code: s("51"),
+            license: s("MIT"),
+            description: s("Walk around 3D parametric surfaces, vectors, calculus proofs & geometry animations directly in VR."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["3d-math-surfaces-vr", "vector-fields", "symbolic-checks"]),
+            upstream_url: s("https://www.manim.community/"),
+            category: s("science"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".py", ".glb", ".mp4"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.kdenlive", "org.anamnesis.tool.blender"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.jupyter"),
+            name: s("JupyterLite / Marimo Notebooks"),
+            tool_app: s("JupyterLite / Marimo"),
+            udc_code: s("004.8"),
+            license: s("Apache-2.0"),
+            description: s("Interactive Python/data-science notebooks paired with live lesson checks (floating desk panel in VR)."),
+            capabilities: vec_s(&["notebooks", "python-wasm", "data-viz"]),
+            upstream_url: s("https://marimo.io/"),
+            category: s("science"),
+            vr_strategy: s("spatial-window-fallback"),
+            handoff_formats: vec_s(&[".ipynb", ".py", ".csv"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.vscodium", "org.anamnesis.tool.manim"]),
+            ..ToolPluginManifest::default()
+        },
+
+        // --- Code, Vector, UI, Video, Typography & Languages ---
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.vscodium"),
+            name: s("VSCodium / Open Code Studio"),
+            tool_app: s("VSCodium"),
+            udc_code: s("004.4"),
+            license: s("MIT"),
+            description: s("Telemetric open-source IDE logging test passes, Rust/Python/GDScript builds & exercises directly into your unified streak (desktop window fallback in VR)."),
+            capabilities: vec_s(&["code-telemetry", "test-runner", "git-workflow"]),
+            upstream_url: s("https://vscodium.com/"),
+            category: s("code-media"),
+            vr_strategy: s("spatial-window-fallback"),
+            handoff_formats: vec_s(&[".rs", ".py", ".gd", ".svelte"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.godot", "org.anamnesis.tool.jupyter"]),
+            preferred: true,
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.inkscape"),
+            name: s("Inkscape Vector & SVG Studio"),
+            tool_app: s("Inkscape"),
+            udc_code: s("74"),
+            license: s("GPL-2.0-or-later"),
+            description: s("Open vector illustration, laser-cutting DXF/SVG layouts, and pattern artwork flowing seamlessly into Seamly2D, FreeCAD & Blender."),
+            capabilities: vec_s(&["svg-vectors", "laser-dxf", "bezier-paths"]),
+            upstream_url: s("https://inkscape.org/"),
+            category: s("code-media"),
+            vr_strategy: s("spatial-window-fallback"),
+            handoff_formats: vec_s(&[".svg", ".dxf", ".pdf"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.seamly2d", "org.anamnesis.tool.freecad", "org.anamnesis.tool.blender"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.penpot"),
+            name: s("Penpot Open UI/UX Design"),
+            tool_app: s("Penpot"),
+            udc_code: s("74"),
+            license: s("MPL-2.0"),
+            description: s("Open-source Figma-class UI design & CSS design-token studio exporting directly to VSCodium & Godot interfaces."),
+            capabilities: vec_s(&["ui-components", "svg-export", "design-tokens"]),
+            upstream_url: s("https://penpot.app/"),
+            category: s("code-media"),
+            vr_strategy: s("spatial-window-fallback"),
+            handoff_formats: vec_s(&[".svg", ".json"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.vscodium", "org.anamnesis.tool.godot"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.kdenlive"),
+            name: s("Kdenlive Open Video Editor"),
+            tool_app: s("Kdenlive"),
+            udc_code: s("77"),
+            license: s("GPL-3.0-or-later"),
+            description: s("Non-linear video editing for Blender renders, Tahoma2D animation, and Ardour mixes."),
+            capabilities: vec_s(&["video-timeline", "color-grade", "subtitles"]),
+            upstream_url: s("https://kdenlive.org/"),
+            category: s("code-media"),
+            vr_strategy: s("spatial-window-fallback"),
+            handoff_formats: vec_s(&[".kdenlive", ".mp4", ".vtt"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.blender", "org.anamnesis.tool.ardour"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.fontforge"),
+            name: s("FontForge Open Typography"),
+            tool_app: s("FontForge"),
+            udc_code: s("74"),
+            license: s("GPL-3.0-or-later"),
+            description: s("Design open fonts for Loci signage, books, and graphic design courses."),
+            capabilities: vec_s(&["glyph-editor", "otf-ttf-export"]),
+            upstream_url: s("https://fontforge.org/"),
+            category: s("code-media"),
+            vr_strategy: s("spatial-window-fallback"),
+            handoff_formats: vec_s(&[".ufo", ".ttf", ".otf"]),
+            handoff_targets: vec_s(&["org.anamnesis.tool.inkscape", "org.anamnesis.tool.godot"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.tool.praat"),
+            name: s("Praat Phonetics & Pronunciation Lab"),
+            tool_app: s("Praat"),
+            udc_code: s("81"),
+            license: s("GPL-3.0-or-later"),
+            description: s("Acoustic pitch & vowel-formant analysis helping language learners visualize pronunciation curves for German & world languages."),
+            modes: vec_s(&["spatial-workbench", "companion-bridge"]),
+            capabilities: vec_s(&["pitch-contour", "vowel-formants", "pronunciation-feedback"]),
+            upstream_url: s("https://www.fon.hum.uva.nl/praat/"),
+            category: s("code-media"),
+            vr_strategy: s("spatial-window-fallback"),
+            handoff_formats: vec_s(&[".wav", ".TextGrid"]),
+            ..ToolPluginManifest::default()
         },
     ]
+}
+
+/// Evaluate whether a plugin's upstream solver runs natively on `host_os` (`std::env::consts::OS`)
+/// and generate a plain-English compatibility/fallback message when hardware differs.
+pub fn evaluate_host_compatibility(manifest: &ToolPluginManifest, host_os: &str) -> (bool, String) {
+    let os_clean = host_os.trim().to_ascii_lowercase();
+    if manifest.supported_os.is_empty()
+        || manifest
+            .supported_os
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(&os_clean))
+    {
+        let note = if manifest.hardware_requirement.trim().is_empty() {
+            String::new()
+        } else {
+            format!("Requires {}.", manifest.hardware_requirement.trim())
+        };
+        return (true, note);
+    }
+
+    let req = if manifest.hardware_requirement.trim().is_empty() {
+        manifest.supported_os.join(", ")
+    } else {
+        manifest.hardware_requirement.trim().to_string()
+    };
+    let note = if manifest.fallback_plugin_id.trim().is_empty() {
+        format!(
+            "Currently requires {} (host OS is '{}').",
+            req, host_os
+        )
+    } else {
+        format!(
+            "Currently requires {} (your OS: {}). Use the cross-platform {} fallback to work with the exact same open .dxf/.glb pattern bundles.",
+            req,
+            host_os,
+            manifest.fallback_plugin_id.trim()
+        )
+    };
+    (false, note)
 }
 
 const BLENDER_BRIDGE_ADDON_PY: &str = r#"bl_info = {
@@ -426,12 +966,16 @@ pub fn load_plugin_registry_snapshot(archive_root: &Path) -> PluginRegistrySnaps
         .into_values()
         .map(|m| {
             let inst = installed.iter().find(|r| r.manifest.id == m.id);
+            let (compatible_with_host, compatibility_note) =
+                evaluate_host_compatibility(&m, std::env::consts::OS);
             PluginCatalogItem {
                 used_by_courses: used_by.get(&m.id).cloned().unwrap_or_default(),
                 available_from_courses: bundled_in.get(&m.id).cloned().unwrap_or_default(),
                 installed: inst.is_some(),
                 install_dir: inst.map(|r| r.install_dir.clone()).unwrap_or_default(),
                 companion_addon_path: inst.map(|r| r.companion_addon_path.clone()).unwrap_or_default(),
+                compatible_with_host,
+                compatibility_note,
                 manifest: m,
             }
         })
@@ -670,5 +1214,68 @@ mod tests {
             sanitize_plugin_id("Org.Anamnesis.Tool.Blender").unwrap(),
             "org.anamnesis.tool.blender"
         );
+    }
+
+    #[test]
+    fn ac9_cloth_reports_host_compatibility_and_seamly2d_fallback() {
+        let catalog = builtin_tool_catalog();
+        let ac9 = catalog
+            .iter()
+            .find(|m| m.id == "org.anamnesis.tool.ac9-cloth")
+            .unwrap();
+        let seamly = catalog
+            .iter()
+            .find(|m| m.id == "org.anamnesis.tool.seamly2d")
+            .unwrap();
+
+        let (ok_mac, note_mac) = evaluate_host_compatibility(ac9, "macos");
+        assert!(!ok_mac);
+        assert!(note_mac.contains("org.anamnesis.tool.seamly2d"));
+
+        let (ok_win, note_win) = evaluate_host_compatibility(ac9, "windows");
+        assert!(ok_win);
+        assert!(note_win.contains("CUDA"));
+
+        let (ok_seamly_mac, _) = evaluate_host_compatibility(seamly, "macos");
+        assert!(ok_seamly_mac);
+    }
+
+    #[test]
+    fn expanded_open_ecosystem_catalog_includes_preferred_tools_and_handoffs() {
+        let root = temp_archive_dir("ecosystem");
+        let snap = load_plugin_registry_snapshot(&root);
+        assert_eq!(snap.installed.len(), 0);
+
+        for required_id in [
+            "org.anamnesis.tool.feedback",
+            "org.anamnesis.tool.openstreetmap",
+            "org.anamnesis.tool.orcaslicer",
+            "org.anamnesis.tool.prusaslicer",
+            "org.anamnesis.tool.bonsai",
+            "org.anamnesis.tool.kicad",
+            "org.anamnesis.tool.zanatomy",
+        ] {
+            assert!(
+                snap.catalog.iter().any(|c| c.manifest.id == required_id),
+                "Missing expected plugin {}",
+                required_id
+            );
+        }
+
+        for preferred_vr_id in [
+            "org.anamnesis.tool.feedback",
+            "org.anamnesis.tool.openstreetmap",
+            "org.anamnesis.tool.orcaslicer",
+        ] {
+            let item = snap
+                .catalog
+                .iter()
+                .find(|c| c.manifest.id == preferred_vr_id)
+                .unwrap();
+            assert!(item.manifest.preferred);
+            assert_eq!(item.manifest.vr_strategy, "native-vr-workbench");
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

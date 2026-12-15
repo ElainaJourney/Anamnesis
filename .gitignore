@@ -29,6 +29,7 @@ build-dir/
 # Packaged browser extensions & temporary exports
 *.xpi
 *.zip
+dist-release/
 
 # Python test caches
 __pycache__/

@@ -1,6 +1,6 @@
 [package]
 name = "anamnesis-desktop"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Anamnesis unified offline-first desktop & mobile client (Tauri v2 + Svelte 5)."
 license = "AGPL-3.0-or-later"
@@ -23,4 +23,5 @@ chrono = { version = "0.4", features = ["serde"] }
 tiny_http = "0.12"
 # Level 1 zero-config encrypted P2P (QUIC + TLS 1.3 + Ed25519 + NAT traversal + relay fallback)
 iroh = "1"
+getrandom = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

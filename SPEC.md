@@ -322,6 +322,25 @@ Every layer uses the right transport for its latency budget while keeping all us
 4. **Layer 3 — Reticulum / LXMF (Off-Grid / Resilient Mode):** Lightweight text/progress/profile-card sync over local mesh or LoRa links when global internet is unavailable.
 5. **Sovereign Safety & Moderation:** Private sessions reject unpaired peers cryptographically; public sessions rely on client-side controls (instant mute/block, safe fallback avatar toggle, and opt-in community-curated portal directories) with zero corporate gatekeepers.
 
+### 7.3 Open Presence Enhancers, Semantic Haptics & Multi-Surface Continuum
+Anamnesis & *Loci* are built as an open **Oasis for learning and creation**—where **learning and creation *are* the play**—running naturally across every device a learner carries while embracing full-immersion presence hardware:
+* **Hardware-Agnostic Presence Input Layer:**
+  * **Full-Body Tracking (FBT):** Native OpenXR tracker roles + open **OSC tracker streams** supporting **SlimeVR**, **FluxPose**, Vive/Tundra, and DIY IMU/magnetic trackers mapped cleanly to `SkeletonProfileHumanoid`.
+  * **Hand & Finger Tracking:** Native `XR_EXT_hand_tracking`, optical headset hand tracking, Index controllers, and **OpenGloves / LucidVR** finger curl & splay streams.
+  * **Omnidirectional Locomotion:** Pluggable `LocomotionInputDriver` supporting **KAT VR**, **Virtuix Omni One**, natural arm-swing, wheelchair push-rim gestures, and standard controller/WASD movement.
+* **Semantic Haptic & Tactile Event Bus (`HapticEvent`):**
+  * Tools, lessons, and *Loci* world events emit hardware-agnostic semantic cues (`tile_materialize_thump`, `edge_snap`, `surface_texture`, `fabric_tension`, `note_strum`, `mastery_pulse`, `ambient_rain`, `impact_cue`) translated on demand by optional device drivers:
+    * **Force-Feedback / Finger Haptics:** **LucidVR / OpenGloves** (feel Blender bevel edges, CAD snap detents, sewing fabric tension, `fee[dB]ack` strings, anatomy layers).
+    * **Vibrotactile Suits:** **bHaptics** (vest, sleeves, gloves, and visor spatial cues & celebration pulses).
+    * **EMS Sensation Suits:** **OWO** (surface textures, wind/rain, or opt-in tactile/pain cues — strictly gated by explicit user opt-in, per-zone intensity ceilings, and an instant emergency kill-switch).
+    * **Audio-Tactile Sub-Bass Channel (LFE Bus):** Dedicated 20–120 Hz tactile audio bus for **Woojer** vests/straps and **ButtKicker / bass shakers** so desktop, VR, and seated/wheelchair learners physically feel *Loci* tiles descending into place, the Heart Library core, and live music.
+* **Multi-Surface Continuum (Watch → Phone → AR Glasses → Desktop → Full VR):**
+  * **Watch:** Glanceable 15-second FSRS micro-cards, streak ring, and gentle wrist haptic study reminders.
+  * **Phone:** Offline micro-study, pronunciation practice, photo-to-flashcard capture, and OpenStreetMap field surveys.
+  * **AR Glasses / Passthrough XR:** Real-world spatial flashcards & creation overlays (language labels on physical objects, sewing seam allowances on fabric, breadboard pinout labels).
+  * **Desktop / Handheld (Steam Deck):** Full 2D Library of *Loci* + 3D explorer + companion bridges + Woojer/ButtKicker sub-bass haptics.
+  * **Full VR + Presence Gear:** Embodied open metaverse where curiosity, mastery, and creation feel deeply playful, tactile, and addictive for all the right reasons.
+
 ---
 
 ## 8. Universal Portable Identity, Neighborhoods & Public Feeds (`v1.2`)
@@ -378,6 +397,7 @@ Every `spatial-workbench` plugin inside *Loci* MUST preserve **1-to-1 muscle mem
 * **Identical Mode Hierarchy & Terminology:** Keep upstream mode names and mental models verbatim (e.g., Blender's `Object`, `Edit`, `Sculpt`, and `Texture Paint` modes; `Vertex` / `Edge` / `Face` selection; `Extrude`, `Inset`, `Bevel`, `Loop Cut`, and `Knife`).
 * **Matching Iconography & Toolbar Ordering:** Reuse or faithfully mirror upstream tool icons (honoring upstream open licenses such as GPL/CC-BY-SA where applicable) and preserve the general left-to-right / top-to-bottom ordering of tools so learners recognize every control immediately when opening the desktop app.
 * **Upstream Hotkeys on Flat-Screen + Spatial Ergonomics in VR:** Support upstream keyboard shortcuts on desktop/flat-screen (e.g., `G` Grab, `R` Rotate, `S` Scale, `E` Extrude, `I` Inset, `Ctrl+B` Bevel, `Ctrl+R` Loop Cut, `K` Knife, `Tab` Edit Mode toggle), while adapting spatial layout for VR and handheld controllers (floating curved tool racks, wrist/hand radial palettes, two-handed scale/orbit, and direct tactile grab/pull handles) rather than cramming flat 2D desktop menus into 3D.
+* **VR-First Implementation Rule (`native-vr-workbench` vs. `spatial-window-fallback`):** Anamnesis rejects lazy "floating rectangle in VR" ports wherever true 3D/tactile interaction is possible. Every spatial, creative, musical (`fee[dB]ack`), CAD/BIM (`FreeCAD`, `Bonsai`, `KiCad`, `OrcaSlicer`), OpenStreetMap cartography, sewing (`AC9` / `Seamly2D`), or science (`Z-Anatomy`, `Avogadro`, `Stellarium`) plugin targets a full **native VR implementation (`vrStrategy: "native-vr-workbench"`)** inside *Loci*. Floating desktop windows (`vrStrategy: "spatial-window-fallback"`) are strictly temporary fallbacks for tools whose native VR workbench is not yet built or for purely 2D/text utilities.
 
 ### 9.3 Seamless Round-Trip Project File Sharing (Zero Platform Fracture)
 To let projects move seamlessly between *Loci*'s in-world `spatial-workbench` (across PC, Mac, Steam Deck, Quest VR, and mobile) and full external desktop software without splitting mobile vs. desktop builds:
@@ -385,5 +405,18 @@ To let projects move seamlessly between *Loci*'s in-world `spatial-workbench` (a
   * **3D Modeling (Blender parity):** `<project>.glb` (universal glTF 2.0 mesh, materials, armature, animations) paired with `<project>.modifiers.json` sidecar storing non-destructive modifier stacks (`Mirror`, `Bevel`, `Subdivision`, `Array`, `Solidify`), object collections, pivot origins, and material slot metadata.
   * **CAD / Parametric (FreeCAD parity):** `<project>.step` + `<project>.glb` preview + `<project>.params.json` sketch/constraint parameters.
   * **2D / Texture Painting (Krita parity):** `<project>.kra` / layered `.png` textures + `<project>.layers.json`.
+  * **Garment & Pattern Drafting (`UDC 687.016` — AC9 Cloth Sim / Seamly2D / Blender parity):** `<project>.dxf` / `<project>.svg` (2D sewing pattern pieces, seam allowances, grainlines, darts ready for real-world cutting or cross-tool import) + `<project>.glb` (draped 3D garment mesh wearable on *Loci* VRM avatars) + `<project>.fabric.json` (fabric weight/stretch/bending presets, stitch seam pairs, and measurement profile).
   * **Game / Scene Authoring (Godot parity):** Native `.tscn` / `.gd` / `.tres` text resources directly shareable with desktop Godot.
+* **Capability-Aware Fallbacks:** Tool plugins may declare optional `supportedOs`, `hardwareRequirement`, and `fallbackPluginId` (for instance, `org.anamnesis.tool.ac9-cloth` requiring Windows + NVIDIA CUDA points macOS/Linux/CPU learners to cross-platform `org.anamnesis.tool.seamly2d` operating on the exact same open `.dxf` + `.glb` pattern bundle).
+
+### 9.4 Unified Open-Source Ecosystem (Single Account & Cross-App Project Handoff)
+To give free and open-source software a seamless, connected experience across apps and devices without corporate lock-in:
+* **One Unified Identity & Streak Across Every Tool:** Companion add-ons query `GET http://127.0.0.1:47291/api/v1/ecosystem/handoff` to share the active learner's profile, portable `did:key` identity, and `events.jsonl` streak with zero separate logins.
+* **1-Click Cross-App Project Handoffs:** Both desktop companion plugins and *Loci* VR workbenches advertise open `handoffFormats` and `handoffTargets` so a project flows directly from app to app in 1 click:
+  * **Engineering & 3D Printing:** `KiCad` (`.step`/`.glb`) → `FreeCAD` / `OpenSCAD` (`.3mf`/`.step`) → **`OrcaSlicer`** (preferred) or `PrusaSlicer`.
+  * **Architecture & Accessibility:** `LibreCAD` (`.dxf`) → `Bonsai` OpenBIM (`.ifc` + `.glb`) / `Sweet Home 3D` → **1:1 Human-Scale & Wheelchair-Clearance VR Walkthrough** inside *Loci*.
+  * **Sewing & Wearable Avatars:** `Seamly2D` / `Inkscape` (`.dxf`/`.svg`) → **`AC9 Cloth Sim`** or Blender Sewing Springs (`.glb` + `.fabric.json`) → *Loci* VRM Avatar Wardrobe & IRL pattern printing.
+  * **Music & Performance:** `MuseScore` (`.musicxml`/`.mid`) ↔ **`fee[dB]ack`** (3D VR note highways & live MIDI/audio detection) ↔ `Ardour`.
+  * **Cartography & Worldbuilding:** **`OpenStreetMap`** + JOSM (`.osm`/`.geojson`/`.gpx`) ↔ `QGIS` (`.glb` terrain) → *Loci* 3D Cartography Table & `Blender`.
+  * **Sciences & Open Anatomy:** **`Z-Anatomy`** (`.glb`), `Avogadro 2` (`.mol`/`.glb`), `Stellarium`, and `Manim` rendering directly in room-scale VR with spatial FSRS flashcards.
 * **1-Click Two-Way Companion Sync:** When a learner opens a project on desktop via the `companion-bridge` add-on (e.g., `anamnesis_blender_bridge.py`), the bridge imports `<project>.glb` and reconstructs its non-destructive modifiers, collections, and origins from `<project>.modifiers.json`. Saving in the desktop app updates both the native file (e.g., `.blend`) and the synced `.glb` + sidecar bundle so the exact same project immediately hot-reloads in *Loci* across desktop, handheld, and standalone VR headsets.

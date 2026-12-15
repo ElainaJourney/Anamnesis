@@ -533,6 +533,43 @@ fn handle_bridge_request(
                     )
                 }
 
+                // Unified Open-Source Ecosystem Account & Cross-App Project Handoff Graph (`SPEC.md` 9.4)
+                (Method::Get, "/api/v1/ecosystem/handoff") => {
+                    let registry = load_plugin_registry_snapshot(&current_archive);
+                    let did_key = active_identity
+                        .as_ref()
+                        .map(derive_did_key)
+                        .unwrap_or_default();
+                    let handoffs: Vec<Value> = registry
+                        .catalog
+                        .iter()
+                        .filter(|item| !item.manifest.handoff_targets.is_empty())
+                        .map(|item| {
+                            json!({
+                                "from": item.manifest.id,
+                                "name": item.manifest.name,
+                                "installed": item.installed,
+                                "vrStrategy": item.manifest.vr_strategy,
+                                "formats": item.manifest.handoff_formats,
+                                "targets": item.manifest.handoff_targets,
+                            })
+                        })
+                        .collect();
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "activeUser": active_user_json,
+                            "didKey": did_key,
+                            "archiveRoot": current_archive.to_string_lossy(),
+                            "userStateRoot": current_user_state.to_string_lossy(),
+                            "installedPluginIds": registry.installed.iter().map(|r| r.manifest.id.clone()).collect::<Vec<_>>(),
+                            "handoffs": handoffs,
+                        })
+                        .to_string(),
+                    )
+                }
+
                 // Receive companion telemetry from external open-source tools (Blender, FreeCAD, Krita, VSCodium)
                 (Method::Post, "/api/v1/plugins/telemetry") => {
                     let mut raw_body = String::new();

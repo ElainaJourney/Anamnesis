@@ -29,6 +29,7 @@
     extractRelativeImagePaths,
     renderLessonMarkdown
   } from './markdown.js';
+  import LociAtlas2D from './LociAtlas2D.svelte';
   import QuizPlayer from './QuizPlayer.svelte';
 
   let {
@@ -66,6 +67,7 @@
   let quizSectionEl = $state(null);
 
   // Open UDC (Universal Decimal Classification) Library Shelf filtering & picker state
+  let libraryViewMode = $state('atlas'); // 'atlas' | 'list'
   let udcWings = $state([]);
   let activeWingCode = $state(''); // '' = All Wings, or '0'..'9'
   let editingUdcCourse = $state(null);
@@ -588,10 +590,26 @@
     <div>
       <h2>The Library of Loci</h2>
       <p class="muted">
-        Your offline courses, shelved across the open Universal Decimal Classification (UDC) wings.
+        Your offline courses mapped across open Universal Decimal Classification (UDC) headings — the 2D view of your World of <em>Loci</em>.
       </p>
     </div>
-    <button class="secondary small" onclick={onRefresh}>Refresh Shelves</button>
+    <div style="display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center;">
+      <button
+        type="button"
+        class={libraryViewMode === 'atlas' ? 'small' : 'secondary small'}
+        onclick={() => (libraryViewMode = 'atlas')}
+      >
+        ✦ Atlas Map
+      </button>
+      <button
+        type="button"
+        class={libraryViewMode === 'list' ? 'small' : 'secondary small'}
+        onclick={() => (libraryViewMode = 'list')}
+      >
+        ☰ Shelf List
+      </button>
+      <button class="secondary small" onclick={onRefresh}>Refresh Shelves</button>
+    </div>
   </div>
 
   <!-- One-click Continue Learning banner -->
@@ -707,42 +725,56 @@
       </div>
     {/if}
 
-    <div class="course-grid">
-      {#each filteredCourses as c}
-        {@const done = Math.min(c.lessonsCount, courseCompletedCount(c.id))}
-        {@const pct = c.lessonsCount > 0 ? Math.round((done / c.lessonsCount) * 100) : 0}
-        <div class="course-card-wrap">
-          <button class="course-card" onclick={() => openCourse(c.id)}>
-            {#if c.logoPath}
-              <img class="course-logo" src={toMediaUrl(c.logoPath)} alt={c.title} />
-            {/if}
-            <div class="course-title">{c.title}</div>
-            <div class="muted">{c.modulesCount} modules · {c.lessonsCount} lessons</div>
-            {#if c.classification}
-              <div class="udc-badge-row">
-                <span class="udc-badge">
-                  UDC {c.classification.code} · {c.classification.label}
-                </span>
+    {#if libraryViewMode === 'atlas'}
+      <LociAtlas2D
+        {courses}
+        {filteredCourses}
+        {udcWings}
+        {activeWingCode}
+        {streak}
+        lastOpened={config && config.lastOpened}
+        onSelectWing={(code) => (activeWingCode = code)}
+        onOpenCourse={(id, modId, lesId) => openCourse(id, modId, lesId)}
+        onChangeUdc={(course, ev) => openUdcPicker(course, ev)}
+      />
+    {:else}
+      <div class="course-grid">
+        {#each filteredCourses as c}
+          {@const done = Math.min(c.lessonsCount, courseCompletedCount(c.id))}
+          {@const pct = c.lessonsCount > 0 ? Math.round((done / c.lessonsCount) * 100) : 0}
+          <div class="course-card-wrap">
+            <button class="course-card" onclick={() => openCourse(c.id)}>
+              {#if c.logoPath}
+                <img class="course-logo" src={toMediaUrl(c.logoPath)} alt={c.title} />
+              {/if}
+              <div class="course-title">{c.title}</div>
+              <div class="muted">{c.modulesCount} modules · {c.lessonsCount} lessons</div>
+              {#if c.classification}
+                <div class="udc-badge-row">
+                  <span class="udc-badge">
+                    UDC {c.classification.code} · {c.classification.label}
+                  </span>
+                </div>
+              {/if}
+              <div class="progress-wrap">
+                <div class="progress-bar">
+                  <div class="progress-fill" style={`width:${pct}%`}></div>
+                </div>
+                <span class="progress-label">{done}/{c.lessonsCount} done ({pct}%)</span>
               </div>
-            {/if}
-            <div class="progress-wrap">
-              <div class="progress-bar">
-                <div class="progress-fill" style={`width:${pct}%`}></div>
-              </div>
-              <span class="progress-label">{done}/{c.lessonsCount} done ({pct}%)</span>
-            </div>
-          </button>
-          <button
-            type="button"
-            class="shelve-btn secondary small"
-            onclick={(e) => openUdcPicker(c, e)}
-            title="Assign or change this course's UDC Library call number"
-          >
-            {c.classification ? 'Change UDC' : '+ Assign UDC'}
-          </button>
-        </div>
-      {/each}
-    </div>
+            </button>
+            <button
+              type="button"
+              class="shelve-btn secondary small"
+              onclick={(e) => openUdcPicker(c, e)}
+              title="Assign or change this course's UDC Library call number"
+            >
+              {c.classification ? 'Change UDC' : '+ Assign UDC'}
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
   {/if}
 {:else}
   <div class="player-topbar">

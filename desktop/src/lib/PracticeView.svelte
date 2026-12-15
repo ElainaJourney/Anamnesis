@@ -326,7 +326,7 @@
 
       {#if !revealed}
         <div class="reveal-row">
-          <button onclick={() => (revealed = true)}>Reveal Answer</button>
+          <button data-gp-reveal="true" onclick={() => (revealed = true)}>Reveal Answer</button>
           <span class="muted shortcut-hint">Press Space</span>
         </div>
       {:else}
@@ -341,10 +341,10 @@
         </div>
 
         <div class="rating-row">
-          <button class="secondary rate-again" onclick={() => submitRating(1, 'Again')}>1 · Again</button>
-          <button class="secondary rate-hard" onclick={() => submitRating(2, 'Hard')}>2 · Hard</button>
-          <button class="rate-good" onclick={() => submitRating(3, 'Good')}>3 · Good</button>
-          <button class="secondary rate-easy" onclick={() => submitRating(4, 'Easy')}>4 · Easy</button>
+          <button class="secondary rate-again" data-gp-rate="1" onclick={() => submitRating(1, 'Again')}>1 · Again</button>
+          <button class="secondary rate-hard" data-gp-rate="2" onclick={() => submitRating(2, 'Hard')}>2 · Hard</button>
+          <button class="rate-good" data-gp-rate="3" onclick={() => submitRating(3, 'Good')}>3 · Good</button>
+          <button class="secondary rate-easy" data-gp-rate="4" onclick={() => submitRating(4, 'Easy')}>4 · Easy</button>
         </div>
         <div class="muted shortcut-hint" style="margin-top:0.5rem;">
           Tip: Press keys 1–4 to rate rapidly
