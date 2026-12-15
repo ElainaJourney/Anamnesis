@@ -94,6 +94,7 @@ We believe creative tools and educational archives belong to the public. The too
 2. **Next Milestones — Spaced Repetition, Tray Service & P2P:**
    * Built-in `.apkg` import, quiz-to-card conversion, and unified retroactive streaks.
    * Lightweight **System Tray** mode for Desktop (keeps the extension bridge and optional Freenet/Reticulum sidecars running cleanly when minimized).
+   * Built-in **Auto-Updater** (Tauri v2 updater plugin pulling signed releases from GitHub Releases so users stay up to date with zero manual reinstalling).
    * Real `iroh` QUIC / WebRTC P2P sync plus River/Fluxer-style Neighborhoods and AT-Proto-style public feeds.
 3. **Future Phases:**
    * **HexOS / TrueNAS Docker container** (headless API + SQLite).

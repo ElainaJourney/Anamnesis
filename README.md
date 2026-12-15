@@ -6,7 +6,20 @@ An open-source, offline-first **"Jellyfin for Learning"** paired with a cozy, hu
 
 > **Early Development Preview:** Anamnesis is actively being built in the open. Core archiving, the Desktop player, FSRS spaced repetition, and the early *World of Loci* 3D client already run today—and artists, learners, educators, and developers are warmly invited to help shape what comes next.
 
-[Vision & Roadmap](./VISION.md) · [Technical Specification](./SPEC.md) · [Contribute (No Git Needed)](./CONTRIBUTING.md) · [Governance](./GOVERNANCE.md) · [Hall of Cartographers](./CONTRIBUTORS.md) · [*Loci* Style Guide](./world/loci/STYLE_GUIDE.md) · [Code License (`AGPL-3.0-or-later`)](./LICENSE) · [Lore & Art License (`CC-BY-SA-4.0`)](./world/loci/LICENSE.md)
+[Download](https://github.com/ElainaJourney/Anamnesis/releases/latest) · [Vision & Roadmap](./VISION.md) · [Technical Specification](./SPEC.md) · [Contribute (No Git Needed)](./CONTRIBUTING.md) · [Governance](./GOVERNANCE.md) · [Hall of Cartographers](./CONTRIBUTORS.md) · [*Loci* Style Guide](./world/loci/STYLE_GUIDE.md) · [Code License (`AGPL-3.0-or-later`)](./LICENSE) · [Lore & Art License (`CC-BY-SA-4.0`)](./world/loci/LICENSE.md)
+
+---
+
+## Download
+
+Get the latest installers from **[GitHub Releases](https://github.com/ElainaJourney/Anamnesis/releases/latest)**:
+
+| Platform | What to Download | Notes |
+| :--- | :--- | :--- |
+| **Windows** | `Anamnesis_*_x64-setup.exe` (or `.msi`) | Unsigned preview — if SmartScreen appears, click **More info → Run anyway**. |
+| **macOS** | `Anamnesis_*_aarch64.dmg` (Apple Silicon) or `x64.dmg` (Intel) | Unsigned preview — right-click the app and choose **Open** the first time. |
+| **Linux / Steam Deck** | `Anamnesis-*.flatpak` (recommended), or `.deb` / `.rpm` | Double-click `.flatpak` to install via GNOME Software / KDE Discover; includes video codecs and Big Screen controller support. |
+| **Firefox Extension** | `anamnesis-firefox-extension-*.zip` | Course & quiz archiver companion for Anamnesis Desktop. |
 
 ---
 
