@@ -56,7 +56,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 /// Shared app state guarded by `RwLock` so both Tauri commands and the background
 /// `127.0.0.1:47291` companion bridge always read the same archive & Loci folders.
@@ -203,9 +203,18 @@ fn get_app_config(state: State<'_, AppState>) -> Result<AppConfigSnapshot, Strin
     snapshot_config(&state)
 }
 
+fn allow_archive_asset_scope(app: &AppHandle, path: &Path) {
+    let _ = app.asset_protocol_scope().allow_directory(path, true);
+}
+
 #[tauri::command]
-fn set_archive_root(state: State<'_, AppState>, new_path: String) -> Result<AppConfigSnapshot, String> {
+fn set_archive_root(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    new_path: String,
+) -> Result<AppConfigSnapshot, String> {
     let path = PathBuf::from(new_path.trim());
+    allow_archive_asset_scope(&app, &path);
     apply_archive_root_internal(&state, path)?;
     snapshot_config(&state)
 }
@@ -729,6 +738,7 @@ fn preview_archive_migration(
 
 #[tauri::command]
 fn migrate_archive_root(
+    app: AppHandle,
     state: State<'_, AppState>,
     destination_path: String,
     delete_source_after_verify: bool,
@@ -760,6 +770,7 @@ fn migrate_archive_root(
         }
         cfg.last_migrated_at = Some(report.migrated_at.clone());
     }
+    allow_archive_asset_scope(&app, &migrated_path);
     apply_archive_root_internal(&state, migrated_path)?;
 
     Ok(report)
@@ -777,7 +788,11 @@ fn get_archive_health(state: State<'_, AppState>) -> Result<ArchiveHealthReport,
 }
 
 #[tauri::command]
-fn run_archive_autofix(state: State<'_, AppState>, fix_id: String) -> Result<String, String> {
+fn run_archive_autofix(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    fix_id: String,
+) -> Result<String, String> {
     if fix_id == "follow_moved_pointer" {
         let current_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
         let prev_roots = state
@@ -801,6 +816,7 @@ fn run_archive_autofix(state: State<'_, AppState>, fix_id: String) -> Result<Str
                 target.display()
             ));
         }
+        allow_archive_asset_scope(&app, &target);
         apply_archive_root_internal(&state, target.clone())?;
         return Ok(format!("Switched active library to {}.", target.display()));
     }
@@ -992,6 +1008,8 @@ pub fn run() {
         let _ = sweep_downloads_inbox_for_user(&staging, &archive_path, &user_state_path);
     }
     let loci_path = discover_loci_root(&archive_path);
+    let setup_archive_path = archive_path.clone();
+    let setup_user_state_path = user_state_path.clone();
 
     let archive_arc = Arc::new(RwLock::new(archive_path));
     let user_state_arc = Arc::new(RwLock::new(user_state_path));
@@ -1012,6 +1030,17 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            let _ = app
+                .asset_protocol_scope()
+                .allow_directory(&setup_archive_path, true);
+            if setup_user_state_path != setup_archive_path {
+                let _ = app
+                    .asset_protocol_scope()
+                    .allow_directory(&setup_user_state_path, true);
+            }
+            Ok(())
+        })
         .manage(AppState {
             archive_root: archive_arc,
             user_state_root: user_state_arc,

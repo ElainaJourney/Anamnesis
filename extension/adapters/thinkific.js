@@ -44,6 +44,7 @@
     { kind: 'hls', re: /\.m3u8(\?|$|#)/i },
     { kind: 'dash', re: /\.mpd(\?|$|#)/i },
     { kind: 'mp4', re: /\.(mp4|m4v|webm)(\?|$|#)/i },
+    { kind: 'audio', re: /\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i },
     { kind: 'captions', re: /\.(vtt|srt)(\?|$|#)/i },
     { kind: 'pdf', re: /\.pdf(\?|$|#)/i },
     { kind: 'embed', re: /(fast\.wistia\.(net|com)\/embed|player\.vimeo\.com\/video|youtube\.com\/embed|youtu\.be\/|video-player\.thinkific\.com|videodelivery\.net|iframe\.mediadelivery\.net)/i }
@@ -495,16 +496,27 @@
       // Ignore images/videos/captions that happen to live under `/file_uploads/`
       if (/\.(png|jpe?g|webp|gif|svg|mp4|m4v|webm|m3u8|vtt|srt|js|css)(\?|$|#)/i.test(abs)) return;
 
+      const audioMatch = abs.match(/\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i);
+      const audioExt = audioMatch ? audioMatch[1].toLowerCase() : '';
+      const isAudio = Boolean(audioExt);
+
       if (!found.has(abs)) {
-        let fallbackName = 'document.pdf';
+        const defaultName = isAudio ? ('audio.' + audioExt) : 'document.pdf';
+        let fallbackName = defaultName;
         try {
-          fallbackName = decodeURIComponent(new URL(abs).pathname.split('/').pop() || 'document.pdf');
+          fallbackName = decodeURIComponent(new URL(abs).pathname.split('/').pop() || defaultName);
         } catch (_) {}
         const rawLabel = String(label || '').trim();
-        // If anchor text is generic ("Click here to download the workbook"), prefer the real PDF filename from the URL
-        const isGenericLabel = !rawLabel || /^(click\s+here|download(\s+the|\s+this|\s+here|\s+now)?|here|link|pdf|workbook|worksheet)\b/i.test(rawLabel);
-        const cleanLabel = (!isGenericLabel ? rawLabel : (/\.pdf$/i.test(fallbackName) ? fallbackName : (rawLabel || fallbackName)));
-        found.set(abs, { url: abs, label: cleanLabel });
+        // If anchor text is generic ("Click here to download the workbook"), prefer the real filename from the URL
+        const isGenericLabel = !rawLabel || /^(click\s+here|download(\s+the|\s+this|\s+here|\s+now)?|here|link|pdf|audio|mp3|workbook|worksheet)\b/i.test(rawLabel);
+        const hasRealExt = /\.(pdf|mp3|m4a|wav|ogg|flac|aac|opus)$/i.test(fallbackName);
+        const cleanLabel = (!isGenericLabel ? rawLabel : (hasRealExt ? fallbackName : (rawLabel || fallbackName)));
+        found.set(abs, {
+          url: abs,
+          label: cleanLabel,
+          kind: isAudio ? 'audio' : 'pdf',
+          ext: isAudio ? audioExt : 'pdf'
+        });
       }
     };
 
@@ -554,7 +566,7 @@
     // 2. Scan raw HTML / serialized API JSON (unescaping `\/` slashes & `&amp;`)
     if (htmlString) {
       const normalized = String(htmlString).replace(/\\\//g, '/').replace(/&amp;/g, '&');
-      const pdfRe = /https?:\/\/[^\s"'<>\\)]+(?:\.pdf|\/file_uploads\/[^\s"'<>\\)]+|\/downloads\/[^\s"'<>\\)]+)(?:\?[^\s"'<>\\)]*)?/gi;
+      const pdfRe = /https?:\/\/[^\s"'<>\\)]+(?:\.(?:pdf|mp3|m4a|wav|ogg|flac|aac|opus)|\/file_uploads\/[^\s"'<>\\)]+|\/downloads\/[^\s"'<>\\)]+)(?:\?[^\s"'<>\\)]*)?/gi;
       let m;
       while ((m = pdfRe.exec(normalized)) !== null) {
         addPdf(m[0].replace(/[.,;]+$/, ''), '', false);
@@ -563,19 +575,21 @@
 
     // 3. Scan live DOM links, download buttons, and embedded PDF/PDF.js viewers (skipping sidebar/footer chrome)
     if (domRoot) {
-      domRoot.querySelectorAll('a[href], iframe[src], embed[src], object[data]').forEach((el) => {
+      domRoot.querySelectorAll('a[href], iframe[src], embed[src], object[data], audio[src], audio source[src]').forEach((el) => {
         if (el.closest('footer, nav, [class*="chapters-menu"], [class*="sidebar"], [class*="course-player__footer"]')) {
           return;
         }
         const u = el.getAttribute('href') || el.getAttribute('src') || el.getAttribute('data') || '';
+        const isAudioEl = el.tagName === 'AUDIO' || (el.tagName === 'SOURCE' && el.closest('audio'));
         const isDownload =
+          isAudioEl ||
           el.hasAttribute('download') ||
-          /\.pdf(\?|$|#)/i.test(u) ||
+          /\.(pdf|mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i.test(u) ||
           /\/downloads?\//i.test(u) ||
           /\/file_uploads\//i.test(u) ||
-          /[?&]file=[^&]+\.pdf/i.test(u);
+          /[?&]file=[^&]+\.(pdf|mp3|m4a|wav|ogg|flac|aac|opus)/i.test(u);
         if (isDownload) {
-          addPdf(u, el.textContent || el.getAttribute('title') || el.getAttribute('download') || '', el.hasAttribute('download'));
+          addPdf(u, el.textContent || el.getAttribute('title') || el.getAttribute('download') || '', el.hasAttribute('download') || isAudioEl);
         }
       });
     }
@@ -1734,23 +1748,31 @@
       }
     }
 
-    // 2. Download & map PDFs into `<lessonDir>/assets/<name>.pdf`
+    // 2. Download & map PDFs and audio files into `<lessonDir>/assets/<name>.<ext>`
     const mdResources = [];
     for (let i = 0; i < pdfs.length; i++) {
       const pdf = pdfs[i];
-      const pdfBase = Spec.safeFileSegment(pdf.label.replace(/\.pdf$/i, ''), 'document_' + Spec.padIndex(i + 1, 2));
-      const pdfRel = 'assets/' + pdfBase + '.pdf';
+      const isAudio = pdf.kind === 'audio' || /\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i.test(pdf.url || '');
+      const extMatch = (pdf.ext && String(pdf.ext).toLowerCase()) || ((String(pdf.url || '').match(/\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i) || [])[1] || 'pdf').toLowerCase();
+      const assetExt = isAudio ? extMatch : 'pdf';
+      const assetType = isAudio ? 'audio' : 'pdf';
+      const defaultMime = isAudio
+        ? (assetExt === 'mp3' ? 'audio/mpeg' : assetExt === 'm4a' ? 'audio/mp4' : 'audio/' + assetExt)
+        : 'application/pdf';
+      const cleanStem = String(pdf.label || '').replace(/\.(pdf|mp3|m4a|wav|ogg|flac|aac|opus)$/i, '');
+      const pdfBase = Spec.safeFileSegment(cleanStem, (isAudio ? 'audio_' : 'document_') + Spec.padIndex(i + 1, 2));
+      const pdfRel = 'assets/' + pdfBase + '.' + assetExt;
       urlMap[pdf.url] = './' + pdfRel;
       mdResources.push({ label: pdf.label, file: './' + pdfRel, url: pdf.url });
 
       let fetched = null;
-      if (opts.bundlePdfs !== false) fetched = await tryFetchBinaryAsBase64(pdf.url);
+      if (isAudio || opts.bundlePdfs !== false) fetched = await tryFetchBinaryAsBase64(pdf.url);
       if (fetched && !/^text\/html/i.test(fetched.mime || '')) {
-        files.push({ path: lessonDir + '/' + pdfRel, mime: 'application/pdf', base64: fetched.base64 });
-        assets.push({ type: 'pdf', file: pdfRel, externalUrl: pdf.url, status: 'archived' });
+        files.push({ path: lessonDir + '/' + pdfRel, mime: fetched.mime || defaultMime, base64: fetched.base64 });
+        assets.push({ type: assetType, file: pdfRel, externalUrl: pdf.url, status: 'archived' });
       } else {
-        directDownloads.push({ url: pdf.url, path: lessonDir + '/' + pdfRel, kind: 'pdf' });
-        assets.push({ type: 'pdf', file: pdfRel, externalUrl: pdf.url, status: 'archived' });
+        directDownloads.push({ url: pdf.url, path: lessonDir + '/' + pdfRel, kind: assetType });
+        assets.push({ type: assetType, file: pdfRel, externalUrl: pdf.url, status: 'archived' });
       }
     }
 
@@ -2138,22 +2160,30 @@
         }
       }
 
-      // 2. Download & map PDFs into `<lessonDir>/assets/<name>.pdf`
+      // 2. Download & map PDFs and audio files into `<lessonDir>/assets/<name>.<ext>`
       for (let pIdx = 0; pIdx < pdfs.length; pIdx++) {
         const pdf = pdfs[pIdx];
-        const pdfBase = Spec.safeFileSegment(pdf.label.replace(/\.pdf$/i, ''), 'document_' + Spec.padIndex(pIdx + 1, 2));
-        const pdfRel = 'assets/' + pdfBase + '.pdf';
+        const isAudio = pdf.kind === 'audio' || /\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i.test(pdf.url || '');
+        const extMatch = (pdf.ext && String(pdf.ext).toLowerCase()) || ((String(pdf.url || '').match(/\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i) || [])[1] || 'pdf').toLowerCase();
+        const assetExt = isAudio ? extMatch : 'pdf';
+        const assetType = isAudio ? 'audio' : 'pdf';
+        const defaultMime = isAudio
+          ? (assetExt === 'mp3' ? 'audio/mpeg' : assetExt === 'm4a' ? 'audio/mp4' : 'audio/' + assetExt)
+          : 'application/pdf';
+        const cleanStem = String(pdf.label || '').replace(/\.(pdf|mp3|m4a|wav|ogg|flac|aac|opus)$/i, '');
+        const pdfBase = Spec.safeFileSegment(cleanStem, (isAudio ? 'audio_' : 'document_') + Spec.padIndex(pIdx + 1, 2));
+        const pdfRel = 'assets/' + pdfBase + '.' + assetExt;
         urlMap[pdf.url] = './' + pdfRel;
         mdResources.push({ label: pdf.label, file: './' + pdfRel, url: pdf.url });
 
         let fetched = null;
-        if (opts.bundlePdfs !== false) fetched = await tryFetchBinaryAsBase64(pdf.url);
+        if (isAudio || opts.bundlePdfs !== false) fetched = await tryFetchBinaryAsBase64(pdf.url);
         if (fetched && !/^text\/html/i.test(fetched.mime || '')) {
-          files.push({ path: lessonDir + '/' + pdfRel, mime: 'application/pdf', base64: fetched.base64 });
-          assets.push({ type: 'pdf', file: pdfRel, externalUrl: pdf.url, status: 'archived' });
+          files.push({ path: lessonDir + '/' + pdfRel, mime: fetched.mime || defaultMime, base64: fetched.base64 });
+          assets.push({ type: assetType, file: pdfRel, externalUrl: pdf.url, status: 'archived' });
         } else {
-          directDownloads.push({ url: pdf.url, path: lessonDir + '/' + pdfRel, kind: 'pdf' });
-          assets.push({ type: 'pdf', file: pdfRel, externalUrl: pdf.url, status: 'archived' });
+          directDownloads.push({ url: pdf.url, path: lessonDir + '/' + pdfRel, kind: assetType });
+          assets.push({ type: assetType, file: pdfRel, externalUrl: pdf.url, status: 'archived' });
         }
       }
 
