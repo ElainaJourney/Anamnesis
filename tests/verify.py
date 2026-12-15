@@ -26,9 +26,27 @@ def run_test(name, fn):
 
 
 def run_jsc(code):
-    proc = subprocess.run([JSC, "-e", code], capture_output=True, text=True)
+    """Run a JS harness via macOS JavaScriptCore, or Node.js (Linux/Windows CI) with
+    a tiny prelude providing JSC's `print()` and global-scope `load()`."""
+    use_node = os.environ.get("ANAMNESIS_FORCE_NODE") == "1" or not os.path.exists(JSC)
+    if not use_node:
+        proc = subprocess.run([JSC, "-e", code], capture_output=True, text=True)
+    else:
+        prelude = (
+            "const vm=require('vm'),fs=require('fs');"
+            "globalThis.print=(...a)=>console.log(a.join(' '));"
+            "globalThis.load=(p)=>vm.runInThisContext(fs.readFileSync(p,'utf8'),{filename:p});"
+            "vm.runInThisContext(fs.readFileSync(process.argv[1],'utf8'),{filename:'harness.js'});"
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
+            tf.write(code)
+            harness_path = tf.name
+        try:
+            proc = subprocess.run(["node", "-e", prelude, harness_path], capture_output=True, text=True)
+        finally:
+            os.unlink(harness_path)
     if proc.returncode != 0:
-        raise AssertionError(f"JSC failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        raise AssertionError(f"JS engine failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
     return proc.stdout.strip()
 
 
