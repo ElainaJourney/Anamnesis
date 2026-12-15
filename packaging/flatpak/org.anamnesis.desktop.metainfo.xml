@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.anamnesis.desktop</id>
+  <name>Anamnesis</name>
+  <summary>Learning as remembering. Knowledge as cartography.</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <developer id="org.anamnesis">
+    <name>Anamnesis Contributors</name>
+  </developer>
+  <description>
+    <p>
+      Anamnesis is an offline-first learning library: play archived courses, take
+      quizzes, practice spaced-repetition flashcards, keep streaks with friends,
+      and chat in subject and course rooms over encrypted peer-to-peer sync.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.anamnesis.desktop.desktop</launchable>
+  <url type="homepage">https://github.com/ElainaJourney/Anamnesis</url>
+  <categories>
+    <category>Education</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-15"/>
+  </releases>
+</component>

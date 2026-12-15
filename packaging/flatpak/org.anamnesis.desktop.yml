@@ -1,0 +1,70 @@
+# =============================================================================
+# Anamnesis — Official Linux Flatpak Manifest
+# =============================================================================
+# Why Flatpak (and NO AppImage)?
+#   - Installs like a real app: GNOME Software / KDE Discover / SteamOS Desktop,
+#     app-menu launcher, icon, updates, and clean uninstall.
+#   - Ships the GNOME runtime (WebKitGTK 4.1 for Tauri) + ffmpeg-full so H.264
+#     `.mp4` course videos play on every distro.
+#
+# CI (`.github/workflows/release.yml`) builds the Tauri release binary on Ubuntu,
+# copies it to `target/release/anamnesis-desktop`, then runs flatpak-builder with
+# this manifest to produce a double-click-installable `.flatpak` bundle.
+#
+# Local build (after `npm --prefix desktop run tauri build` on Linux):
+#   flatpak-builder --user --install --force-clean build-dir \
+#     packaging/flatpak/org.anamnesis.desktop.yml
+# =============================================================================
+
+id: org.anamnesis.desktop
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: anamnesis-desktop
+
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Gamepads / Steam Deck controls for Big Screen mode
+  - --device=all
+  - --socket=pulseaudio
+  # Loopback companion bridge (127.0.0.1:47291) + encrypted iroh P2P sync
+  - --share=network
+  - --share=ipc
+  # Default library folder; any other folder can be picked via the portal
+  - --filesystem=xdg-download
+  - --filesystem=xdg-documents
+  - --talk-name=org.freedesktop.Notifications
+
+add-extensions:
+  org.freedesktop.Platform.ffmpeg-full:
+    directory: lib/ffmpeg
+    version: '24.08'
+    add-ld-path: .
+    no-autodownload: false
+    autodelete: false
+
+modules:
+  - name: anamnesis-desktop
+    buildsystem: simple
+    sources:
+      - type: file
+        path: ../../target/release/anamnesis-desktop
+      - type: file
+        path: ../../desktop/src-tauri/icons/128x128@2x.png
+        dest-filename: icon-256.png
+      - type: file
+        path: ../../desktop/src-tauri/icons/128x128.png
+        dest-filename: icon-128.png
+      - type: file
+        path: org.anamnesis.desktop.desktop
+      - type: file
+        path: org.anamnesis.desktop.metainfo.xml
+    build-commands:
+      - mkdir -p /app/lib/ffmpeg
+      - install -Dm755 anamnesis-desktop /app/bin/anamnesis-desktop
+      - install -Dm644 icon-256.png /app/share/icons/hicolor/256x256/apps/org.anamnesis.desktop.png
+      - install -Dm644 icon-128.png /app/share/icons/hicolor/128x128/apps/org.anamnesis.desktop.png
+      - install -Dm644 org.anamnesis.desktop.desktop /app/share/applications/org.anamnesis.desktop.desktop
+      - install -Dm644 org.anamnesis.desktop.metainfo.xml /app/share/metainfo/org.anamnesis.desktop.metainfo.xml

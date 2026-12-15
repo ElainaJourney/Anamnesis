@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Anamnesis
+Comment=Offline-first course player, flashcards, and Library of Loci
+Exec=anamnesis-desktop
+Icon=org.anamnesis.desktop
+Terminal=false
+Type=Application
+Categories=Education;
+Keywords=learning;courses;flashcards;spaced repetition;study;
+StartupWMClass=anamnesis-desktop
