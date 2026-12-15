@@ -1,0 +1,58 @@
+name: "Submit World of Loci Lore (No Git or YAML Required)"
+description: "Write a location, character, or story beat in plain English and get full credit in world/loci/ and GitHub."
+title: "[Lore] "
+labels: ["lore-submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        No Obsidian, YAML, or Git knowledge needed! Write your idea in plain text and our team will format and credit you in `world/loci/`, `CONTRIBUTORS.md`, and GitHub's Contributors graph.
+  - type: dropdown
+    id: lore_kind
+    attributes:
+      label: "What Kind of Lore Is This?"
+      options:
+        - "Location / District Detail"
+        - "Character / Companion / Digital Echo"
+        - "Story Beat / Discovery Event"
+        - "New UDC Wing / Environmental Idea"
+    validations:
+      required: true
+  - type: input
+    id: title_name
+    attributes:
+      label: "Name of the Place, Character, or Story Beat"
+      placeholder: "e.g., The Lantern Conservatory of Starlight Meadow"
+    validations:
+      required: true
+  - type: textarea
+    id: lore_body
+    attributes:
+      label: "Your Lore Description"
+      description: "Describe the sensory feel, architecture, story, dialogue, or how a learner encounters it."
+      placeholder: "Write freely here..."
+    validations:
+      required: true
+  - type: input
+    id: credit_name
+    attributes:
+      label: "How Should We Credit You?"
+      placeholder: "e.g., Samira Patel"
+    validations:
+      required: true
+  - type: input
+    id: github_handle
+    attributes:
+      label: "Your GitHub Username (Optional)"
+      placeholder: "@username"
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: "Human-First & Open License Confirmation"
+      options:
+        - label: "I confirm this writing is 100% human-written (`ai_generated: false`) with original naming (not copying external brands or events)."
+          required: true
+        - label: "I agree to release this canonical lore under CC-BY-SA-4.0."
+          required: true

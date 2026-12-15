@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "Contribution Guide (No Git Required!)"
+    url: "https://github.com/ElainaJourney/Anamnesis/blob/main/CONTRIBUTING.md"
+    about: "Learn how artists, writers, musicians, and educators get full GitHub credit without touching Git."
+  - name: "World of Loci Art & Style Guide"
+    url: "https://github.com/ElainaJourney/Anamnesis/blob/main/world/loci/STYLE_GUIDE.md"
+    about: "Color palette, retro-futuristic solarpunk vibe, and biome rules."

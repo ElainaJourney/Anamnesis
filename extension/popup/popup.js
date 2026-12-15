@@ -813,8 +813,11 @@
       const d = streakRes.desktop || {};
       if (d.connected) {
         dbadges.appendChild(makeBadge('Desktop Connected (' + (d.channel || 'bridge') + ')', 'ok'));
+        if (d.usesDownloadsRelay) {
+          dbadges.appendChild(makeBadge('Auto-Relaying Downloads -> Migrated Library', 'ok'));
+        }
       } else {
-        dbadges.appendChild(makeBadge('Desktop Offline (Events Queued Locally)', 'warn'));
+        dbadges.appendChild(makeBadge('Desktop Offline (Events Queued Safely Locally)', 'warn'));
       }
       if (streakRes.pendingDesktopSync > 0) {
         dbadges.appendChild(makeBadge(streakRes.pendingDesktopSync + ' pending sync', ''));
@@ -1007,12 +1010,15 @@
         showToast('bridge-toast', 'Checking for Anamnesis Desktop App...');
         const ping = await Spec.sendRuntimeMessage({ type: 'PING_DESKTOP_APP' });
         if (ping && ping.connected) {
-          showToast('bridge-toast', 'Connected to Anamnesis Desktop App (' + ping.channel + ')!');
+          const relaySuffix = ping.usesDownloadsRelay && ping.archiveRoot
+            ? ' Auto-relaying new downloads to ' + ping.archiveRoot + '.'
+            : '';
+          showToast('bridge-toast', 'Connected to Anamnesis Desktop App (' + ping.channel + ')!' + relaySuffix);
           await Spec.sendRuntimeMessage({ type: 'FLUSH_EVENTS_TO_DESKTOP' });
         } else {
           showToast(
             'bridge-toast',
-            'Desktop App not running yet — events stay safely queued locally and in state/events.jsonl until it connects.'
+            'Desktop App is not running yet — open Anamnesis Desktop so events & migrated library paths sync automatically. Everything stays safely queued locally.'
           );
         }
         renderBridgeTab();

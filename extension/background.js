@@ -412,7 +412,9 @@
     const blob = content instanceof Blob
       ? content
       : new Blob([content], { type: mime || 'application/octet-stream' });
-    return triggerBrowserDownload(blob, filename);
+    const id = await triggerBrowserDownload(blob, filename);
+    scheduleDesktopInboxRelay();
+    return id;
   }
 
   /**
@@ -1464,12 +1466,24 @@
         if (res && res.ok && Array.isArray(res.courses)) {
           desktopConnected = true;
           source = 'desktop';
-          lastDesktopStatus = {
-            connected: true,
-            channel: res.channel || 'http',
-            archiveRoot: res.archiveRoot || '',
-            checkedAt: new Date().toISOString()
-          };
+          lastDesktopStatus = Object.assign(
+            {
+              connected: true,
+              channel: res.channel || 'http',
+              archiveRoot: res.archiveRoot || '',
+              lastMigratedAt: res.lastMigratedAt || null,
+              usesDownloadsRelay: Boolean(res.usesDownloadsRelay),
+              downloadsStagingRoot: res.downloadsStagingRoot || '',
+              checkedAt: new Date().toISOString()
+            }
+          );
+          if (res.archiveRoot && Spec && Spec.storageSet) {
+            Spec.storageSet(DESKTOP_ARCHIVE_META_KEY, {
+              archiveRoot: res.archiveRoot,
+              lastMigratedAt: res.lastMigratedAt || null,
+              usesDownloadsRelay: Boolean(res.usesDownloadsRelay)
+            }).catch(() => {});
+          }
           if (res.courses.length > 0) {
             ingestResult = await ingestHydratedCourses(res.courses, {
               source: 'desktop',
@@ -1489,6 +1503,9 @@
         ok: true,
         source: source,
         desktopConnected: desktopConnected,
+        archiveRoot: (lastDesktopStatus && lastDesktopStatus.archiveRoot) || '',
+        usesDownloadsRelay: Boolean(lastDesktopStatus && lastDesktopStatus.usesDownloadsRelay),
+        lastMigratedAt: (lastDesktopStatus && lastDesktopStatus.lastMigratedAt) || null,
         hydratedCount: ingestResult.coursesCount,
         restoredLessons: ingestResult.restoredLessons,
         restoredValidVideos: ingestResult.restoredValidVideos,
@@ -3075,6 +3092,7 @@
           if (isValidVideo) {
             videoQueueStats.completed++;
             syncVideoQueueJobUi();
+            scheduleDesktopInboxRelay();
             pumpVideoDownloadQueue().catch(() => {});
             return;
           }
@@ -3336,8 +3354,63 @@
   // 4B. Learning Event Log (`events.jsonl`), Retroactive Streaks & Desktop Sync
   // ===========================================================================
 
+  const DESKTOP_ARCHIVE_META_KEY = 'anamnesis_desktop_archive_meta';
   let diskEventsWriteTimer = null;
-  let lastDesktopStatus = { connected: false, channel: 'offline', checkedAt: '' };
+  let desktopRelayTimer = null;
+  let lastDesktopStatus = {
+    connected: false,
+    channel: 'offline',
+    archiveRoot: '',
+    lastMigratedAt: null,
+    usesDownloadsRelay: false,
+    downloadsStagingRoot: '',
+    checkedAt: ''
+  };
+
+  /**
+   * Detect when Desktop migrated `archiveRoot` to a new folder and re-hydrate so
+   * the extension always knows every downloaded course & lesson at the new path.
+   */
+  async function updateDesktopStatusAndCheckMigration(statusObj, triggerHydrateOnChange) {
+    lastDesktopStatus = Object.assign({ checkedAt: new Date().toISOString() }, statusObj || {});
+    if (!lastDesktopStatus.connected || !lastDesktopStatus.archiveRoot || !Spec || !Spec.storageGet) {
+      return false;
+    }
+    const prev = await Spec.storageGet(DESKTOP_ARCHIVE_META_KEY).catch(() => null);
+    const nextRoot = lastDesktopStatus.archiveRoot;
+    const nextMig = lastDesktopStatus.lastMigratedAt || null;
+    const changed = Boolean(prev && prev.archiveRoot && (prev.archiveRoot !== nextRoot || prev.lastMigratedAt !== nextMig));
+    await Spec.storageSet(DESKTOP_ARCHIVE_META_KEY, {
+      archiveRoot: nextRoot,
+      lastMigratedAt: nextMig,
+      usesDownloadsRelay: Boolean(lastDesktopStatus.usesDownloadsRelay)
+    }).catch(() => {});
+    if (changed && triggerHydrateOnChange !== false) {
+      hydrateArchiveLibrary({ force: true, reason: 'desktop-archive-migrated' }).catch(() => {});
+    }
+    return changed;
+  }
+
+  /** Debounced relay trigger when Desktop's active archive sits outside ~/Downloads/. */
+  function scheduleDesktopInboxRelay() {
+    if (!DesktopBridge || typeof DesktopBridge.triggerDesktopArchiveIngest !== 'function') return;
+    if (desktopRelayTimer) clearTimeout(desktopRelayTimer);
+    desktopRelayTimer = setTimeout(async () => {
+      desktopRelayTimer = null;
+      try {
+        const settings = await Spec.getSettings();
+        if ((settings.desktopSyncMode || 'auto') === 'off') return;
+        const ping = lastDesktopStatus && lastDesktopStatus.connected
+          ? lastDesktopStatus
+          : await DesktopBridge.pingDesktop(settings);
+        if (!ping || !ping.connected || !ping.usesDownloadsRelay) return;
+        const res = await DesktopBridge.triggerDesktopArchiveIngest(settings);
+        if (res && res.ok && res.movedFiles > 0) {
+          hydrateArchiveLibrary({ force: true, reason: 'inbox-relayed' }).catch(() => {});
+        }
+      } catch (_) {}
+    }, 1500);
+  }
 
   async function idbGetEventByDedupeKey(dedupeKey) {
     if (!dedupeKey) return null;
@@ -3387,6 +3460,7 @@
         const settings = await Spec.getSettings();
         if (settings.syncEventsToDiskFile) {
           await writeEventsJsonlToArchiveDisk();
+          scheduleDesktopInboxRelay();
         }
       } catch (_) {
         // Non-fatal: IndexedDB event log remains source of truth
@@ -3833,8 +3907,8 @@
           return handleAsync(
             Spec.getSettings().then(async (settings) => {
               const res = await DesktopBridge.pingDesktop(settings);
-              lastDesktopStatus = Object.assign({ checkedAt: new Date().toISOString() }, res);
-              return Object.assign({ ok: true }, res);
+              const migrated = await updateDesktopStatusAndCheckMigration(res, true);
+              return Object.assign({ ok: true, migrationDetected: migrated }, res);
             })
           );
         case 'EXPORT_EVENTS_JSONL':

@@ -15,7 +15,7 @@ Three core ideas anchor the project's name and design:
 * **Simonides of Ceos's *Method of Loci*** (recorded by Cicero): grounding knowledge inside memorable 3D places you can inhabit and revisit.
 * **John Green's *Learning as Cartography*** (*"The Nerd's Guide to Learning Everything Online"*): every course you study, flashcard you master, and skill you practice maps new territory across the possibilities of your life.
 
-Inside *Loci*, a cosmic nebula recedes to reveal your personal **Library of *Loci*** and an infinitely branching landscape organized by open library decimals. Personal homes drop into community Neighborhoods; sitting down in a home's Reading Nook transitions seamlessly into your private Library of *Loci*, while layered peer-to-peer networking lets friends visit each other's worlds, cross paths as **Digital Echoes**, or meet in shared Commons.
+Inside *Loci*, there is **never any fog**—unexplored tiles slowly fade into existence out of the cosmic nebula, descending from above and dropping gently into place as you approach mastery of the preceding concepts around your personal **Library of *Loci***. Personal homes drop into community Neighborhoods; sitting down in a home's Reading Nook transitions seamlessly into your private Library of *Loci*, while layered peer-to-peer networking lets friends visit each other's worlds, cross paths as **Digital Echoes**, or meet in shared Commons.
 
 We believe creative tools and educational archives belong to the public. The tools are free and interoperable; **what humans create and learn with them holds the value.**
 
@@ -28,6 +28,8 @@ We believe creative tools and educational archives belong to the public. The too
   2. Opt-in, local-first language conversation practice.
   3. Optional, local-first diagnostic feedback on student responses.
 * **Zero CLI for End Users:** Every workflow for non-technical learners must be simple and visual—GUI installers, one-click browser handoffs, zero-click archive hydration, and QR/invite pairing. Never require terminal commands, manual Tailscale/WireGuard setup, router port forwarding, or exposed raw crypto hashes.
+* **Ruthless Default Path, Generous Escape Hatches:** Do not cut power—sequence it. The first screen keeps the default path effortless (one active course, one deck, one avatar, one clear action), while every advanced capability (P2P transports, verified library migration, raw UDC codes, plugin telemetry, JSON export) remains one click away in clean secondary escape hatches.
+* **Self-Explaining & Self-Healing Error States:** Errors can never simply fail silently or show raw system codes. Every error explains what happened and why in plain English, offers a 1-click auto-fix for common issues (`.part` cleanup, moved/relayed archive recovery, bridge wake-up, plugin install), and tucks technical diagnostics into a copyable escape hatch.
 * **Filesystem-as-Database & Content vs. State Separation:** Course folders on disk stay read-only and 100% human-readable (usable even if every Anamnesis app disappears). User progress, streaks, and FSRS spaced-repetition states live separately in an append-only `state/events.jsonl` log.
 * **Anti-Fragmentation & Universal Open Taxonomy (UDC):** Every course, quiz, flashcard deck, external tool workbench, and *Loci* world branch reads/writes the same concept graph and event log, organized using the open **Universal Decimal Classification (UDC)** (CC BY-SA Summary—explicitly avoiding proprietary/trademarked DDC) so subjects subdivide infinitely without running out of space.
 * **Zero-Bloat On-Demand Tool Plugins & 1-to-1 Parity:** Ship **zero** pre-installed external creative/engineering toolsets (Blender, FreeCAD, Godot, Krita, VSCodium). Tools install strictly **on demand** (bundled inside a downloaded course or installed manually), promote once to `<archiveRoot>/plugins/<id>/`, serve as shared dependencies across courses and standalone outside courses, mirror upstream modes, iconography, hotkeys, and general toolbar order (ergonomically adapted for VR and handhelds), and round-trip projects via open bundles (`.glb` + `.modifiers.json`, `.step`, `.kra`, `.tscn`) plus desktop companion bridges.
@@ -45,8 +47,8 @@ We believe creative tools and educational archives belong to the public. The too
 ## 3. Current Project State
 
 * **Specification (`SPEC.md` `v1.1` / `v1.2` sections):** Locks down the Filesystem Standard, `course.json`, `*.quiz.json`, `events.jsonl`, Companion Bridge protocol (`127.0.0.1:47291`), Tiered Local Analysis, UDC + continuous *Loci* terrain & curated `lociJourney` labs, Open Portable Avatars & Layered P2P Networking, Universal Portable Identity / Neighborhoods / Feeds, and Modular On-Demand Tool Plugins (`9.1`–`9.3`).
-* **Shared Rust Core (`core/` — `anamnesis-core`):** Platform-independent domain modules (`spec.rs`, `events.rs`, `fsrs.rs`, `decks.rs`, `classification.rs`, `loci.rs`, `network.rs`, `social.rs`, `plugins.rs` including the on-demand Blender 4.x add-on generator `anamnesis_blender_bridge.py`, and `config.rs`).
-* **Desktop App (`desktop/` — Tauri v2 + Svelte 5):** Dark-mode course player (**The Library of *Loci***) supporting video, Markdown, PDF, and interactive quizzes; FSRS spaced-repetition practice (`PracticeView.svelte`); P2P, portable identity, Neighborhoods & public feed hub (`SyncView.svelte`); *Loci* world & on-demand tool plugin manager (`LociWorldView.svelte`); and the loopback HTTP Companion Bridge (`127.0.0.1:47291`) serving extension hydration, Godot live sync, and plugin telemetry.
+* **Shared Rust Core (`core/` — `anamnesis-core`):** Platform-independent domain modules (`spec.rs`, `events.rs`, `fsrs.rs`, `decks.rs`, `classification.rs`, `loci.rs`, `migrate.rs`, `network.rs`, `social.rs`, `plugins.rs` including the on-demand Blender 4.x add-on generator `anamnesis_blender_bridge.py`, and `config.rs`).
+* **Desktop App (`desktop/` — Tauri v2 + Svelte 5):** Dark-mode course player (**The Library of *Loci***) supporting video, Markdown, PDF, and interactive quizzes; FSRS spaced-repetition practice (`PracticeView.svelte`); P2P, portable identity, Neighborhoods, verified library migration & Firefox Downloads auto-relay (`SyncView.svelte`), self-healing `<ActionableError>` health banners (`App.svelte`), *Loci* world & on-demand tool plugin manager (`LociWorldView.svelte`), and the loopback HTTP Companion Bridge (`127.0.0.1:47291`) serving extension hydration, Downloads inbox ingestion, Godot live sync, and plugin telemetry.
 * **Firefox Extension (`extension/` `v2.0.0`):**
   * Gecko ID `{1f57706f-8a1e-4dea-b026-f9e2b13c0782}`, `strict_min_version: 140.0`, `data_collection_permissions: ["none"]`.
   * Modular `adapters/google-forms.js` and `adapters/thinkific.js`, shared `lib/exporter.js`, `lib/spec.js`, and `lib/desktop-bridge.js`; `activeTab` popup, companion sidebar, and dedicated `import/` folder-hydration tab.
@@ -68,6 +70,9 @@ We believe creative tools and educational archives belong to the public. The too
 | [`VISION.md`](./VISION.md) | Human north-star vision & canonical LLM project context |
 | [`AGENTS.md`](./AGENTS.md) | Vendor-neutral coding-agent entry point loading `VISION.md` |
 | [`SPEC.md`](./SPEC.md) | Open Learning Archive Specification (`v1.1` / `v1.2`) |
+| [`GOVERNANCE.md`](./GOVERNANCE.md) | Immutable core charter, balanced council & founder succession protocol |
+| [`CONTRIBUTING.md`](./CONTRIBUTING.md) | Zero-GitHub creative intake & developer contribution guide |
+| [`CONTRIBUTORS.md`](./CONTRIBUTORS.md) | Equal-status Hall of Cartographers across art, lore, audio, courses & code |
 | [`core/`](./core) | Shared `anamnesis-core` Rust library (specs, FSRS, UDC, Loci, P2P, plugins) |
 | [`desktop/`](./desktop) | Tauri v2 + Svelte 5 desktop player & Companion Bridge server (`:47291`) |
 | [`extension/`](./extension) | Firefox MV3 archiver extension (`v2.0.0`) for Thinkific & Google Forms |
@@ -98,7 +103,7 @@ We believe creative tools and educational archives belong to the public. The too
 
 ## 6. Engineering & Agent Guidelines
 
-* **Spec & Style Compliance:** Always conform to [`SPEC.md`](./SPEC.md) for manifests, quizzes, events, social records, and tool plugins, and to [`world/loci/STYLE_GUIDE.md`](./world/loci/STYLE_GUIDE.md) for *Loci* aesthetics and original district names.
+* **Spec, Style & No-Fog Materialization:** Always conform to [`SPEC.md`](./SPEC.md) and [`world/loci/STYLE_GUIDE.md`](./world/loci/STYLE_GUIDE.md). *Loci* tiles **never** use fog—they fade into existence out of the cosmic nebula, descending from above and dropping smoothly into place as preceding concept mastery grows.
 * **Transport Decoupling:** Keep schemas and `events.jsonl` strictly independent of Level 0–3 network transports so adapters can swap without migrations.
 * **Zero-Bloat Plugin Rule:** Keep `<archiveRoot>/plugins/` empty on fresh install; install and promote tool plugins strictly on demand.
 * **AMO & DRM Compliance:** Keep the Firefox extension strictly DRM-free; flag Widevine streams as `"status": "drm-protected"` while archiving text, transcripts, PDFs, and quizzes.

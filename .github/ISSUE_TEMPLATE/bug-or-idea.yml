@@ -1,0 +1,32 @@
+name: "Report a Bug or Suggest an Idea"
+description: "Tell us if something broke, felt confusing, or could work better—no technical background needed."
+title: "[Feedback] "
+labels: ["triage"]
+body:
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: "What Happened (or What Would You Like to See)?"
+      description: "Describe what you expected and what happened instead."
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Which Part of Anamnesis?"
+      options:
+        - "Desktop App (The Library of Loci)"
+        - "Firefox Extension"
+        - "3D World of Loci (Godot)"
+        - "Courses / Flashcards / Migration"
+        - "Something else / General Idea"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: "Diagnostics Info (Optional)"
+      description: "If Anamnesis showed a 'Copy Diagnostics' button, you can paste that text here."
+      render: json
+    validations:
+      required: false

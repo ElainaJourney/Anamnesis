@@ -9,12 +9,15 @@
   import { onMount } from 'svelte';
   import {
     getAppConfig,
+    getArchiveHealth,
     getLociWorld,
     getStreakSummary,
     listCourses,
     pickAndSetArchiveRoot,
+    runArchiveAutofix,
     updateUserPreferences
   } from './lib/api.js';
+  import ActionableError from './lib/ActionableError.svelte';
   import CoursesView from './lib/CoursesView.svelte';
   import PracticeView from './lib/PracticeView.svelte';
   import LociWorldView from './lib/LociWorldView.svelte';
@@ -23,6 +26,8 @@
   let activeTab = $state('courses'); // 'courses' | 'practice' | 'loci' | 'sync'
   let theme = $state('dark');
   let config = $state(null);
+  let archiveHealth = $state({ healthy: true, issues: [] });
+  let dismissedIssueIds = $state({});
   let courses = $state([]);
   let lociWorld = $state({ characters: [], locations: [], storyBeats: [], vaultPath: '' });
   let streak = $state({
@@ -42,11 +47,12 @@
   }
 
   async function refreshAll() {
-    const [cfg, crs, world, sum] = await Promise.all([
+    const [cfg, crs, world, sum, health] = await Promise.all([
       getAppConfig(),
       listCourses(),
       getLociWorld(),
-      getStreakSummary()
+      getStreakSummary(),
+      getArchiveHealth().catch(() => ({ healthy: true, issues: [] }))
     ]);
     if (cfg) {
       config = cfg;
@@ -55,6 +61,18 @@
     courses = crs || [];
     lociWorld = world || { characters: [], locations: [], storyBeats: [], vaultPath: '' };
     if (sum) streak = sum;
+    if (health) archiveHealth = health;
+  }
+
+  async function handleArchiveAutofix(issue) {
+    if (!issue || !issue.autoFixId) return '';
+    const msg = await runArchiveAutofix(issue.autoFixId);
+    await refreshAll();
+    return msg;
+  }
+
+  function dismissHealthIssue(id) {
+    dismissedIssueIds = { ...dismissedIssueIds, [id]: true };
   }
 
   async function toggleTheme() {
@@ -125,6 +143,22 @@
   </header>
 
   <main class="workspace">
+    {#if archiveHealth && Array.isArray(archiveHealth.issues)}
+      {#each archiveHealth.issues.filter((i) => !dismissedIssueIds[i.id]) as issue (issue.id)}
+        <ActionableError
+          title={issue.title}
+          explanation={issue.explanation}
+          severity={issue.severity}
+          code={issue.code}
+          technicalDetail={issue.technicalDetail}
+          autoFixLabel={issue.autoFixLabel || ''}
+          appVersion={(config && config.appVersion) || ''}
+          onFix={issue.autoFixId ? () => handleArchiveAutofix(issue) : null}
+          onDismiss={() => dismissHealthIssue(issue.id)}
+        />
+      {/each}
+    {/if}
+
     <!-- Friendly Zero-CLI First-Launch Archive Setup -->
     {#if config && !config.setupComplete}
       <div class="card welcome-card">

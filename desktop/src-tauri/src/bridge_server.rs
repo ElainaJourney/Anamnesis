@@ -8,12 +8,16 @@
 //! Security: Strictly binds to `127.0.0.1` (loopback only — never exposed to LAN/internet).
 
 use crate::p2p_iroh::IrohP2pHandle;
+use anamnesis_core::config::UserConfig;
 use anamnesis_core::events::{
     append_events, compute_course_progress, compute_streak_summary, load_events, now_iso,
     EventEvaluation, EventResult, EventTarget, LearningEvent,
 };
 use anamnesis_core::fsrs::derive_card_states;
 use anamnesis_core::loci::load_loci_world;
+use anamnesis_core::migrate::{
+    archive_uses_downloads_relay, resolve_downloads_staging_root, sweep_downloads_inbox,
+};
 use anamnesis_core::network::{
     build_sync_envelope, ingest_sync_envelope, load_network_config, probe_all_transports,
     SyncEnvelope,
@@ -86,6 +90,7 @@ struct PluginTelemetryRequest {
 pub fn start_bridge_server(
     archive_root: Arc<RwLock<PathBuf>>,
     loci_root: Arc<RwLock<PathBuf>>,
+    config: Arc<RwLock<UserConfig>>,
     iroh_p2p: IrohP2pHandle,
 ) {
     thread::spawn(move || {
@@ -100,9 +105,10 @@ pub fn start_bridge_server(
         for request in server.incoming_requests() {
             let archive_clone = Arc::clone(&archive_root);
             let loci_clone = Arc::clone(&loci_root);
+            let config_clone = Arc::clone(&config);
             let iroh_clone = iroh_p2p.clone();
             thread::spawn(move || {
-                handle_bridge_request(request, archive_clone, loci_clone, iroh_clone);
+                handle_bridge_request(request, archive_clone, loci_clone, config_clone, iroh_clone);
             });
         }
     });
@@ -112,6 +118,7 @@ fn handle_bridge_request(
     mut request: tiny_http::Request,
     archive_root: Arc<RwLock<PathBuf>>,
     loci_root: Arc<RwLock<PathBuf>>,
+    config: Arc<RwLock<UserConfig>>,
     iroh_p2p: IrohP2pHandle,
 ) {
             // Allow browser extension & local dev frontends to call 127.0.0.1 cleanly
@@ -128,6 +135,9 @@ fn handle_bridge_request(
             let method = request.method().clone();
             let current_archive = archive_root.read().map(|p| p.clone()).unwrap_or_default();
             let current_loci = loci_root.read().map(|p| p.clone()).unwrap_or_default();
+            let current_cfg = config.read().map(|c| c.clone()).unwrap_or_default();
+            let staging_root = resolve_downloads_staging_root(&current_cfg.downloads_staging_folder);
+            let uses_downloads_relay = archive_uses_downloads_relay(&current_archive, &staging_root);
 
             let (status, body) = match (method, url.as_str()) {
                 // Health check used by Firefox Extension (`PING_DESKTOP_APP`) and Godot SDK
@@ -138,7 +148,11 @@ fn handle_bridge_request(
                         "protocolVersion": PROTOCOL_VERSION,
                         "type": "PONG",
                         "appVersion": env!("CARGO_PKG_VERSION"),
-                        "archiveRoot": current_archive.to_string_lossy()
+                        "archiveRoot": current_archive.to_string_lossy(),
+                        "lastMigratedAt": current_cfg.last_migrated_at,
+                        "usesDownloadsRelay": uses_downloads_relay,
+                        "downloadsStagingRoot": staging_root.to_string_lossy(),
+                        "suggestedArchiveFolder": derive_suggested_archive_folder(&staging_root)
                     })
                     .to_string(),
                 ),
@@ -220,12 +234,44 @@ fn handle_bridge_request(
                             metadata_only = val == "1" || val.eq_ignore_ascii_case("true");
                         }
                     }
-                    let body = build_archive_hydrate_json(
+                    let swept = if uses_downloads_relay {
+                        sweep_downloads_inbox(&staging_root, &current_archive)
+                            .map(|r| r.moved_files)
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let body = build_archive_hydrate_json_with_meta(
                         &current_archive,
                         course_filter.as_deref(),
                         metadata_only,
+                        current_cfg.last_migrated_at.as_deref(),
+                        uses_downloads_relay,
+                        &staging_root,
+                        swept,
                     );
                     (200, body)
+                }
+
+                // Sweep newly downloaded course files & events from Firefox's Downloads staging folder
+                (Method::Post, "/api/v1/archive/ingest") => {
+                    match sweep_downloads_inbox(&staging_root, &current_archive) {
+                        Ok(report) => (
+                            200,
+                            json!({
+                                "ok": true,
+                                "archiveRoot": report.archive_root,
+                                "stagingRoot": report.staging_root,
+                                "usesDownloadsRelay": uses_downloads_relay,
+                                "movedFiles": report.moved_files,
+                                "movedBytes": report.moved_bytes,
+                                "mergedEvents": report.merged_events,
+                                "skippedIncomplete": report.skipped_incomplete,
+                            })
+                            .to_string(),
+                        ),
+                        Err(err) => (500, json!({ "ok": false, "error": err }).to_string()),
+                    }
                 }
 
                 // Live study data for Godot's 3D Library Course Screens & Hex Flashcard Totems!
@@ -844,12 +890,34 @@ fn walk_course_directory(
 }
 
 /// Build full disk archive hydration payload for `GET /api/v1/archive/hydrate`.
+#[allow(dead_code)]
 pub fn build_archive_hydrate_json(
     archive_root: &Path,
     course_filter: Option<&str>,
     metadata_only: bool,
 ) -> String {
-    let suggested_folder = derive_suggested_archive_folder(archive_root);
+    let staging_fallback = archive_root.to_path_buf();
+    build_archive_hydrate_json_with_meta(
+        archive_root,
+        course_filter,
+        metadata_only,
+        None,
+        false,
+        &staging_fallback,
+        0,
+    )
+}
+
+pub fn build_archive_hydrate_json_with_meta(
+    archive_root: &Path,
+    course_filter: Option<&str>,
+    metadata_only: bool,
+    last_migrated_at: Option<&str>,
+    uses_downloads_relay: bool,
+    downloads_staging_root: &Path,
+    swept_from_inbox_count: usize,
+) -> String {
+    let suggested_folder = derive_suggested_archive_folder(downloads_staging_root);
     let courses_dir = archive_root.join("courses");
     let mut courses: Vec<Value> = Vec::new();
 
@@ -922,6 +990,10 @@ pub fn build_archive_hydrate_json(
         "protocolVersion": PROTOCOL_VERSION,
         "archiveRoot": archive_root.to_string_lossy(),
         "suggestedArchiveFolder": suggested_folder,
+        "lastMigratedAt": last_migrated_at,
+        "usesDownloadsRelay": uses_downloads_relay,
+        "downloadsStagingRoot": downloads_staging_root.to_string_lossy(),
+        "sweptFromInboxCount": swept_from_inbox_count,
         "courses": courses,
     })
     .to_string()

@@ -286,3 +286,61 @@ export async function uninstallToolPlugin(pluginId) {
   if (!isTauriRuntime()) return null;
   return invoke('uninstall_tool_plugin', { pluginId });
 }
+
+// ============================================================================
+// Safe Library Migration, Downloads Relay & Self-Healing Health
+// ============================================================================
+
+export async function pickDirectoryForMigration(title = 'Choose New Location for Your Anamnesis Library') {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    directory: true,
+    multiple: false,
+    title
+  });
+  return typeof selected === 'string' && selected ? selected : null;
+}
+
+export async function previewArchiveMigration(destinationPath) {
+  if (!isTauriRuntime()) {
+    throw new Error('Library migration requires the native Anamnesis Desktop app.');
+  }
+  return invoke('preview_archive_migration', { destinationPath });
+}
+
+export async function migrateArchiveRoot(destinationPath, deleteSourceAfterVerify = false) {
+  if (!isTauriRuntime()) {
+    throw new Error('Library migration requires the native Anamnesis Desktop app.');
+  }
+  return invoke('migrate_archive_root', {
+    destinationPath,
+    deleteSourceAfterVerify: Boolean(deleteSourceAfterVerify)
+  });
+}
+
+export async function getArchiveHealth() {
+  if (!isTauriRuntime()) {
+    return {
+      healthy: true,
+      archiveRoot: '',
+      usesDownloadsRelay: false,
+      downloadsStagingRoot: '',
+      pendingInboxFiles: 0,
+      partFilesCount: 0,
+      issues: []
+    };
+  }
+  return invoke('get_archive_health');
+}
+
+export async function runArchiveAutofix(fixId) {
+  if (!isTauriRuntime()) return '';
+  return invoke('run_archive_autofix', { fixId });
+}
+
+export async function sweepDownloadsInboxNow() {
+  if (!isTauriRuntime()) {
+    return { movedFiles: 0, movedBytes: 0, mergedEvents: 0, skippedIncomplete: 0 };
+  }
+  return invoke('sweep_downloads_inbox_now');
+}

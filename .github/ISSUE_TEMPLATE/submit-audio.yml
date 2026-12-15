@@ -1,0 +1,49 @@
+name: "Submit Music or Sound Effects (No Git Required)"
+description: "Contribute original human-composed ambient music or spatial sound effects to Anamnesis & The World of Loci."
+title: "[Audio] "
+labels: ["audio-submission"]
+body:
+  - type: input
+    id: track_name
+    attributes:
+      label: "Track or Sound Effect Name"
+      placeholder: "e.g., Heart Library Night Ambience"
+    validations:
+      required: true
+  - type: input
+    id: zone
+    attributes:
+      label: "Suggested Scene / Interaction"
+      placeholder: "e.g., Reading Nook, Flashcard Totem chime, Canopy Arcology rain"
+    validations:
+      required: true
+  - type: textarea
+    id: files_drop
+    attributes:
+      label: "Drag & Drop Audio File(s) or Link"
+      description: "GitHub allows dragging `.zip`, `.mp3`, `.wav`, or linking `.ogg`/`.flac` files."
+    validations:
+      required: true
+  - type: input
+    id: credit_name
+    attributes:
+      label: "How Should We Credit You?"
+      placeholder: "Your artist name / handle"
+    validations:
+      required: true
+  - type: input
+    id: github_handle
+    attributes:
+      label: "Your GitHub Username (Optional)"
+      placeholder: "@username"
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: "Human-First & Open License Confirmation"
+      options:
+        - label: "I confirm this audio is 100% human-composed/recorded (`ai_generated: false`)."
+          required: true
+        - label: "I agree to release this contribution under CC-BY-SA-4.0 or CC0."
+          required: true

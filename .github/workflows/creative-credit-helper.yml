@@ -1,0 +1,87 @@
+name: Creative Submission Credit Helper
+
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions:
+  issues: write
+
+jobs:
+  thank-and-format-credit:
+    if: >-
+      contains(github.event.issue.labels.*.name, 'creative-submission') ||
+      contains(github.event.issue.labels.*.name, 'lore-submission') ||
+      contains(github.event.issue.labels.*.name, 'audio-submission')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post contributor credit helper comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const author = issue.user;
+            const login = author ? author.login : 'contributor';
+            const userId = author ? author.id : null;
+            const noreplyEmail = userId
+              ? `${userId}+${login}@users.noreply.github.com`
+              : `${login}@users.noreply.github.com`;
+
+            const body = issue.body || '';
+            const creditMatch = body.match(/### How Should We Credit You\?\s+([^\r\n]+)/i);
+            const displayName = (creditMatch && creditMatch[1].trim() && creditMatch[1].trim() !== '_No response_')
+              ? creditMatch[1].trim()
+              : login;
+
+            const labels = (issue.labels || []).map((l) => l.name);
+            let craftIcon = '🎨';
+            let craftLabel = 'Art / 3D';
+            if (labels.includes('lore-submission')) {
+              craftIcon = '📖';
+              craftLabel = 'Lore & Worldbuilding';
+            } else if (labels.includes('audio-submission')) {
+              craftIcon = '🎵';
+              craftLabel = 'Music & Sound Effects';
+            }
+
+            // Avoid duplicate automated helper comments on re-labeling
+            const existing = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              per_page: 20
+            });
+            if (existing.data.some((c) => (c.body || '').includes('Creative Credit Helper'))) {
+              return;
+            }
+
+            const trailer = `Co-authored-by: ${displayName} <${noreplyEmail}>`;
+            const row = `| **${displayName}** ([@${login}](https://github.com/${login})) | ${craftIcon} | ${issue.title.replace(/^\[(Art \/ 3D|Lore|Audio)\]\s*/i, '')} (#${issue.number}) |`;
+
+            const comment = [
+              `### Creative Credit Helper`,
+              ``,
+              `Thank you so much **${displayName}** (@${login}) for sharing **${craftLabel}** with Anamnesis & *The World of Loci*! 🎉`,
+              ``,
+              `You don't need to touch Git at all—a maintainer will review your submission and merge it with your credit attached.`,
+              ``,
+              `<details>`,
+              `<summary>Maintainer quick-copy: GitHub Contributors graph trailer & CONTRIBUTORS.md row</summary>`,
+              ``,
+              `\`\`\`text`,
+              trailer,
+              `\`\`\``,
+              ``,
+              `\`CONTRIBUTORS.md\` row:`,
+              `\`\`\`markdown`,
+              row,
+              `\`\`\``,
+              `</details>`
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              body: comment
+            });

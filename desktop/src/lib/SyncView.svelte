@@ -15,13 +15,18 @@
     getNetworkStatus,
     getSocialSnapshot,
     listSocialPosts,
+    migrateArchiveRoot,
     pickAndSetArchiveRoot,
+    pickDirectoryForMigration,
+    previewArchiveMigration,
     removeFriendById,
     saveNetworkSettings,
     sendFriendCheer,
+    sweepDownloadsInboxNow,
     syncDirectPeersNow,
     updateLocalIdentity
   } from './api.js';
+  import ActionableError from './ActionableError.svelte';
 
   let { config = null, streak = {}, onConfigChanged = () => {} } = $props();
 
@@ -32,8 +37,12 @@
     { emoji: '💪', message: 'You got this!' }
   ];
 
-  // Archive & general feedback state
+  // Archive, safe migration & general feedback state
   let statusMsg = $state('');
+  let migrationPlan = $state(null);
+  let deleteOldAfterVerify = $state(false);
+  let migrating = $state(false);
+  let migrationError = $state(null);
   let socialError = $state('');
   let socialNotice = $state('');
 
@@ -87,12 +96,94 @@
     }
   }
 
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
   async function chooseFolder() {
-    const updated = await pickAndSetArchiveRoot();
+    migrationError = null;
+    const updated = await pickAndSetArchiveRoot().catch((err) => {
+      migrationError = {
+        code: 'switch_archive_failed',
+        title: 'Could not switch archive folder',
+        explanation: 'Check that the selected folder exists and Anamnesis has permission to read and write there.',
+        technicalDetail: String(err)
+      };
+      return null;
+    });
     if (updated) {
       statusMsg = `Archive folder updated to ${updated.archiveRoot}`;
       onConfigChanged();
       await loadSocialAndNetwork();
+    }
+  }
+
+  async function startMigrationPicker() {
+    migrationError = null;
+    statusMsg = '';
+    const dst = await pickDirectoryForMigration();
+    if (!dst) return;
+    try {
+      migrationPlan = await previewArchiveMigration(dst);
+      deleteOldAfterVerify = false;
+    } catch (err) {
+      migrationPlan = null;
+      migrationError = {
+        code: 'migration_plan_invalid',
+        title: 'Cannot migrate library to that folder',
+        explanation: String(err),
+        technicalDetail: `destination=${dst}`
+      };
+    }
+  }
+
+  async function confirmMigration() {
+    if (!migrationPlan || migrating) return;
+    migrating = true;
+    migrationError = null;
+    try {
+      const report = await migrateArchiveRoot(migrationPlan.destinationRoot, deleteOldAfterVerify);
+      migrationPlan = null;
+      statusMsg =
+        `Migrated ${report.copiedFiles} file(s) (${formatBytes(report.copiedBytes)}) to ${report.destinationRoot} — 100% verified.` +
+        (report.requiresDownloadsRelay
+          ? ` Firefox Downloads Relay is active for ${report.downloadsStagingRoot}.`
+          : '');
+      onConfigChanged();
+      await loadSocialAndNetwork();
+    } catch (err) {
+      migrationError = {
+        code: 'migration_copy_failed',
+        title: 'Library migration stopped safely (original files untouched)',
+        explanation:
+          'No files were deleted from your original folder. Make sure the destination drive has enough free space and write permission, then try again.',
+        technicalDetail: String(err)
+      };
+    } finally {
+      migrating = false;
+    }
+  }
+
+  async function handleSweepInbox() {
+    migrationError = null;
+    try {
+      const res = await sweepDownloadsInboxNow();
+      statusMsg =
+        res.movedFiles > 0 || res.mergedEvents > 0
+          ? `Swept ${res.movedFiles} file(s) and ${res.mergedEvents} event(s) from Firefox Downloads into your library.`
+          : 'No completed downloads waiting in the Firefox Downloads staging folder.';
+      onConfigChanged();
+    } catch (err) {
+      migrationError = {
+        code: 'inbox_sweep_failed',
+        title: 'Could not sweep downloaded files',
+        explanation: 'Some files may still be actively downloading or temporarily locked by Firefox.',
+        technicalDetail: String(err)
+      };
     }
   }
 
@@ -588,11 +679,75 @@
 <!-- 4. ARCHIVE LOCATION & COMPANION BRIDGE -->
 <div class="two-col">
   <div class="card">
-    <h3>Archive Location (Filesystem-as-Database)</h3>
+    <h3>Archive Location &amp; Safe Migration</h3>
     <p class="muted">
-      Current folder: <code>{(config && config.archiveRoot) || '~/Downloads/Anamnesis'}</code>
+      Current library folder: <code>{(config && config.archiveRoot) || '~/Downloads/Anamnesis'}</code>
     </p>
-    <button onclick={chooseFolder}>Choose Archive Folder…</button>
+
+    {#if config && config.usesDownloadsRelay}
+      <p class="muted small-text">
+        <strong>Firefox Downloads Auto-Relay active:</strong> New browser downloads land in
+        <code>{config.downloadsStagingFolder}</code> and automatically move into this library.
+      </p>
+    {/if}
+
+    <div class="composer-bar">
+      <button onclick={startMigrationPicker} disabled={migrating}>
+        Migrate Entire Library to New Folder…
+      </button>
+      <button class="secondary" onclick={chooseFolder} disabled={migrating}>
+        Switch Folder Without Copying…
+      </button>
+      {#if config && config.usesDownloadsRelay}
+        <button class="secondary small" onclick={handleSweepInbox} disabled={migrating}>
+          Sweep Downloads Now
+        </button>
+      {/if}
+    </div>
+
+    {#if migrationPlan}
+      <div class="post-item" style="margin-top: 0.75rem;">
+        <div class="banner-title"><strong>Ready to migrate {migrationPlan.coursesCount} course(s)</strong></div>
+        <p class="muted small-text">
+          From: <code>{migrationPlan.sourceRoot}</code><br />
+          To: <code>{migrationPlan.destinationRoot}</code><br />
+          Payload: <strong>{migrationPlan.totalFiles} file(s)</strong> ({formatBytes(migrationPlan.totalBytes)})
+        </p>
+        {#each migrationPlan.warnings as w}
+          <p class="muted small-text" style="margin-top: 0.3rem;">• {w}</p>
+        {/each}
+        <label class="check-row" style="margin: 0.5rem 0;">
+          <input type="checkbox" bind:checked={deleteOldAfterVerify} />
+          <span class="small-text">
+            Remove copied subfolders from old location after 100% file verification passes
+            (keeps a safe forwarding marker)
+          </span>
+        </label>
+        <div class="composer-bar">
+          <button onclick={confirmMigration} disabled={migrating}>
+            {migrating ? 'Copying & Verifying…' : 'Start Verified Migration'}
+          </button>
+          <button class="secondary" onclick={() => (migrationPlan = null)} disabled={migrating}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    {#if migrationError}
+      <div style="margin-top: 0.75rem;">
+        <ActionableError
+          title={migrationError.title}
+          explanation={migrationError.explanation}
+          severity="error"
+          code={migrationError.code}
+          technicalDetail={migrationError.technicalDetail}
+          appVersion={(config && config.appVersion) || ''}
+          onDismiss={() => (migrationError = null)}
+        />
+      </div>
+    {/if}
+
     {#if statusMsg}
       <p class="msg ok">{statusMsg}</p>
     {/if}

@@ -147,7 +147,10 @@
           connected: true,
           channel: 'native',
           appVersion: nat.appVersion || '',
-          archiveRoot: nat.archiveRoot || ''
+          archiveRoot: nat.archiveRoot || '',
+          lastMigratedAt: nat.lastMigratedAt || null,
+          usesDownloadsRelay: Boolean(nat.usesDownloadsRelay),
+          downloadsStagingRoot: nat.downloadsStagingRoot || ''
         };
       }
       if (mode === 'native') {
@@ -163,7 +166,10 @@
           connected: true,
           channel: 'http',
           appVersion: httpRes.appVersion || '',
-          archiveRoot: httpRes.archiveRoot || ''
+          archiveRoot: httpRes.archiveRoot || '',
+          lastMigratedAt: httpRes.lastMigratedAt || null,
+          usesDownloadsRelay: Boolean(httpRes.usesDownloadsRelay),
+          downloadsStagingRoot: httpRes.downloadsStagingRoot || ''
         };
       }
       return { ok: false, connected: false, channel: 'offline', error: httpRes.error || 'Desktop app offline' };
@@ -286,6 +292,20 @@
     return { ok: false, connected: false, channel: 'offline', error: httpRes && httpRes.error };
   }
 
+  /** Trigger Desktop to sweep newly downloaded files from Firefox Downloads into a migrated library. */
+  async function triggerDesktopArchiveIngest(settings) {
+    const s = settings || {};
+    const mode = s.desktopSyncMode || 'auto';
+    if (mode === 'off' || mode === 'native') {
+      return { ok: false, movedFiles: 0, error: 'HTTP bridge disabled' };
+    }
+    const httpRes = await sendLocalHttp(s.desktopBridgeUrl, '/api/v1/archive/ingest', 'POST', {}, 12000);
+    if (httpRes && httpRes.ok) {
+      return httpRes;
+    }
+    return { ok: false, movedFiles: 0, error: (httpRes && httpRes.error) || 'Desktop app offline' };
+  }
+
   const AnamnesisDesktopBridge = {
     PROTOCOL_VERSION: PROTOCOL_VERSION,
     NATIVE_HOST_ID: NATIVE_HOST_ID,
@@ -297,6 +317,7 @@
     pushEvents: pushEvents,
     fetchSidebarSnapshot: fetchSidebarSnapshot,
     fetchArchiveHydration: fetchArchiveHydration,
+    triggerDesktopArchiveIngest: triggerDesktopArchiveIngest,
     sendFriendCheer: sendFriendCheer
   };
 

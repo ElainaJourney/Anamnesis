@@ -22,6 +22,11 @@ use anamnesis_core::events::{
 };
 use anamnesis_core::fsrs::{derive_card_states, CardMemoryState};
 use anamnesis_core::loci::{load_loci_world, LociWorldSnapshot};
+use anamnesis_core::migrate::{
+    archive_uses_downloads_relay, diagnose_archive_health, inspect_migration_plan, migrate_archive,
+    read_moved_pointer, repair_archive_issue, resolve_downloads_staging_root, sweep_downloads_inbox,
+    ArchiveHealthReport, InboxSweepReport, MigrationPlan, MigrationReport,
+};
 use anamnesis_core::network::{
     load_network_config, probe_all_transports, save_network_config, NetworkConfig, PeerSyncOutcome,
     TransportStatus,
@@ -68,6 +73,10 @@ pub struct AppConfigSnapshot {
     pub theme: String,
     pub playback_rate: f64,
     pub setup_complete: bool,
+    pub previous_archive_roots: Vec<String>,
+    pub downloads_staging_folder: String,
+    pub uses_downloads_relay: bool,
+    pub last_migrated_at: Option<String>,
     pub last_opened: Option<LastOpenedLesson>,
 }
 
@@ -110,6 +119,8 @@ fn snapshot_config(state: &AppState) -> Result<AppConfigSnapshot, String> {
     let archive_root = state.archive_root.read().map_err(|e| e.to_string())?;
     let loci_root = state.loci_root.read().map_err(|e| e.to_string())?;
     let cfg = state.config.read().map_err(|e| e.to_string())?;
+    let staging = resolve_downloads_staging_root(&cfg.downloads_staging_folder);
+    let uses_relay = archive_uses_downloads_relay(&archive_root, &staging);
     Ok(AppConfigSnapshot {
         archive_root: archive_root.to_string_lossy().to_string(),
         loci_root: loci_root.to_string_lossy().to_string(),
@@ -118,6 +129,10 @@ fn snapshot_config(state: &AppState) -> Result<AppConfigSnapshot, String> {
         theme: cfg.theme.clone(),
         playback_rate: cfg.playback_rate,
         setup_complete: cfg.setup_complete,
+        previous_archive_roots: cfg.previous_archive_roots.clone(),
+        downloads_staging_folder: staging.to_string_lossy().to_string(),
+        uses_downloads_relay: uses_relay,
+        last_migrated_at: cfg.last_migrated_at.clone(),
         last_opened: cfg.last_opened.clone(),
     })
 }
@@ -618,12 +633,135 @@ fn uninstall_tool_plugin(state: State<'_, AppState>, plugin_id: String) -> Resul
     uninstall_plugin(&root, &plugin_id)
 }
 
+#[tauri::command]
+fn preview_archive_migration(
+    state: State<'_, AppState>,
+    destination_path: String,
+) -> Result<MigrationPlan, String> {
+    let source = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let staging = state
+        .config
+        .read()
+        .map_err(|e| e.to_string())?
+        .downloads_staging_folder
+        .clone();
+    let dst = PathBuf::from(destination_path.trim());
+    inspect_migration_plan(&source, &dst, &staging)
+}
+
+#[tauri::command]
+fn migrate_archive_root(
+    state: State<'_, AppState>,
+    destination_path: String,
+    delete_source_after_verify: bool,
+) -> Result<MigrationReport, String> {
+    let source = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let staging = state
+        .config
+        .read()
+        .map_err(|e| e.to_string())?
+        .downloads_staging_folder
+        .clone();
+    let dst = PathBuf::from(destination_path.trim());
+    let report = migrate_archive(&source, &dst, &staging, delete_source_after_verify)?;
+    let migrated_path = PathBuf::from(&report.destination_root);
+
+    {
+        let mut guard = state.archive_root.write().map_err(|e| e.to_string())?;
+        *guard = migrated_path.clone();
+    }
+    {
+        let mut loci_guard = state.loci_root.write().map_err(|e| e.to_string())?;
+        *loci_guard = discover_loci_root(&migrated_path);
+    }
+    {
+        let mut cfg = state.config.write().map_err(|e| e.to_string())?;
+        let old_str = source.to_string_lossy().to_string();
+        if !old_str.is_empty() && !cfg.previous_archive_roots.contains(&old_str) {
+            cfg.previous_archive_roots.push(old_str);
+        }
+        cfg.archive_root = report.destination_root.clone();
+        cfg.last_migrated_at = Some(report.migrated_at.clone());
+        cfg.setup_complete = true;
+        save_config(&state.config_path, &cfg)?;
+    }
+
+    Ok(report)
+}
+
+#[tauri::command]
+fn get_archive_health(state: State<'_, AppState>) -> Result<ArchiveHealthReport, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let cfg = state.config.read().map_err(|e| e.to_string())?.clone();
+    Ok(diagnose_archive_health(
+        &root,
+        &cfg.previous_archive_roots,
+        &cfg.downloads_staging_folder,
+    ))
+}
+
+#[tauri::command]
+fn run_archive_autofix(state: State<'_, AppState>, fix_id: String) -> Result<String, String> {
+    if fix_id == "follow_moved_pointer" {
+        let current_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+        let prev_roots = state
+            .config
+            .read()
+            .map_err(|e| e.to_string())?
+            .previous_archive_roots
+            .clone();
+        let ptr = read_moved_pointer(&current_root).or_else(|| {
+            prev_roots
+                .iter()
+                .find_map(|p| read_moved_pointer(Path::new(p)))
+        });
+        let Some(ptr) = ptr else {
+            return Err("No migration forwarding marker was found.".to_string());
+        };
+        let target = PathBuf::from(&ptr.moved_to);
+        if !target.exists() {
+            return Err(format!(
+                "The migrated folder {} is currently unavailable. Please reconnect that drive if it is external.",
+                target.display()
+            ));
+        }
+        set_archive_root(state, target.to_string_lossy().to_string())?;
+        return Ok(format!("Switched active library to {}.", target.display()));
+    }
+
+    let root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let staging = state
+        .config
+        .read()
+        .map_err(|e| e.to_string())?
+        .downloads_staging_folder
+        .clone();
+    repair_archive_issue(&root, &staging, &fix_id)
+}
+
+#[tauri::command]
+fn sweep_downloads_inbox_now(state: State<'_, AppState>) -> Result<InboxSweepReport, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let staging_cfg = state
+        .config
+        .read()
+        .map_err(|e| e.to_string())?
+        .downloads_staging_folder
+        .clone();
+    let staging = resolve_downloads_staging_root(&staging_cfg);
+    sweep_downloads_inbox(&staging, &root)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let config_path = default_config_path();
     let cfg = load_config(&config_path);
     let archive_path = PathBuf::from(&cfg.archive_root);
     let _ = ensure_archive_layout(&archive_path);
+    let staging = resolve_downloads_staging_root(&cfg.downloads_staging_folder);
+    if archive_uses_downloads_relay(&archive_path, &staging) {
+        let _ = sweep_downloads_inbox(&staging, &archive_path);
+    }
     let loci_path = discover_loci_root(&archive_path);
 
     let archive_arc = Arc::new(RwLock::new(archive_path));
@@ -637,6 +775,7 @@ pub fn run() {
     bridge_server::start_bridge_server(
         Arc::clone(&archive_arc),
         Arc::clone(&loci_arc),
+        Arc::clone(&config_arc),
         iroh_p2p.clone(),
     );
 
@@ -683,6 +822,11 @@ pub fn run() {
             install_tool_plugin,
             install_course_plugin,
             uninstall_tool_plugin,
+            preview_archive_migration,
+            migrate_archive_root,
+            get_archive_health,
+            run_archive_autofix,
+            sweep_downloads_inbox_now,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Anamnesis desktop application");

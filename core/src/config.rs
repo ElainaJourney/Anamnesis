@@ -40,6 +40,17 @@ pub struct UserConfig {
     /// True once the user confirms or chooses their archive folder on first launch.
     #[serde(default)]
     pub setup_complete: bool,
+    /// Previous archive root paths remembered after library migrations so any
+    /// moved pointer breadcrumbs or stray `.part` files can still be located.
+    #[serde(default)]
+    pub previous_archive_roots: Vec<String>,
+    /// Optional override for the Firefox extension's Downloads staging folder
+    /// (defaults to `~/Downloads/Anamnesis` when empty).
+    #[serde(default)]
+    pub downloads_staging_folder: String,
+    /// ISO-8601 timestamp of the most recent verified library migration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_migrated_at: Option<String>,
     /// Most recently viewed lesson for instant one-click resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_opened: Option<LastOpenedLesson>,
@@ -60,6 +71,9 @@ impl Default for UserConfig {
             theme: default_theme(),
             playback_rate: default_playback_rate(),
             setup_complete: false,
+            previous_archive_roots: Vec::new(),
+            downloads_staging_folder: String::new(),
+            last_migrated_at: None,
             last_opened: None,
         }
     }
@@ -144,6 +158,9 @@ mod tests {
             theme: "light".to_string(),
             playback_rate: 1.5,
             setup_complete: true,
+            previous_archive_roots: vec!["/tmp/old-archive".to_string()],
+            downloads_staging_folder: "/tmp/downloads-anamnesis".to_string(),
+            last_migrated_at: Some("2026-12-15T09:00:00Z".to_string()),
             last_opened: Some(LastOpenedLesson {
                 course_id: "german-foundations".to_string(),
                 course_title: "German Foundations".to_string(),

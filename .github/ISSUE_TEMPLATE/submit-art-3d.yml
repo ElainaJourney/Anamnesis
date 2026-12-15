@@ -1,0 +1,56 @@
+name: "Submit 3D Model or Art Asset (No Git Required)"
+description: "Contribute a Blender model (.glb/.blend), texture, concept sketch, or prop to The World of Loci and get full GitHub credit."
+title: "[Art / 3D] "
+labels: ["creative-submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for sharing human-made art with **The World of Loci**!
+        You do **not** need Git or pull requests—just drop your file(s) below and fill in how you'd like to be credited.
+  - type: input
+    id: asset_name
+    attributes:
+      label: "Asset Name & Target Slot"
+      description: "For example: 'garden/lantern.glb', 'library/wall_bay.glb', or 'Accessory: Cosmic Glasses'."
+      placeholder: "garden/lantern.glb"
+    validations:
+      required: true
+  - type: textarea
+    id: files_drop
+    attributes:
+      label: "Drag & Drop Your Files Here"
+      description: "Drag `.glb`, `.blend`, `.png`, or a `.zip` bundle straight into this box (plus optional screenshots!)."
+      placeholder: "Drop your files or share a link to an open archive..."
+    validations:
+      required: true
+  - type: input
+    id: credit_name
+    attributes:
+      label: "How Should We Credit You?"
+      description: "Your preferred name/handle for CONTRIBUTORS.md and the in-world Hall of Cartographers."
+      placeholder: "e.g., Alex Rivera"
+    validations:
+      required: true
+  - type: input
+    id: github_handle
+    attributes:
+      label: "Your GitHub Username (for native Contributors graph credit)"
+      description: "We'll attach a Co-authored-by trailer so GitHub credits you automatically!"
+      placeholder: "@username"
+    validations:
+      required: false
+  - type: textarea
+    id: notes
+    attributes:
+      label: "District / Story Notes (Optional)"
+      description: "Where in Loci does this belong, or what inspired it?"
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: "Human-First & Open License Confirmation"
+      options:
+        - label: "I confirm this artwork/3D model is 100% human-created (`ai_generated: false`) and uses no copyrighted external brand/event assets."
+          required: true
+        - label: "I agree to release this canonical contribution under CC-BY-SA-4.0 (or compatible CC0)."
+          required: true

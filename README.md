@@ -6,7 +6,7 @@ An open-source, offline-first **"Jellyfin for Learning"** paired with a cozy, hu
 
 > **Early Development Preview:** Anamnesis is actively being built in the open. Core archiving, the Desktop player, FSRS spaced repetition, and the early *World of Loci* 3D client already run today—and artists, learners, educators, and developers are warmly invited to help shape what comes next.
 
-[Vision & Roadmap](./VISION.md) · [Technical Specification](./SPEC.md) · [*Loci* Style Guide](./world/loci/STYLE_GUIDE.md) · [Code License (`AGPL-3.0-or-later`)](./LICENSE) · [Lore & Art License (`CC-BY-SA-4.0`)](./world/loci/LICENSE.md)
+[Vision & Roadmap](./VISION.md) · [Technical Specification](./SPEC.md) · [Contribute (No Git Needed)](./CONTRIBUTING.md) · [Governance](./GOVERNANCE.md) · [Hall of Cartographers](./CONTRIBUTORS.md) · [*Loci* Style Guide](./world/loci/STYLE_GUIDE.md) · [Code License (`AGPL-3.0-or-later`)](./LICENSE) · [Lore & Art License (`CC-BY-SA-4.0`)](./world/loci/LICENSE.md)
 
 ---
 
@@ -25,7 +25,7 @@ Right now, your education is scattered across a dozen websites, expiring subscri
 ### Key Ideas at a Glance
 
 * **Own Your Learning Archive:** Save courses, videos, subtitles, notes, PDFs, quizzes, and flashcards in plain, human-readable folders on your own computer or home server. Your archive works 100% offline and stays readable even if Anamnesis disappears.
-* **Learning as Cartography (*The World of Loci*):** Step inside your personal **Library of *Loci***—a retro-futuristic, cozy solarpunk sanctuary surrounded by a deep cosmic nebula. Every lesson you finish and flashcard you master pushes back the mist, revealing rolling landscapes, winding trails, and infinite branching territories organized using the open **Universal Decimal Classification (UDC)** (so subjects can grow forever without hitting proprietary library walls).
+* **Learning as Cartography (*The World of Loci*):** Step inside your personal **Library of *Loci***—a retro-futuristic, cozy solarpunk sanctuary surrounded by a deep cosmic nebula. There is no fog here: as you approach mastery of preceding concepts, new landscapes slowly fade into existence out of the nebula, descend from above, and drop gently into place along infinite branching territories organized using the open **Universal Decimal Classification (UDC)** (so subjects can grow forever without hitting proprietary library walls).
 * **Zero Bloat, Free Creative Tools On Demand:** Anamnesis doesn't weigh your device down with gigabytes of pre-installed software. Need Blender for a 3D modeling course or FreeCAD for engineering? Tools install only when you want them, can be reused across courses or on their own, and round-trip projects cleanly between an in-world practice bench and full desktop apps.
 * **Strictly Human-First Creativity:** Anamnesis contains **zero AI-generated art, 3D models, textures, music, sound effects, lore, or course content**. Human craft comes first. Optional local-first AI features are strictly opt-in for interactive study help (like language conversation practice or optional feedback on your answers).
 * **Private by Default, Social on Your Terms:** No corporate accounts, subscriptions, or terminal commands required for everyday learners. Study solo offline, sync devices or invite close friends directly peer-to-peer with a simple invite, drop personal homes into community **Neighborhoods**, sit in your Reading Nook to return to your private Library, or cross paths with fellow learners as **Digital Echoes**.
@@ -44,12 +44,12 @@ Right now, your education is scattered across a dozen websites, expiring subscri
 
 ## Get Involved (Coders & Non-Coders Welcome!)
 
-You do **not** have to be a programmer to help build Anamnesis and *The World of Loci*:
+You do **not** have to be a programmer or know how to use Git to help build Anamnesis and *The World of Loci*! **Art, 3D modeling, music, lore, and courses are 100% equal to code** and receive full credit in GitHub's Contributors graph and [`CONTRIBUTORS.md`](./CONTRIBUTORS.md) — start with our 2-minute drag-and-drop submission guide in [**`CONTRIBUTING.md`**](./CONTRIBUTING.md).
 
 * **3D Modelers (Blender / FreeCAD):** Replace early placeholder geometry with human-crafted `.glb` props, architectural bays, lanterns, and avatar accessories following [`world/loci/STYLE_GUIDE.md`](./world/loci/STYLE_GUIDE.md).
 * **Illustrators, Texture Painters & UI Artists:** Help bring our painterly, cozy solarpunk + cyberpunk-edge dream palette to life.
 * **Musicians & Sound Designers:** Contribute original ambient tracks and gentle spatial soundscapes.
-* **Writers & Worldbuilders:** Submit locations, characters, and story beats to the canonical lore vault — start with [`world/loci/CONTRIBUTING_LORE.md`](./world/loci/CONTRIBUTING_LORE.md).
+* **Writers & Worldbuilders:** Submit locations, characters, and story beats in plain English (no Git or YAML required!) — see [`CONTRIBUTING.md`](./CONTRIBUTING.md) or [`world/loci/CONTRIBUTING_LORE.md`](./world/loci/CONTRIBUTING_LORE.md).
 * **Educators & Course Creators:** Design open courses, flashcard decks, or native interactive labs for any subject.
 * **Learners & Testers:** Try the Desktop app, Firefox extension, and Godot 3D client, report rough edges, and share how it feels for real daily study.
 * **Developers:** Help build out FSRS deck importers, real-time `iroh` / WebRTC / Freenet / Reticulum networking, Godot spatial workbenches, and OpenXR VR support.
@@ -64,6 +64,9 @@ If you want schemas, architecture, or build instructions, jump straight to the t
 | :--- | :--- |
 | [**`VISION.md`**](./VISION.md) | Full project vision, non-negotiable principles, architecture, roadmap & LLM context |
 | [**`SPEC.md`**](./SPEC.md) | Open Learning Archive Specification (`v1.1` / `v1.2`): schemas, companion bridge, UDC, P2P, avatars & tool plugins |
+| [**`GOVERNANCE.md`**](./GOVERNANCE.md) | Immutable charter, equal-domain Stewardship Council & post-founder continuity protocol |
+| [**`CONTRIBUTING.md`**](./CONTRIBUTING.md) | Zero-Git creative intake forms + developer & PR guidelines |
+| [**`CONTRIBUTORS.md`**](./CONTRIBUTORS.md) | Equal-status Hall of Cartographers across art, lore, audio, courses & code |
 | [**`AGENTS.md`**](./AGENTS.md) | Entry point & guardrails for AI coding assistants working in the repo |
 | [**`loci-godot/README.md`**](./loci-godot/README.md) | Controls, setup, and live-sync instructions for the Godot 4.8 3D client |
 | [**`world/loci/00_Vault_Home.md`**](./world/loci/00_Vault_Home.md) | Home note for the Obsidian lore & worldbuilding vault |
@@ -99,7 +102,7 @@ npm --prefix desktop run tauri dev
 
 ## Licensing — Free Tools, Creators Own Their Work
 
-Copyright (C) 2026 Elaina (ElainaJourney) and Anamnesis Contributors
+Copyright (C) 2026 Elaina Journey Rowan (ElainaJourney) and Anamnesis Contributors
 
 * **Software Codebase:** Licensed under the **GNU Affero General Public License v3.0 or later ([`AGPL-3.0-or-later`](./LICENSE))** — ensuring both the client apps and any hosted server deployments stay open source.
 * **Canonical Lore, Art & Documentation:** Licensed under **Creative Commons Attribution-ShareAlike 4.0 International ([`CC-BY-SA-4.0`](./world/loci/LICENSE.md))**.
