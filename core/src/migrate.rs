@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-pub const ARCHIVE_SUBDIRS: &[&str] = &["courses", "state", "decks", "plugins", "projects", "world"];
+pub const ARCHIVE_SUBDIRS: &[&str] = &["courses", "state", "users", "decks", "plugins", "projects", "world"];
 pub const MOVED_POINTER_FILE: &str = ".anamnesis-moved.json";
 const MIN_VALID_VIDEO_BYTES: u64 = 100 * 1024;
 
@@ -425,10 +425,15 @@ fn prune_empty_dirs(dir: &Path, stop_at: &Path) {
 }
 
 /// Sweep completed files downloaded by Firefox into `staging_root` (`~/Downloads/Anamnesis`)
-/// into the active migrated `archive_root`, leaving incomplete `.part` downloads in place.
-pub fn sweep_downloads_inbox(staging_root: &Path, archive_root: &Path) -> Result<InboxSweepReport, String> {
+/// into the active shared `archive_root`, merging staged learning events into `user_state_root`.
+pub fn sweep_downloads_inbox_for_user(
+    staging_root: &Path,
+    archive_root: &Path,
+    user_state_root: &Path,
+) -> Result<InboxSweepReport, String> {
     let s = normalized_or_canonical(staging_root);
     let a = normalized_or_canonical(archive_root);
+    let u = normalized_or_canonical(user_state_root);
 
     let mut report = InboxSweepReport {
         staging_root: s.to_string_lossy().to_string(),
@@ -439,58 +444,69 @@ pub fn sweep_downloads_inbox(staging_root: &Path, archive_root: &Path) -> Result
         skipped_incomplete: 0,
     };
 
-    if s == a || !s.exists() {
+    if !s.exists() {
         return Ok(report);
     }
 
-    let staged_courses = s.join("courses");
-    if staged_courses.exists() {
-        let mut files = Vec::new();
-        collect_files_recursive(&staged_courses, &s, &mut files)?;
-        for (rel, len) in files {
-            let src_file = s.join(&rel);
-            if is_incomplete_download_file(&src_file, len) {
-                report.skipped_incomplete += 1;
-                continue;
+    if s != a {
+        let staged_courses = s.join("courses");
+        if staged_courses.exists() {
+            let mut files = Vec::new();
+            collect_files_recursive(&staged_courses, &s, &mut files)?;
+            for (rel, len) in files {
+                let src_file = s.join(&rel);
+                if is_incomplete_download_file(&src_file, len) {
+                    report.skipped_incomplete += 1;
+                    continue;
+                }
+                let dst_file = a.join(&rel);
+                if let Some(parent) = dst_file.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("Failed to create {}: {}", parent.display(), e))?;
+                }
+                fs::copy(&src_file, &dst_file).map_err(|e| {
+                    format!("Failed to move {} -> {}: {}", src_file.display(), dst_file.display(), e)
+                })?;
+                let meta = fs::metadata(&dst_file)
+                    .map_err(|e| format!("Verification failed for {}: {}", dst_file.display(), e))?;
+                if meta.len() != len {
+                    return Err(format!(
+                        "Size mismatch while relaying {} ({} vs {})",
+                        dst_file.display(),
+                        meta.len(),
+                        len
+                    ));
+                }
+                let _ = fs::remove_file(&src_file);
+                if let Some(parent) = src_file.parent() {
+                    prune_empty_dirs(parent, &staged_courses);
+                }
+                report.moved_files += 1;
+                report.moved_bytes += len;
             }
-            let dst_file = a.join(&rel);
-            if let Some(parent) = dst_file.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create {}: {}", parent.display(), e))?;
-            }
-            fs::copy(&src_file, &dst_file)
-                .map_err(|e| format!("Failed to move {} -> {}: {}", src_file.display(), dst_file.display(), e))?;
-            let meta = fs::metadata(&dst_file)
-                .map_err(|e| format!("Verification failed for {}: {}", dst_file.display(), e))?;
-            if meta.len() != len {
-                return Err(format!(
-                    "Size mismatch while relaying {} ({} vs {})",
-                    dst_file.display(),
-                    meta.len(),
-                    len
-                ));
-            }
-            let _ = fs::remove_file(&src_file);
-            if let Some(parent) = src_file.parent() {
-                prune_empty_dirs(parent, &staged_courses);
-            }
-            report.moved_files += 1;
-            report.moved_bytes += len;
         }
     }
 
-    let staged_events = s.join("state").join("events.jsonl");
-    if staged_events.exists() {
-        let events = load_events(&s)?;
-        if !events.is_empty() {
-            let accepted = append_events(&a, &events)?;
-            report.merged_events = accepted.len();
+    if s != u {
+        let staged_events = s.join("state").join("events.jsonl");
+        if staged_events.exists() {
+            let events = load_events(&s)?;
+            if !events.is_empty() {
+                let accepted = append_events(&u, &events)?;
+                report.merged_events = accepted.len();
+            }
+            let _ = fs::remove_file(&staged_events);
+            prune_empty_dirs(&s.join("state"), &s);
         }
-        let _ = fs::remove_file(&staged_events);
-        prune_empty_dirs(&s.join("state"), &s);
     }
 
     Ok(report)
+}
+
+/// Sweep completed files downloaded by Firefox into `staging_root` (`~/Downloads/Anamnesis`)
+/// into the active migrated `archive_root`, leaving incomplete `.part` downloads in place.
+pub fn sweep_downloads_inbox(staging_root: &Path, archive_root: &Path) -> Result<InboxSweepReport, String> {
+    sweep_downloads_inbox_for_user(staging_root, archive_root, archive_root)
 }
 
 pub fn read_moved_pointer(dir: &Path) -> Option<MovedPointer> {

@@ -17,9 +17,11 @@
     listSocialPosts,
     migrateArchiveRoot,
     pickAndSetArchiveRoot,
+    pickAndSetPersonalStateFolder,
     pickDirectoryForMigration,
     previewArchiveMigration,
     removeFriendById,
+    resetPersonalStateFolder,
     saveNetworkSettings,
     sendFriendCheer,
     sweepDownloadsInboxNow,
@@ -184,6 +186,32 @@
         explanation: 'Some files may still be actively downloading or temporarily locked by Firefox.',
         technicalDetail: String(err)
       };
+    }
+  }
+
+  async function handleChoosePersonalStateFolder() {
+    migrationError = null;
+    const snap = await pickAndSetPersonalStateFolder().catch((err) => {
+      migrationError = {
+        code: 'personal_state_folder_failed',
+        title: 'Could not use that personal progress folder',
+        explanation: 'Make sure Anamnesis has write permission in the chosen folder.',
+        technicalDetail: String(err)
+      };
+      return null;
+    });
+    if (snap) {
+      statusMsg = `Private progress folder set to ${snap.userStateRoot} (courses still read from shared bank).`;
+      onConfigChanged();
+    }
+  }
+
+  async function handleResetPersonalStateFolder() {
+    migrationError = null;
+    const snap = await resetPersonalStateFolder().catch(() => null);
+    if (snap) {
+      statusMsg = `Personal progress now stored in ${snap.userStateRoot}.`;
+      onConfigChanged();
     }
   }
 
@@ -751,6 +779,29 @@
     {#if statusMsg}
       <p class="msg ok">{statusMsg}</p>
     {/if}
+
+    <details style="margin-top: 0.85rem;">
+      <summary class="muted small-text" style="cursor: pointer;">
+        Shared Homelab / Read-Only Course Bank (Per-User State Folder)
+      </summary>
+      <div style="margin-top: 0.5rem;">
+        <p class="muted small-text">
+          Multiple learners can point to the exact same <code>courses/</code> bank while keeping
+          each learner's progress, quiz answers, and flashcards separate.<br />
+          Active learner's state folder: <code>{(config && config.userStateRoot) || 'users/default'}</code>
+        </p>
+        <div class="composer-bar">
+          <button class="secondary small" type="button" onclick={handleChoosePersonalStateFolder}>
+            Choose Separate Private Progress Folder…
+          </button>
+          {#if config && config.userStateRootOverride}
+            <button class="secondary small" type="button" onclick={handleResetPersonalStateFolder}>
+              Use Default Shared Library Folder
+            </button>
+          {/if}
+        </div>
+      </div>
+    </details>
   </div>
 
   <div class="card">

@@ -344,3 +344,57 @@ export async function sweepDownloadsInboxNow() {
   }
   return invoke('sweep_downloads_inbox_now');
 }
+
+// ============================================================================
+// Multi-User & Shared Homelab Course Bank Profiles
+// ============================================================================
+
+export async function getProfilesSnapshot() {
+  if (!isTauriRuntime()) {
+    return {
+      activeUserId: 'default',
+      activeUser: { id: 'default', displayName: 'Learner', avatarEmoji: '🧭', createdAt: '', lastActiveAt: '' },
+      userStateRoot: '~/Downloads/Anamnesis/users/default',
+      sharedArchiveReadOnly: false,
+      usingCustomStateFolder: false,
+      users: [{ id: 'default', displayName: 'Learner', avatarEmoji: '🧭', createdAt: '', lastActiveAt: '' }]
+    };
+  }
+  return invoke('get_profiles_snapshot');
+}
+
+export async function createLearnerProfile(displayName, avatarEmoji = '🧭') {
+  if (!isTauriRuntime()) return null;
+  return invoke('create_learner_profile', { displayName, avatarEmoji });
+}
+
+export async function switchLearnerProfile(userId) {
+  if (!isTauriRuntime()) return null;
+  return invoke('switch_learner_profile', { userId });
+}
+
+export async function pickAndSetPersonalStateFolder() {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    directory: true,
+    multiple: false,
+    title: 'Choose Private Folder for Your Progress (Homelab / Shared Bank Mode)'
+  });
+  if (!selected || typeof selected !== 'string') return null;
+  return invoke('set_personal_state_folder', { customPath: selected });
+}
+
+export async function resetPersonalStateFolder() {
+  if (!isTauriRuntime()) return null;
+  return invoke('set_personal_state_folder', { customPath: null });
+}
+
+export async function getSavedQuizAnswers(quizKey) {
+  if (!isTauriRuntime() || !quizKey) return null;
+  return invoke('get_saved_quiz_answers', { quizKey });
+}
+
+export async function saveQuizAnswers(quizKey, answers, submitted) {
+  if (!isTauriRuntime() || !quizKey) return null;
+  return invoke('save_quiz_answers', { quizKey, answers, submitted: Boolean(submitted) });
+}

@@ -8,13 +8,16 @@
    */
   import { onMount } from 'svelte';
   import {
+    createLearnerProfile,
     getAppConfig,
     getArchiveHealth,
     getLociWorld,
+    getProfilesSnapshot,
     getStreakSummary,
     listCourses,
     pickAndSetArchiveRoot,
     runArchiveAutofix,
+    switchLearnerProfile,
     updateUserPreferences
   } from './lib/api.js';
   import ActionableError from './lib/ActionableError.svelte';
@@ -26,6 +29,17 @@
   let activeTab = $state('courses'); // 'courses' | 'practice' | 'loci' | 'sync'
   let theme = $state('dark');
   let config = $state(null);
+  let profiles = $state({
+    activeUserId: 'default',
+    activeUser: { id: 'default', displayName: 'Learner', avatarEmoji: '🧭' },
+    users: []
+  });
+  let profileMenuOpen = $state(false);
+  let newProfileName = $state('');
+  let newProfileAvatar = $state('🧭');
+  let creatingProfile = $state(false);
+  let profileError = $state('');
+  const PROFILE_AVATARS = ['🧭', '🦊', '🦉', '🌿', '⚡', '🚀', '📚', '🎵'];
   let archiveHealth = $state({ healthy: true, issues: [] });
   let dismissedIssueIds = $state({});
   let courses = $state([]);
@@ -47,12 +61,13 @@
   }
 
   async function refreshAll() {
-    const [cfg, crs, world, sum, health] = await Promise.all([
+    const [cfg, crs, world, sum, health, profs] = await Promise.all([
       getAppConfig(),
       listCourses(),
       getLociWorld(),
       getStreakSummary(),
-      getArchiveHealth().catch(() => ({ healthy: true, issues: [] }))
+      getArchiveHealth().catch(() => ({ healthy: true, issues: [] })),
+      getProfilesSnapshot().catch(() => null)
     ]);
     if (cfg) {
       config = cfg;
@@ -62,6 +77,39 @@
     lociWorld = world || { characters: [], locations: [], storyBeats: [], vaultPath: '' };
     if (sum) streak = sum;
     if (health) archiveHealth = health;
+    if (profs) profiles = profs;
+  }
+
+  async function handleSwitchProfile(userId) {
+    profileError = '';
+    try {
+      const updated = await switchLearnerProfile(userId);
+      if (updated) profiles = updated;
+      profileMenuOpen = false;
+      dismissedIssueIds = {};
+      await refreshAll();
+    } catch (err) {
+      profileError = String(err || 'Could not switch learner profile.');
+    }
+  }
+
+  async function handleCreateProfile() {
+    const trimmed = newProfileName.trim();
+    if (!trimmed || creatingProfile) return;
+    creatingProfile = true;
+    profileError = '';
+    try {
+      const updated = await createLearnerProfile(trimmed, newProfileAvatar);
+      if (updated) profiles = updated;
+      newProfileName = '';
+      profileMenuOpen = false;
+      dismissedIssueIds = {};
+      await refreshAll();
+    } catch (err) {
+      profileError = String(err || 'Could not create learner profile.');
+    } finally {
+      creatingProfile = false;
+    }
   }
 
   async function handleArchiveAutofix(issue) {
@@ -136,6 +184,70 @@
       <span class="badge ok">
         {streak.currentStreak > 0 ? '🔥 ' : ''}{streak.currentStreak}-day streak · {streak.completedLessonsCount} done
       </span>
+      <div class="profile-menu-wrap">
+        <button
+          class="secondary small profile-pill"
+          type="button"
+          onclick={() => (profileMenuOpen = !profileMenuOpen)}
+          title="Switch or add learner profiles sharing this course bank"
+        >
+          <span>{(profiles.activeUser && profiles.activeUser.avatarEmoji) || '🧭'}</span>
+          <span>{(profiles.activeUser && profiles.activeUser.displayName) || 'Learner'}</span>
+          <span aria-hidden="true">▾</span>
+        </button>
+        {#if profileMenuOpen}
+          <div class="profile-popover card">
+            <div class="popover-head">
+              <strong>Learners on this Library</strong>
+              <span class="muted small-note">Shared courses · Private progress</span>
+            </div>
+            <div class="profile-list">
+              {#each profiles.users || [] as u (u.id)}
+                <button
+                  type="button"
+                  class="profile-item"
+                  class:active={u.id === profiles.activeUserId}
+                  onclick={() => handleSwitchProfile(u.id)}
+                >
+                  <span>{u.avatarEmoji || '🧭'} {u.displayName}</span>
+                  {#if u.id === profiles.activeUserId}
+                    <span class="badge ok">Active</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+            <div class="profile-create">
+              <div class="muted small-note">Add another learner:</div>
+              <div class="avatar-row">
+                {#each PROFILE_AVATARS as emo}
+                  <button
+                    type="button"
+                    class="avatar-chip"
+                    class:selected={newProfileAvatar === emo}
+                    onclick={() => (newProfileAvatar = emo)}
+                  >
+                    {emo}
+                  </button>
+                {/each}
+              </div>
+              <div class="profile-input-row">
+                <input
+                  type="text"
+                  placeholder="Learner name…"
+                  bind:value={newProfileName}
+                  onkeydown={(e) => e.key === 'Enter' && handleCreateProfile()}
+                />
+                <button class="small" type="button" disabled={creatingProfile || !newProfileName.trim()} onclick={handleCreateProfile}>
+                  {creatingProfile ? '…' : 'Add'}
+                </button>
+              </div>
+              {#if profileError}
+                <div class="small-err">{profileError}</div>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </div>
       <button class="secondary small" onclick={toggleTheme}>
         {theme === 'dark' ? 'Light' : 'Dark'}
       </button>
@@ -179,22 +291,24 @@
       </div>
     {/if}
 
-    {#if activeTab === 'courses'}
-      <CoursesView
-        {courses}
-        {lociWorld}
-        {config}
-        {streak}
-        onRefresh={refreshAll}
-        onConfigUpdated={(updated) => (config = updated)}
-      />
-    {:else if activeTab === 'practice'}
-      <PracticeView {lociWorld} onStreakUpdated={(s) => (streak = s)} />
-    {:else if activeTab === 'loci'}
-      <LociWorldView {lociWorld} {streak} />
-    {:else}
-      <SyncView {config} {streak} onConfigChanged={refreshAll} />
-    {/if}
+    {#key profiles.activeUserId || 'default'}
+      {#if activeTab === 'courses'}
+        <CoursesView
+          {courses}
+          {lociWorld}
+          {config}
+          {streak}
+          onRefresh={refreshAll}
+          onConfigUpdated={(updated) => (config = updated)}
+        />
+      {:else if activeTab === 'practice'}
+        <PracticeView {lociWorld} onStreakUpdated={(s) => (streak = s)} />
+      {:else if activeTab === 'loci'}
+        <LociWorldView {lociWorld} {streak} />
+      {:else}
+        <SyncView {config} {streak} onConfigChanged={refreshAll} />
+      {/if}
+    {/key}
   </main>
 </div>
 
@@ -332,5 +446,112 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.55rem;
+  }
+
+  .profile-menu-wrap {
+    position: relative;
+  }
+
+  .profile-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .profile-popover {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 0.45rem);
+    width: 280px;
+    z-index: 40;
+    padding: 0.85rem;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+
+  .popover-head {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    margin-bottom: 0.6rem;
+  }
+
+  .small-note {
+    font-size: 0.76rem;
+  }
+
+  .profile-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-bottom: 0.7rem;
+  }
+
+  .profile-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 0.42rem 0.6rem;
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    box-shadow: none;
+    text-align: left;
+  }
+
+  .profile-item.active {
+    border-color: var(--accent);
+  }
+
+  .profile-create {
+    border-top: 1px solid var(--border);
+    padding-top: 0.6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .avatar-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+
+  .avatar-chip {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    font-size: 0.9rem;
+    border-radius: 7px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    box-shadow: none;
+  }
+
+  .avatar-chip.selected {
+    border-color: var(--accent);
+  }
+
+  .profile-input-row {
+    display: flex;
+    gap: 0.35rem;
+  }
+
+  .profile-input-row input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.35rem 0.55rem;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.85rem;
+  }
+
+  .small-err {
+    font-size: 0.78rem;
+    color: #f42eb1;
   }
 </style>

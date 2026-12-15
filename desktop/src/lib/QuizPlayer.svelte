@@ -20,7 +20,7 @@
    *   - Submitting logs a SPEC v1.1 `LearningEvent` into `state/events.jsonl` so
    *     streaks, quiz averages, and FSRS cards update immediately.
    */
-  import { recordEvent } from './api.js';
+  import { getSavedQuizAnswers, recordEvent, saveQuizAnswers } from './api.js';
 
   let {
     quiz,
@@ -40,9 +40,18 @@
   let scoreSummary = $state(null);
   let savedMessage = $state('');
 
-  // Reset local quiz state whenever a different quiz object is passed in
+  let loadSeq = 0;
+
+  function buildQuizKey() {
+    const title = (quiz && quiz.meta && quiz.meta.title) || 'quiz';
+    return `${courseId}/${lessonId}/${title}`;
+  }
+
+  // Restore this active learner's saved answers & score whenever a quiz opens
   $effect(() => {
     const qs = (quiz && quiz.questions) ? [...quiz.questions] : [];
+    const qKey = buildQuizKey();
+    const seq = ++loadSeq;
     visibleQuestions = qs;
     answers = {};
     submitted = false;
@@ -50,7 +59,85 @@
     retryMissedMode = false;
     scoreSummary = null;
     savedMessage = '';
+
+    getSavedQuizAnswers(qKey)
+      .then((saved) => {
+        if (seq !== loadSeq || !saved) return;
+        const restoredAnswers =
+          saved.answers && typeof saved.answers === 'object' ? saved.answers : {};
+        answers = restoredAnswers;
+        submitted = Boolean(saved.submitted);
+        if (submitted) {
+          scoreSummary = computeScoreSummaryFromMap(qs, restoredAnswers);
+        }
+      })
+      .catch(() => {});
   });
+
+  function gradeQuestionWithMap(q, ansMap) {
+    if (q.type === 'context') return 'context';
+    if (!hasKnownAnswer(q)) return 'unknown';
+
+    const userAns = ansMap[q.id];
+
+    if (q.type === 'radio' || q.type === 'select') {
+      const picked = norm(userAns);
+      return q.correct.some((c) => norm(c) === picked) ? 'correct' : 'incorrect';
+    }
+
+    if (q.type === 'text') {
+      const typed = norm(userAns);
+      return typed && q.correct.some((c) => norm(c) === typed) ? 'correct' : 'incorrect';
+    }
+
+    if (q.type === 'checkbox') {
+      const picked = Array.isArray(userAns) ? userAns.map(norm).sort() : [];
+      const expected = q.correct.map(norm).sort();
+      return (
+        picked.length === expected.length &&
+        picked.every((val, i) => val === expected[i])
+      )
+        ? 'correct'
+        : 'incorrect';
+    }
+
+    if (q.type === 'grid-radio' || q.type === 'grid-checkbox') {
+      const gridAns = (userAns && typeof userAns === 'object') ? userAns : {};
+      const rows = q.rows || [];
+      let anyChecked = false;
+      for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+        const expected = (rows[rIdx].correct || []).map(norm).sort();
+        if (expected.length === 0) continue;
+        anyChecked = true;
+        const pickedRaw = Array.isArray(gridAns[rIdx]) ? gridAns[rIdx] : [];
+        const picked = pickedRaw.map(norm).sort();
+        if (picked.length !== expected.length || !picked.every((v, i) => v === expected[i])) {
+          return 'incorrect';
+        }
+      }
+      return anyChecked ? 'correct' : 'unknown';
+    }
+
+    return 'unknown';
+  }
+
+  function computeScoreSummaryFromMap(qs, ansMap) {
+    let earned = 0;
+    let possible = 0;
+    let unknownCount = 0;
+    for (const q of qs) {
+      const verdict = gradeQuestionWithMap(q, ansMap);
+      if (verdict === 'context') continue;
+      if (verdict === 'unknown') {
+        unknownCount++;
+        continue;
+      }
+      possible++;
+      if (verdict === 'correct') earned++;
+    }
+    const pct = possible > 0 ? Math.round((earned / possible) * 100) : null;
+    return { earned, possible, unknownCount, pct };
+  }
 
   /** Normalize strings for forgiving short-answer comparison (case/whitespace insensitive). */
   function norm(str) {
@@ -177,6 +264,7 @@
 
     const pct = possible > 0 ? Math.round((earned / possible) * 100) : null;
     scoreSummary = { earned, possible, unknownCount, pct };
+    saveQuizAnswers(buildQuizKey(), answers, true).catch(() => {});
 
     // Record SPEC v1.1 LearningEvent so streaks, grades & FSRS states update immediately
     try {
@@ -215,6 +303,7 @@
     retryMissedMode = false;
     scoreSummary = null;
     savedMessage = '';
+    saveQuizAnswers(buildQuizKey(), {}, false).catch(() => {});
   }
 
   function shuffleQuestions() {

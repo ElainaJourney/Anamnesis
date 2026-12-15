@@ -20,6 +20,7 @@ pub mod loci;
 pub mod migrate;
 pub mod network;
 pub mod plugins;
+pub mod profiles;
 pub mod social;
 pub mod spec;
 

@@ -148,6 +148,7 @@
           channel: 'native',
           appVersion: nat.appVersion || '',
           archiveRoot: nat.archiveRoot || '',
+          activeUser: nat.activeUser || null,
           lastMigratedAt: nat.lastMigratedAt || null,
           usesDownloadsRelay: Boolean(nat.usesDownloadsRelay),
           downloadsStagingRoot: nat.downloadsStagingRoot || ''
@@ -167,6 +168,7 @@
           channel: 'http',
           appVersion: httpRes.appVersion || '',
           archiveRoot: httpRes.archiveRoot || '',
+          activeUser: httpRes.activeUser || null,
           lastMigratedAt: httpRes.lastMigratedAt || null,
           usesDownloadsRelay: Boolean(httpRes.usesDownloadsRelay),
           downloadsStagingRoot: httpRes.downloadsStagingRoot || ''

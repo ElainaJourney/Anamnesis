@@ -129,6 +129,19 @@ impl IrohP2pHandle {
         });
     }
 
+    /// Shut down any active `iroh` endpoint and rebind using the newly switched learner's key.
+    pub fn reload_for_active_user(&self) {
+        let h = self.clone();
+        self.runtime.spawn(async move {
+            h.shutdown_endpoint().await;
+            let state_root = h.current_archive_root();
+            let cfg = load_network_config(&state_root);
+            if cfg.p2p_enabled {
+                h.ensure_started_if_enabled().await;
+            }
+        });
+    }
+
     fn current_archive_root(&self) -> PathBuf {
         self.archive_root
             .read()

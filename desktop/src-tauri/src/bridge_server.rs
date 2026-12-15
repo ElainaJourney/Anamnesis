@@ -16,13 +16,14 @@ use anamnesis_core::events::{
 use anamnesis_core::fsrs::derive_card_states;
 use anamnesis_core::loci::load_loci_world;
 use anamnesis_core::migrate::{
-    archive_uses_downloads_relay, resolve_downloads_staging_root, sweep_downloads_inbox,
+    archive_uses_downloads_relay, resolve_downloads_staging_root, sweep_downloads_inbox_for_user,
 };
 use anamnesis_core::network::{
     build_sync_envelope, ingest_sync_envelope, load_network_config, probe_all_transports,
     SyncEnvelope,
 };
 use anamnesis_core::plugins::load_plugin_registry_snapshot;
+use anamnesis_core::profiles::list_registered_users;
 use anamnesis_core::social::{
     build_my_profile_card, create_post, default_social_channels, derive_did_key,
     encode_invite_code, load_friends, load_or_create_identity, load_posts, send_cheer,
@@ -89,6 +90,7 @@ struct PluginTelemetryRequest {
 /// Non-fatal if the port is already bound by another instance.
 pub fn start_bridge_server(
     archive_root: Arc<RwLock<PathBuf>>,
+    user_state_root: Arc<RwLock<PathBuf>>,
     loci_root: Arc<RwLock<PathBuf>>,
     config: Arc<RwLock<UserConfig>>,
     iroh_p2p: IrohP2pHandle,
@@ -104,11 +106,19 @@ pub fn start_bridge_server(
 
         for request in server.incoming_requests() {
             let archive_clone = Arc::clone(&archive_root);
+            let user_state_clone = Arc::clone(&user_state_root);
             let loci_clone = Arc::clone(&loci_root);
             let config_clone = Arc::clone(&config);
             let iroh_clone = iroh_p2p.clone();
             thread::spawn(move || {
-                handle_bridge_request(request, archive_clone, loci_clone, config_clone, iroh_clone);
+                handle_bridge_request(
+                    request,
+                    archive_clone,
+                    user_state_clone,
+                    loci_clone,
+                    config_clone,
+                    iroh_clone,
+                );
             });
         }
     });
@@ -117,6 +127,7 @@ pub fn start_bridge_server(
 fn handle_bridge_request(
     mut request: tiny_http::Request,
     archive_root: Arc<RwLock<PathBuf>>,
+    user_state_root: Arc<RwLock<PathBuf>>,
     loci_root: Arc<RwLock<PathBuf>>,
     config: Arc<RwLock<UserConfig>>,
     iroh_p2p: IrohP2pHandle,
@@ -134,10 +145,20 @@ fn handle_bridge_request(
             let query_str = url_parts.next().unwrap_or("").to_string();
             let method = request.method().clone();
             let current_archive = archive_root.read().map(|p| p.clone()).unwrap_or_default();
+            let current_user_state = user_state_root
+                .read()
+                .map(|p| p.clone())
+                .unwrap_or_else(|_| current_archive.clone());
             let current_loci = loci_root.read().map(|p| p.clone()).unwrap_or_default();
             let current_cfg = config.read().map(|c| c.clone()).unwrap_or_default();
             let staging_root = resolve_downloads_staging_root(&current_cfg.downloads_staging_folder);
             let uses_downloads_relay = archive_uses_downloads_relay(&current_archive, &staging_root);
+            let active_identity = load_or_create_identity(&current_user_state).ok();
+            let active_user_json = json!({
+                "id": current_cfg.active_user_id,
+                "displayName": active_identity.as_ref().map(|i| i.display_name.clone()).unwrap_or_else(|| "Learner".to_string()),
+                "avatarEmoji": active_identity.as_ref().map(|i| i.avatar_emoji.clone()).unwrap_or_else(|| "🧭".to_string()),
+            });
 
             let (status, body) = match (method, url.as_str()) {
                 // Health check used by Firefox Extension (`PING_DESKTOP_APP`) and Godot SDK
@@ -149,6 +170,8 @@ fn handle_bridge_request(
                         "type": "PONG",
                         "appVersion": env!("CARGO_PKG_VERSION"),
                         "archiveRoot": current_archive.to_string_lossy(),
+                        "userStateRoot": current_user_state.to_string_lossy(),
+                        "activeUser": active_user_json,
                         "lastMigratedAt": current_cfg.last_migrated_at,
                         "usesDownloadsRelay": uses_downloads_relay,
                         "downloadsStagingRoot": staging_root.to_string_lossy(),
@@ -157,14 +180,36 @@ fn handle_bridge_request(
                     .to_string(),
                 ),
 
-                // Append LearningEvents from Firefox Extension or Godot games into `state/events.jsonl`
+                // List learner profiles sharing this course bank
+                (Method::Get, "/api/v1/users") => {
+                    let fallback = crate::fallback_local_state_dir(
+                        &anamnesis_core::config::default_config_path(),
+                    );
+                    let users = list_registered_users(
+                        &current_archive,
+                        current_cfg.user_state_root_override.as_deref(),
+                        &fallback,
+                    );
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "activeUserId": current_cfg.active_user_id,
+                            "activeUser": active_user_json,
+                            "users": users
+                        })
+                        .to_string(),
+                    )
+                }
+
+                // Append LearningEvents from Firefox Extension or Godot games into active user's `events.jsonl`
                 (Method::Post, "/api/v1/events") => {
                     let mut raw_body = String::new();
                     if request.as_reader().read_to_string(&mut raw_body).is_err() {
                         (400, json!({ "ok": false, "error": "Could not read body" }).to_string())
                     } else {
                         match serde_json::from_str::<AppendEventsRequest>(&raw_body) {
-                            Ok(payload) => match append_events(&current_archive, &payload.events) {
+                            Ok(payload) => match append_events(&current_user_state, &payload.events) {
                                 Ok(accepted_ids) => (
                                     200,
                                     json!({
@@ -187,7 +232,7 @@ fn handle_bridge_request(
                 }
 
                 // Live unified streak & completion summary (used by Godot HUD & Extension)
-                (Method::Get, "/api/v1/summary") => match load_events(&current_archive) {
+                (Method::Get, "/api/v1/summary") => match load_events(&current_user_state) {
                     Ok(events) => {
                         let today = Local::now().date_naive();
                         let summary = compute_streak_summary(&events, today);
@@ -197,6 +242,7 @@ fn handle_bridge_request(
                             200,
                             json!({
                                 "ok": true,
+                                "activeUser": active_user_json,
                                 "summary": summary,
                                 "dueCardsCount": due_count
                             })
@@ -213,10 +259,13 @@ fn handle_bridge_request(
                 }
 
                 // Unified snapshot for the Firefox Native Sidebar (`sidebar_action`):
-                // returns live streaks, FSRS due cards, archived course progress, and
-                // optional friends list (`<archive_root>/state/friends.json`) in one call.
                 (Method::Get, "/api/v1/sidebar") => {
-                    let body = build_sidebar_snapshot_json(&current_archive, &current_loci);
+                    let body = build_sidebar_snapshot_json(
+                        &current_archive,
+                        &current_user_state,
+                        &current_loci,
+                        &active_user_json,
+                    );
                     (200, body)
                 }
 
@@ -235,9 +284,13 @@ fn handle_bridge_request(
                         }
                     }
                     let swept = if uses_downloads_relay {
-                        sweep_downloads_inbox(&staging_root, &current_archive)
-                            .map(|r| r.moved_files)
-                            .unwrap_or(0)
+                        sweep_downloads_inbox_for_user(
+                            &staging_root,
+                            &current_archive,
+                            &current_user_state,
+                        )
+                        .map(|r| r.moved_files)
+                        .unwrap_or(0)
                     } else {
                         0
                     };
@@ -255,7 +308,11 @@ fn handle_bridge_request(
 
                 // Sweep newly downloaded course files & events from Firefox's Downloads staging folder
                 (Method::Post, "/api/v1/archive/ingest") => {
-                    match sweep_downloads_inbox(&staging_root, &current_archive) {
+                    match sweep_downloads_inbox_for_user(
+                        &staging_root,
+                        &current_archive,
+                        &current_user_state,
+                    ) {
                         Ok(report) => (
                             200,
                             json!({
@@ -276,8 +333,10 @@ fn handle_bridge_request(
 
                 // Live study data for Godot's 3D Library Course Screens & Hex Flashcard Totems!
                 (Method::Get, "/api/v1/practice") => {
-                    let cards = crate::collect_practice_cards(&current_archive).unwrap_or_default();
-                    let events = load_events(&current_archive).unwrap_or_default();
+                    let cards =
+                        crate::collect_practice_cards(&current_archive, &current_user_state)
+                            .unwrap_or_default();
+                    let events = load_events(&current_user_state).unwrap_or_default();
                     let courses: Vec<Value> = list_course_summaries(&current_archive)
                         .unwrap_or_default()
                         .into_iter()
@@ -317,8 +376,8 @@ fn handle_bridge_request(
 
                 // Read-only shareable learner card + invite code (used by Level 1 P2P & QR)
                 (Method::Get, "/api/v1/social/profile") => {
-                    match load_or_create_identity(&current_archive)
-                        .and_then(|id| build_my_profile_card(&current_archive, &id))
+                    match load_or_create_identity(&current_user_state)
+                        .and_then(|id| build_my_profile_card(&current_user_state, &id))
                     {
                         Ok(card) => {
                             let invite_code = encode_invite_code(&card).unwrap_or_default();
@@ -345,8 +404,8 @@ fn handle_bridge_request(
                         match serde_json::from_str::<SyncEnvelope>(&raw_body) {
                             Ok(incoming) => {
                                 let sender_id = incoming.profile.peer_id.clone();
-                                match ingest_sync_envelope(&current_archive, &incoming, "p2p") {
-                                    Ok(received_cheers) => match build_sync_envelope(&current_archive, Some(&sender_id)) {
+                                match ingest_sync_envelope(&current_user_state, &incoming, "p2p") {
+                                    Ok(received_cheers) => match build_sync_envelope(&current_user_state, Some(&sender_id)) {
                                         Ok(reply_env) => (
                                             200,
                                             json!({
@@ -376,10 +435,10 @@ fn handle_bridge_request(
                         .split('&')
                         .find_map(|kv| kv.strip_prefix("channel="))
                         .map(|raw| raw.replace("%23", "#").replace("%20", " "));
-                    match load_or_create_identity(&current_archive) {
+                    match load_or_create_identity(&current_user_state) {
                         Ok(identity) => {
                             let did_key = derive_did_key(&identity);
-                            let posts = load_posts(&current_archive, channel_param.as_deref())
+                            let posts = load_posts(&current_user_state, channel_param.as_deref())
                                 .unwrap_or_default();
                             (
                                 200,
@@ -405,7 +464,7 @@ fn handle_bridge_request(
                     } else {
                         match serde_json::from_str::<CreatePostRequest>(&raw_body) {
                             Ok(payload) => match create_post(
-                                &current_archive,
+                                &current_user_state,
                                 &payload.channel,
                                 &payload.text,
                                 &payload.udc_code,
@@ -430,14 +489,14 @@ fn handle_bridge_request(
                     } else {
                         match serde_json::from_str::<SendCheerRequest>(&raw_body) {
                             Ok(payload) => match send_cheer(
-                                &current_archive,
+                                &current_user_state,
                                 payload.to_peer_id.trim(),
                                 &payload.emoji,
                                 &payload.message,
                             ) {
                                 Ok(cheer) => {
                                     // Deliver immediately over encrypted `iroh` P2P if friend has a ticket
-                                    if let Ok(friends) = load_friends(&current_archive) {
+                                    if let Ok(friends) = load_friends(&current_user_state) {
                                         if let Some(f) = friends.into_iter().find(|x| x.peer_id == payload.to_peer_id.trim()) {
                                             if !f.iroh_node_id.trim().is_empty() {
                                                 iroh_p2p.trigger_friend_sync_async(
@@ -537,7 +596,7 @@ fn handle_bridge_request(
                                     },
                                     dedupe_key: None,
                                 };
-                                match append_events(&current_archive, &[ev]) {
+                                match append_events(&current_user_state, &[ev]) {
                                     Ok(accepted) => (
                                         200,
                                         json!({
@@ -588,15 +647,20 @@ fn load_friends_json(archive_root: &Path) -> Vec<Value> {
 }
 
 /// Build the unified JSON payload served by `GET /api/v1/sidebar`.
-fn build_sidebar_snapshot_json(archive_root: &Path, loci_root: &Path) -> String {
-    let events = load_events(archive_root).unwrap_or_default();
+fn build_sidebar_snapshot_json(
+    archive_root: &Path,
+    user_state_root: &Path,
+    loci_root: &Path,
+    active_user_json: &Value,
+) -> String {
+    let events = load_events(user_state_root).unwrap_or_default();
     let today = Local::now().date_naive();
     let summary = compute_streak_summary(&events, today);
     let card_states = derive_card_states(&events, Utc::now());
     let due_cards_count = card_states.values().filter(|c| c.is_due).count();
     let total_cards_count = card_states.len();
 
-    // Enrich each archived course with its live completion count & UDC code
+    // Enrich each archived course with its live completion count & UDC code for the active learner
     let courses: Vec<Value> = list_course_summaries(archive_root)
         .unwrap_or_default()
         .into_iter()
@@ -619,8 +683,8 @@ fn build_sidebar_snapshot_json(archive_root: &Path, loci_root: &Path) -> String 
         })
         .collect();
 
-    let friends = load_friends_json(archive_root);
-    let net_cfg = load_network_config(archive_root);
+    let friends = load_friends_json(user_state_root);
+    let net_cfg = load_network_config(user_state_root);
     let transports = probe_all_transports(&net_cfg);
     let world = load_loci_world(loci_root);
     let companion = world.characters.first().map(|ch| {
@@ -636,6 +700,8 @@ fn build_sidebar_snapshot_json(archive_root: &Path, loci_root: &Path) -> String 
         "protocolVersion": PROTOCOL_VERSION,
         "appVersion": env!("CARGO_PKG_VERSION"),
         "archiveRoot": archive_root.to_string_lossy(),
+        "userStateRoot": user_state_root.to_string_lossy(),
+        "activeUser": active_user_json,
         "summary": summary,
         "dueCardsCount": due_cards_count,
         "totalCardsCount": total_cards_count,

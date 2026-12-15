@@ -24,8 +24,9 @@ use anamnesis_core::fsrs::{derive_card_states, CardMemoryState};
 use anamnesis_core::loci::{load_loci_world, LociWorldSnapshot};
 use anamnesis_core::migrate::{
     archive_uses_downloads_relay, diagnose_archive_health, inspect_migration_plan, migrate_archive,
-    read_moved_pointer, repair_archive_issue, resolve_downloads_staging_root, sweep_downloads_inbox,
-    ArchiveHealthReport, InboxSweepReport, MigrationPlan, MigrationReport,
+    read_moved_pointer, repair_archive_issue, resolve_downloads_staging_root,
+    sweep_downloads_inbox_for_user, ArchiveHealthReport, InboxSweepReport, MigrationPlan,
+    MigrationReport,
 };
 use anamnesis_core::network::{
     load_network_config, probe_all_transports, save_network_config, NetworkConfig, PeerSyncOutcome,
@@ -34,6 +35,10 @@ use anamnesis_core::network::{
 use anamnesis_core::plugins::{
     install_catalog_plugin, install_plugin_from_course, load_plugin_registry_snapshot,
     uninstall_plugin, InstalledPluginRecord, PluginRegistrySnapshot,
+};
+use anamnesis_core::profiles::{
+    create_user_profile, ensure_profiles_initialized, load_saved_quiz_state, save_quiz_state,
+    sync_profile_metadata, ProfilesSnapshot, SavedQuizState,
 };
 use anamnesis_core::social::{
     create_post, decode_invite_code, load_friends, load_or_create_identity, load_posts,
@@ -48,7 +53,7 @@ use anamnesis_core::spec::{
 use anamnesis_core::ensure_archive_layout;
 use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use tauri::State;
@@ -57,6 +62,7 @@ use tauri::State;
 /// `127.0.0.1:47291` companion bridge always read the same archive & Loci folders.
 pub struct AppState {
     pub archive_root: Arc<RwLock<PathBuf>>,
+    pub user_state_root: Arc<RwLock<PathBuf>>,
     pub loci_root: Arc<RwLock<PathBuf>>,
     pub config: Arc<RwLock<UserConfig>>,
     pub config_path: PathBuf,
@@ -67,6 +73,9 @@ pub struct AppState {
 #[serde(rename_all = "camelCase")]
 pub struct AppConfigSnapshot {
     pub archive_root: String,
+    pub user_state_root: String,
+    pub active_user_id: String,
+    pub user_state_root_override: Option<String>,
     pub loci_root: String,
     pub bridge_url: String,
     pub app_version: String,
@@ -115,14 +124,25 @@ fn discover_loci_root(archive_root: &Path) -> PathBuf {
     in_archive
 }
 
+pub(crate) fn fallback_local_state_dir(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("local-state")
+}
+
 fn snapshot_config(state: &AppState) -> Result<AppConfigSnapshot, String> {
     let archive_root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let user_state_root = state.user_state_root.read().map_err(|e| e.to_string())?;
     let loci_root = state.loci_root.read().map_err(|e| e.to_string())?;
     let cfg = state.config.read().map_err(|e| e.to_string())?;
     let staging = resolve_downloads_staging_root(&cfg.downloads_staging_folder);
     let uses_relay = archive_uses_downloads_relay(&archive_root, &staging);
     Ok(AppConfigSnapshot {
         archive_root: archive_root.to_string_lossy().to_string(),
+        user_state_root: user_state_root.to_string_lossy().to_string(),
+        active_user_id: cfg.active_user_id.clone(),
+        user_state_root_override: cfg.user_state_root_override.clone(),
         loci_root: loci_root.to_string_lossy().to_string(),
         bridge_url: format!("http://{}", bridge_server::BRIDGE_ADDR),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -137,18 +157,31 @@ fn snapshot_config(state: &AppState) -> Result<AppConfigSnapshot, String> {
     })
 }
 
-#[tauri::command]
-fn get_app_config(state: State<'_, AppState>) -> Result<AppConfigSnapshot, String> {
-    snapshot_config(&state)
-}
+fn apply_archive_root_internal(state: &AppState, path: PathBuf) -> Result<(), String> {
+    let _ = ensure_archive_layout(&path);
+    let fallback = fallback_local_state_dir(&state.config_path);
+    let (wanted_user, state_override) = {
+        let cfg = state.config.read().map_err(|e| e.to_string())?;
+        (
+            cfg.active_user_id.clone(),
+            cfg.user_state_root_override.clone(),
+        )
+    };
+    let profiles = ensure_profiles_initialized(
+        &path,
+        &wanted_user,
+        state_override.as_deref(),
+        &fallback,
+    )?;
+    let user_state_path = PathBuf::from(&profiles.user_state_root);
 
-#[tauri::command]
-fn set_archive_root(state: State<'_, AppState>, new_path: String) -> Result<AppConfigSnapshot, String> {
-    let path = PathBuf::from(new_path.trim());
-    ensure_archive_layout(&path)?;
     {
         let mut guard = state.archive_root.write().map_err(|e| e.to_string())?;
         *guard = path.clone();
+    }
+    {
+        let mut user_guard = state.user_state_root.write().map_err(|e| e.to_string())?;
+        *user_guard = user_state_path;
     }
     {
         let mut loci_guard = state.loci_root.write().map_err(|e| e.to_string())?;
@@ -157,9 +190,23 @@ fn set_archive_root(state: State<'_, AppState>, new_path: String) -> Result<AppC
     {
         let mut cfg = state.config.write().map_err(|e| e.to_string())?;
         cfg.archive_root = path.to_string_lossy().to_string();
+        cfg.active_user_id = profiles.active_user_id;
         cfg.setup_complete = true;
         save_config(&state.config_path, &cfg)?;
     }
+    state.iroh_p2p.reload_for_active_user();
+    Ok(())
+}
+
+#[tauri::command]
+fn get_app_config(state: State<'_, AppState>) -> Result<AppConfigSnapshot, String> {
+    snapshot_config(&state)
+}
+
+#[tauri::command]
+fn set_archive_root(state: State<'_, AppState>, new_path: String) -> Result<AppConfigSnapshot, String> {
+    let path = PathBuf::from(new_path.trim());
+    apply_archive_root_internal(&state, path)?;
     snapshot_config(&state)
 }
 
@@ -211,8 +258,8 @@ fn get_course_progress(
     state: State<'_, AppState>,
     course_id: String,
 ) -> Result<CourseProgressSnapshot, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    let events = load_events(&root)?;
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    let events = load_events(&user_root)?;
     Ok(compute_course_progress(&events, &course_id))
 }
 
@@ -267,22 +314,22 @@ fn get_loci_world(state: State<'_, AppState>) -> Result<LociWorldSnapshot, Strin
 
 #[tauri::command]
 fn get_streak_summary(state: State<'_, AppState>) -> Result<StreakSummary, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    let events = load_events(&root)?;
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    let events = load_events(&user_root)?;
     Ok(compute_streak_summary(&events, Local::now().date_naive()))
 }
 
 #[tauri::command]
 fn record_event(state: State<'_, AppState>, mut event: LearningEvent) -> Result<StreakSummary, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
     if event.timestamp.is_empty() {
         event.timestamp = now_iso();
     }
     if event.id.is_empty() {
         event.id = format!("desktop-{}", Utc::now().timestamp_millis());
     }
-    append_events(&root, &[event])?;
-    let events = load_events(&root)?;
+    append_events(&user_root, &[event])?;
+    let events = load_events(&user_root)?;
     Ok(compute_streak_summary(&events, Local::now().date_naive()))
 }
 
@@ -294,8 +341,8 @@ fn add_custom_flashcard(
     back: String,
     notes: String,
 ) -> Result<usize, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    let deck = add_card_to_deck(&root, &deck_title, &front, &back, &notes)?;
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    let deck = add_card_to_deck(&user_root, &deck_title, &front, &back, &notes)?;
     Ok(deck.cards.len())
 }
 
@@ -305,30 +352,35 @@ fn import_deck_file(
     file_path: String,
     deck_title: Option<String>,
 ) -> Result<DeckImportResult, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    import_anki_text_file(&root, Path::new(file_path.trim()), deck_title.as_deref())
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    import_anki_text_file(&user_root, Path::new(file_path.trim()), deck_title.as_deref())
 }
 
 /// Shared helper used by BOTH the Desktop Practice UI (`list_practice_cards`) and the
 /// local companion bridge (`GET /api/v1/practice`) so Godot's 3D Hex Flashcard Totems
-/// receive the exact same due FSRS cards & UDC coordinates as the Desktop App!
-pub fn collect_practice_cards(root: &Path) -> Result<Vec<PracticeCard>, String> {
-    let events = load_events(root)?;
+/// receive the shared courses + merged decks paired strictly with this learner's FSRS state!
+pub fn collect_practice_cards(
+    archive_root: &Path,
+    user_state_root: &Path,
+) -> Result<Vec<PracticeCard>, String> {
+    let events = load_events(user_state_root)?;
     let memory: HashMap<String, CardMemoryState> = derive_card_states(&events, Utc::now());
-    let courses = anamnesis_core::spec::scan_courses(root)?;
-    let summaries = list_course_summaries(root).unwrap_or_default();
+    let courses = anamnesis_core::spec::scan_courses(archive_root)?;
+    let summaries = list_course_summaries(archive_root).unwrap_or_default();
     let udc_by_course: HashMap<String, String> = summaries
         .into_iter()
         .filter_map(|s| s.classification.map(|c| (s.id, c.code)))
         .collect();
     let mut cards = Vec::new();
 
-    // 1. Cards derived from archived course quizzes
+    // 1. Cards derived from archived shared course quizzes
     for course in courses {
         let course_udc = udc_by_course.get(&course.id).cloned().unwrap_or_default();
         for module in &course.modules {
             for lesson in &module.lessons {
-                let Ok(quiz_entries) = list_lesson_quizzes(root, &course.id, &module.id, &lesson.id) else {
+                let Ok(quiz_entries) =
+                    list_lesson_quizzes(archive_root, &course.id, &module.id, &lesson.id)
+                else {
                     continue;
                 };
                 for entry in quiz_entries {
@@ -362,26 +414,36 @@ pub fn collect_practice_cards(root: &Path) -> Result<Vec<PracticeCard>, String> 
         }
     }
 
-    // 2. Cards from custom & Anki-imported `<archive_root>/decks/*.deck.json`
-    if let Ok(decks) = list_decks(root) {
-        for deck in decks {
-            for c in deck.cards {
-                let card_key = format!("deck/{}/{}", deck.id, c.id);
-                let mem = memory.get(&card_key);
-                cards.push(PracticeCard {
-                    card_key,
-                    course_id: format!("deck:{}", deck.id),
-                    course_title: deck.title.clone(),
-                    udc_code: "8".to_string(),
-                    lesson_id: "deck".to_string(),
-                    source_type: "deck".to_string(),
-                    question: c.front,
-                    answer: c.back,
-                    feedback: c.notes,
-                    is_due: mem.map(|m| m.is_due).unwrap_or(true),
-                    reps: mem.map(|m| m.reps).unwrap_or(0),
-                    stability_days: mem.map(|m| m.stability_days).unwrap_or(0.0),
-                });
+    // 2. Cards from personal `<user_state_root>/decks/` AND shared `<archive_root>/decks/`
+    let mut seen_deck_keys = HashSet::new();
+    let mut deck_sources = vec![user_state_root.to_path_buf()];
+    if user_state_root != archive_root {
+        deck_sources.push(archive_root.to_path_buf());
+    }
+    for deck_root in deck_sources {
+        if let Ok(decks) = list_decks(&deck_root) {
+            for deck in decks {
+                for c in deck.cards {
+                    let card_key = format!("deck/{}/{}", deck.id, c.id);
+                    if !seen_deck_keys.insert(card_key.clone()) {
+                        continue;
+                    }
+                    let mem = memory.get(&card_key);
+                    cards.push(PracticeCard {
+                        card_key,
+                        course_id: format!("deck:{}", deck.id),
+                        course_title: deck.title.clone(),
+                        udc_code: "8".to_string(),
+                        lesson_id: "deck".to_string(),
+                        source_type: "deck".to_string(),
+                        question: c.front,
+                        answer: c.back,
+                        feedback: c.notes,
+                        is_due: mem.map(|m| m.is_due).unwrap_or(true),
+                        reps: mem.map(|m| m.reps).unwrap_or(0),
+                        stability_days: mem.map(|m| m.stability_days).unwrap_or(0.0),
+                    });
+                }
             }
         }
     }
@@ -395,13 +457,11 @@ pub fn collect_practice_cards(root: &Path) -> Result<Vec<PracticeCard>, String> 
     Ok(cards)
 }
 
-/// Build FSRS practice flashcards automatically from:
-///   1. Every archived graded `quiz.json` across all courses (disk-first discovery)
-///   2. Every custom & Anki-imported deck in `<archive_root>/decks/*.deck.json`
 #[tauri::command]
 fn list_practice_cards(state: State<'_, AppState>) -> Result<Vec<PracticeCard>, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    collect_practice_cards(&root)
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    collect_practice_cards(&archive_root, &user_root)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -414,8 +474,8 @@ pub struct NetworkStatusSnapshot {
 
 #[tauri::command]
 fn get_social_snapshot(state: State<'_, AppState>) -> Result<SocialSnapshot, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    load_social_snapshot(&root)
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    load_social_snapshot(&user_root)
 }
 
 #[tauri::command]
@@ -426,8 +486,13 @@ fn update_local_identity(
     share_streaks: Option<bool>,
     p2p_endpoint: Option<String>,
 ) -> Result<SocialSnapshot, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    let mut id = load_or_create_identity(&root)?;
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?.clone();
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let (active_id, state_override) = {
+        let cfg = state.config.read().map_err(|e| e.to_string())?;
+        (cfg.active_user_id.clone(), cfg.user_state_root_override.clone())
+    };
+    let mut id = load_or_create_identity(&user_root)?;
     if let Some(name) = display_name {
         let trimmed = name.trim();
         if !trimmed.is_empty() {
@@ -447,8 +512,17 @@ fn update_local_identity(
         id.p2p_endpoint = ep.trim().to_string();
     }
     id.updated_at = now_iso();
-    save_identity(&root, &id)?;
-    load_social_snapshot(&root)
+    save_identity(&user_root, &id)?;
+    let fallback = fallback_local_state_dir(&state.config_path);
+    sync_profile_metadata(
+        &archive_root,
+        &active_id,
+        &id.display_name,
+        &id.avatar_emoji,
+        state_override.as_deref(),
+        &fallback,
+    );
+    load_social_snapshot(&user_root)
 }
 
 #[tauri::command]
@@ -456,10 +530,10 @@ fn add_friend_by_invite(
     state: State<'_, AppState>,
     invite_code: String,
 ) -> Result<SocialSnapshot, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
     let card = decode_invite_code(&invite_code)?;
-    upsert_friend_from_card(&root, &card, "invite")?;
-    load_social_snapshot(&root)
+    upsert_friend_from_card(&user_root, &card, "invite")?;
+    load_social_snapshot(&user_root)
 }
 
 #[tauri::command]
@@ -467,9 +541,9 @@ fn remove_friend_by_id(
     state: State<'_, AppState>,
     peer_id: String,
 ) -> Result<SocialSnapshot, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    let _ = remove_friend(&root, peer_id.trim())?;
-    load_social_snapshot(&root)
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    let _ = remove_friend(&user_root, peer_id.trim())?;
+    load_social_snapshot(&user_root)
 }
 
 #[tauri::command]
@@ -479,10 +553,10 @@ fn send_friend_cheer(
     emoji: String,
     message: String,
 ) -> Result<SocialSnapshot, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    let _ = send_cheer(&root, to_peer_id.trim(), &emoji, &message)?;
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    let _ = send_cheer(&user_root, to_peer_id.trim(), &emoji, &message)?;
     // Best-effort instant encrypted `iroh` P2P delivery (non-blocking!) if friend has an iroh ticket
-    if let Ok(friends) = load_friends(&root) {
+    if let Ok(friends) = load_friends(&user_root) {
         if let Some(friend) = friends.into_iter().find(|f| f.peer_id == to_peer_id.trim()) {
             if !friend.iroh_node_id.trim().is_empty() {
                 state.iroh_p2p.trigger_friend_sync_async(
@@ -493,13 +567,13 @@ fn send_friend_cheer(
             }
         }
     }
-    load_social_snapshot(&root)
+    load_social_snapshot(&user_root)
 }
 
 #[tauri::command]
 fn get_network_status(state: State<'_, AppState>) -> Result<NetworkStatusSnapshot, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    let config = load_network_config(&root);
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    let config = load_network_config(&user_root);
     let iroh = state.iroh_p2p.status();
     let mut transports = probe_all_transports(&config);
     for t in &mut transports {
@@ -532,8 +606,8 @@ fn save_network_settings(
     new_config: NetworkConfig,
 ) -> Result<NetworkStatusSnapshot, String> {
     {
-        let root = state.archive_root.read().map_err(|e| e.to_string())?;
-        save_network_config(&root, &new_config)?;
+        let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+        save_network_config(&user_root, &new_config)?;
     }
     state.iroh_p2p.refresh_from_config();
     get_network_status(state)
@@ -582,8 +656,8 @@ fn list_social_posts(
     state: State<'_, AppState>,
     channel: Option<String>,
 ) -> Result<Vec<CommunityPost>, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    load_posts(&root, channel.as_deref())
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    load_posts(&user_root, channel.as_deref())
 }
 
 #[tauri::command]
@@ -593,8 +667,8 @@ fn create_social_post(
     text: String,
     udc_code: Option<String>,
 ) -> Result<CommunityPost, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    create_post(&root, &channel, &text, udc_code.as_deref().unwrap_or(""))
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    create_post(&user_root, &channel, &text, udc_code.as_deref().unwrap_or(""))
 }
 
 #[tauri::command]
@@ -680,11 +754,9 @@ fn migrate_archive_root(
         if !old_str.is_empty() && !cfg.previous_archive_roots.contains(&old_str) {
             cfg.previous_archive_roots.push(old_str);
         }
-        cfg.archive_root = report.destination_root.clone();
         cfg.last_migrated_at = Some(report.migrated_at.clone());
-        cfg.setup_complete = true;
-        save_config(&state.config_path, &cfg)?;
     }
+    apply_archive_root_internal(&state, migrated_path)?;
 
     Ok(report)
 }
@@ -725,7 +797,7 @@ fn run_archive_autofix(state: State<'_, AppState>, fix_id: String) -> Result<Str
                 target.display()
             ));
         }
-        set_archive_root(state, target.to_string_lossy().to_string())?;
+        apply_archive_root_internal(&state, target.clone())?;
         return Ok(format!("Switched active library to {}.", target.display()));
     }
 
@@ -742,6 +814,7 @@ fn run_archive_autofix(state: State<'_, AppState>, fix_id: String) -> Result<Str
 #[tauri::command]
 fn sweep_downloads_inbox_now(state: State<'_, AppState>) -> Result<InboxSweepReport, String> {
     let root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?.clone();
     let staging_cfg = state
         .config
         .read()
@@ -749,31 +822,185 @@ fn sweep_downloads_inbox_now(state: State<'_, AppState>) -> Result<InboxSweepRep
         .downloads_staging_folder
         .clone();
     let staging = resolve_downloads_staging_root(&staging_cfg);
-    sweep_downloads_inbox(&staging, &root)
+    sweep_downloads_inbox_for_user(&staging, &root, &user_root)
+}
+
+#[tauri::command]
+fn get_profiles_snapshot(state: State<'_, AppState>) -> Result<ProfilesSnapshot, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let (active_id, state_override) = {
+        let cfg = state.config.read().map_err(|e| e.to_string())?;
+        (cfg.active_user_id.clone(), cfg.user_state_root_override.clone())
+    };
+    let fallback = fallback_local_state_dir(&state.config_path);
+    ensure_profiles_initialized(&archive_root, &active_id, state_override.as_deref(), &fallback)
+}
+
+#[tauri::command]
+fn create_learner_profile(
+    state: State<'_, AppState>,
+    display_name: String,
+    avatar_emoji: String,
+) -> Result<ProfilesSnapshot, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let state_override = state
+        .config
+        .read()
+        .map_err(|e| e.to_string())?
+        .user_state_root_override
+        .clone();
+    let fallback = fallback_local_state_dir(&state.config_path);
+    let snap = create_user_profile(
+        &archive_root,
+        &display_name,
+        &avatar_emoji,
+        state_override.as_deref(),
+        &fallback,
+    )?;
+    {
+        let mut user_guard = state.user_state_root.write().map_err(|e| e.to_string())?;
+        *user_guard = PathBuf::from(&snap.user_state_root);
+    }
+    {
+        let mut cfg = state.config.write().map_err(|e| e.to_string())?;
+        cfg.active_user_id = snap.active_user_id.clone();
+        save_config(&state.config_path, &cfg)?;
+    }
+    state.iroh_p2p.reload_for_active_user();
+    Ok(snap)
+}
+
+#[tauri::command]
+fn switch_learner_profile(
+    state: State<'_, AppState>,
+    user_id: String,
+) -> Result<ProfilesSnapshot, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let state_override = state
+        .config
+        .read()
+        .map_err(|e| e.to_string())?
+        .user_state_root_override
+        .clone();
+    let fallback = fallback_local_state_dir(&state.config_path);
+    let snap = ensure_profiles_initialized(
+        &archive_root,
+        &user_id,
+        state_override.as_deref(),
+        &fallback,
+    )?;
+    {
+        let mut user_guard = state.user_state_root.write().map_err(|e| e.to_string())?;
+        *user_guard = PathBuf::from(&snap.user_state_root);
+    }
+    {
+        let mut cfg = state.config.write().map_err(|e| e.to_string())?;
+        cfg.active_user_id = snap.active_user_id.clone();
+        save_config(&state.config_path, &cfg)?;
+    }
+    state.iroh_p2p.reload_for_active_user();
+    Ok(snap)
+}
+
+#[tauri::command]
+fn set_personal_state_folder(
+    state: State<'_, AppState>,
+    custom_path: Option<String>,
+) -> Result<ProfilesSnapshot, String> {
+    let clean_override = custom_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let active_id = state
+        .config
+        .read()
+        .map_err(|e| e.to_string())?
+        .active_user_id
+        .clone();
+    let fallback = fallback_local_state_dir(&state.config_path);
+    let snap = ensure_profiles_initialized(
+        &archive_root,
+        &active_id,
+        clean_override.as_deref(),
+        &fallback,
+    )?;
+    {
+        let mut user_guard = state.user_state_root.write().map_err(|e| e.to_string())?;
+        *user_guard = PathBuf::from(&snap.user_state_root);
+    }
+    {
+        let mut cfg = state.config.write().map_err(|e| e.to_string())?;
+        cfg.user_state_root_override = clean_override;
+        cfg.active_user_id = snap.active_user_id.clone();
+        save_config(&state.config_path, &cfg)?;
+    }
+    state.iroh_p2p.reload_for_active_user();
+    Ok(snap)
+}
+
+#[tauri::command]
+fn get_saved_quiz_answers(
+    state: State<'_, AppState>,
+    quiz_key: String,
+) -> Result<Option<SavedQuizState>, String> {
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    Ok(load_saved_quiz_state(&user_root, &quiz_key))
+}
+
+#[tauri::command]
+fn save_quiz_answers(
+    state: State<'_, AppState>,
+    quiz_key: String,
+    answers: serde_json::Value,
+    submitted: bool,
+) -> Result<SavedQuizState, String> {
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    save_quiz_state(&user_root, &quiz_key, answers, submitted)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let config_path = default_config_path();
-    let cfg = load_config(&config_path);
+    let mut cfg = load_config(&config_path);
     let archive_path = PathBuf::from(&cfg.archive_root);
     let _ = ensure_archive_layout(&archive_path);
+
+    let fallback = fallback_local_state_dir(&config_path);
+    let profiles = ensure_profiles_initialized(
+        &archive_path,
+        &cfg.active_user_id,
+        cfg.user_state_root_override.as_deref(),
+        &fallback,
+    );
+    let user_state_path = match &profiles {
+        Ok(snap) => {
+            if cfg.active_user_id != snap.active_user_id {
+                cfg.active_user_id = snap.active_user_id.clone();
+                let _ = save_config(&config_path, &cfg);
+            }
+            PathBuf::from(&snap.user_state_root)
+        }
+        Err(_) => archive_path.clone(),
+    };
+
     let staging = resolve_downloads_staging_root(&cfg.downloads_staging_folder);
     if archive_uses_downloads_relay(&archive_path, &staging) {
-        let _ = sweep_downloads_inbox(&staging, &archive_path);
+        let _ = sweep_downloads_inbox_for_user(&staging, &archive_path, &user_state_path);
     }
     let loci_path = discover_loci_root(&archive_path);
 
     let archive_arc = Arc::new(RwLock::new(archive_path));
+    let user_state_arc = Arc::new(RwLock::new(user_state_path));
     let loci_arc = Arc::new(RwLock::new(loci_path));
     let config_arc = Arc::new(RwLock::new(cfg));
 
-    // Start Level 1 zero-config encrypted `iroh` P2P endpoint (zero open HTTP ports!)
-    let iroh_p2p = IrohP2pHandle::start(Arc::clone(&archive_arc));
+    // Start Level 1 zero-config encrypted `iroh` P2P endpoint keyed strictly to the active learner
+    let iroh_p2p = IrohP2pHandle::start(Arc::clone(&user_state_arc));
 
     // Launch the loopback-only HTTP bridge (`127.0.0.1:47291`) for Firefox Extension & Godot
     bridge_server::start_bridge_server(
         Arc::clone(&archive_arc),
+        Arc::clone(&user_state_arc),
         Arc::clone(&loci_arc),
         Arc::clone(&config_arc),
         iroh_p2p.clone(),
@@ -783,6 +1010,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             archive_root: archive_arc,
+            user_state_root: user_state_arc,
             loci_root: loci_arc,
             config: config_arc,
             config_path,
@@ -827,6 +1055,12 @@ pub fn run() {
             get_archive_health,
             run_archive_autofix,
             sweep_downloads_inbox_now,
+            get_profiles_snapshot,
+            create_learner_profile,
+            switch_learner_profile,
+            set_personal_state_folder,
+            get_saved_quiz_answers,
+            save_quiz_answers,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Anamnesis desktop application");

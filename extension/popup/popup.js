@@ -813,6 +813,11 @@
       const d = streakRes.desktop || {};
       if (d.connected) {
         dbadges.appendChild(makeBadge('Desktop Connected (' + (d.channel || 'bridge') + ')', 'ok'));
+        if (d.activeUser && d.activeUser.displayName) {
+          dbadges.appendChild(
+            makeBadge('Profile: ' + (d.activeUser.avatarEmoji || '') + ' ' + d.activeUser.displayName, 'ok')
+          );
+        }
         if (d.usesDownloadsRelay) {
           dbadges.appendChild(makeBadge('Auto-Relaying Downloads -> Migrated Library', 'ok'));
         }

@@ -48,6 +48,7 @@ Numeric prefixes (`01_`, `02_`) guarantee ordering even if `course.json` is omit
 * **Per-Lesson Folder (`v1.1`, recommended):** Each subfolder inside a module folder represents a single lesson. `lesson.md`, `video.mp4`, `video.vtt`, `assets/*`, and nested `quiz_*/quiz.json` (or `quiz/quiz.json`) automatically bind to that lesson view. Asset paths in `course.json` are relative to the lesson folder (`<module.id>/<lesson.id>/`).
 * **Legacy Flat Grouping (`v1.0`, backward-compatible):** Clients also support files sharing the same numeric basename inside a module folder (e.g., `01_Why_Gender_Matters.mp4`, `.vtt`, `.md`, `.quiz.json`).
 * **Open Courses (Khan Academy, Crash Course, etc.):** Use the exact same folder layout with `license` and `sourceUrl` populated so community-built spatial environments or decks can target them by `id`.
+* **Shared Bank / Multi-User State Separation (`v1.2`):** Multiple learners sharing a computer or homelab/NAS bank read the same read-only `<archiveRoot>/courses/` folder, while `<archiveRoot>/state/profiles.json` indexes learner profiles (`<archiveRoot>/users/<user-id>/{state/events.jsonl, state/quiz_answers.json, state/identity.json, state/friends.json, decks/}`). When an archive lives on a read-only mount (or a user picks a private state override), personal progress lives cleanly under that user's chosen private state folder while still reading the shared courses bank.
 
 ---
 
