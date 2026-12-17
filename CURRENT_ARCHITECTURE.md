@@ -1,0 +1,49 @@
+# CURRENT_ARCHITECTURE.md — Component Map
+
+One-page map of how the pieces fit. Read this before touching code. The normative
+schemas live in [`SPEC.md`](./SPEC.md); the vision and rationale live in [`VISION.md`](./VISION.md).
+
+> Status legend: **Implemented** = present and wired in this checkout (not a claim of production-readiness). **Data** = a data artifact, not executable code. **UNVERIFIED** = could not confirm from the provided files.
+
+---
+
+## Component Table
+
+| Component | Responsibility | Entry point | Reads | Writes | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`core/`** (`anamnesis-core`) | Platform-independent domain logic: SPEC v1.1 parsing, `events.jsonl` streaks, FSRS, UDC, *Loci* vault reader, migration, network, social, plugins, profiles, config. `core/src/lib.rs::pub mod` (14–25) | `core/src/lib.rs` (crate root) | `courses/*/course.json`, `lesson.md`, `*.quiz.json` (`spec.rs::list_course_summaries`/`load_course`); `world/loci/**/*.md` (`loci.rs`); `state/events.jsonl` (`events.rs::load_events`); `state/identity.json`/`friends.json`/`cheers.jsonl`/`posts.jsonl`/`network.json` (`social.rs`, `network.rs`); `decks/*.deck.json` (`decks.rs`); `plugins/*/plugin.json` (`plugins.rs`) | `state/events.jsonl` (`events.rs::append_events`); `config.json` (`config.rs::save_config`); `decks/*.deck.json`; `state/identity.json`/friends/cheers/posts; archive copy during migration (`migrate.rs`) | Implemented (library, no UI) |
+| **`desktop/src-tauri/`** (`anamnesis-desktop`) | Thin Tauri v2 shell: exposes `core` as `#[tauri::command]`s, hosts the loopback Companion Bridge, runs the `iroh` P2P handle. | `src/main.rs::main` → `lib.rs::run` (982) → `bridge_server::start_bridge_server` (91) | Everything via `anamnesis-core` (command layer in `lib.rs`); bridge reads events/courses/loci/plugins (`bridge_server.rs`) | `state/events.jsonl` via `record_event`→`append_events` (`lib.rs::record_event`); `config.json`; plugin install/uninstall; migration; posts/cheers | Implemented |
+| **`desktop/src/`** (Svelte 5 UI) | Dark-mode course player, FSRS Practice, *Loci* world view, Sync, self-healing `<ActionableError>` banners, gamepad. | `desktop/index.html` → `src/main.js::mount` → `App.svelte` | via `src/lib/api.js::invoke` (Tauri IPC) and `toMediaUrl`/`convertFileSrc` for asset URLs | via `invoke` commands (`record_event`, `update_user_preferences`, `set_archive_root`, `save_quiz_answers`, …) | Implemented |
+| **`extension/`** (Firefox MV3) | Archiver for Thinkific + Google Forms: scrape, IndexedDB archive, `.zip`/standalone `.quiz.html` export, video download queue, Desktop sync. | `manifest.json` `background.scripts` → `background.js`; `content_scripts` → `adapters/google-forms.js`; popup + sidebar | Page DOM (content scripts); IndexedDB (`background.js::openDb`, stores `courses`/`files`/`events`); bridge (`lib/desktop-bridge.js`) | IndexedDB; `browser.downloads` to `<archiveFolder>/courses/…` (`background.js::writeFileToArchiveDisk`); `state/events.jsonl` full-file mirror (`background.js::writeEventsJsonlToArchiveDisk`); events via bridge `pushEvents`→`/api/v1/events` | Implemented (`v2.0.0`) |
+| **`loci-godot/`** (Godot 4.8) | 3D *World of Loci* client: Heart Library, mega-hex terrain, UDC wings, avatar/wardrobe, flashcard totems, holo-tablet. | `project.godot` `run/main_scene`=`scenes/heart_library.tscn`; autoload `Anamnesis`=`scripts/anamnesis_sdk.gd` | Bridge (`anamnesis_sdk.gd::fetch_summary`/`fetch_loci_world`/`fetch_study_data`); `.glb` assets (`asset_loader.gd`); local avatar recipe (`heart_library.gd:185`) | POSTs events/posts/cheers to bridge (`anamnesis_sdk.gd::record_learning_event`/`create_social_post`/`send_cheer`) — does **not** write `events.jsonl` directly | Implemented (early preview) |
+| **`sdk/godot/anamnesis_sdk.gd`** (Godot SDK) | Drop-in Godot 4 HTTP client to the Companion Bridge, for any Godot project (incl. future Quest/Steam Frame). | Register as Autoload `Anamnesis`; `class_name AnamnesisSDK extends Node` (`sdk/godot/anamnesis_sdk.gd:29`) | Bridge endpoints (`fetch_summary`, `fetch_loci_world`, `fetch_study_data`, `fetch_plugins`) | Bridge POSTs (`record_learning_event`, `create_social_post`, `send_cheer`) | Implemented |
+| **`world/loci/`** (Obsidian vault) | Canonical human-authored lore, biome/art direction, templates. Not code. | `world/loci/00_Vault_Home.md` | — (read by `core::loci.rs`) | — | Data (CC-BY-SA) |
+
+**Support (not in the table above):** `tests/verify.py` (extension + spec checks, `VISION.md:116`), `packaging/` (Flatpak + `package_extension.py`), `sdk/` (client SDK helpers). `desktop/src-tauri/src/p2p_iroh.rs` is the `iroh` P2P handle, started in `lib.rs::run` (1020); its internals were not inspected beyond that usage (UNVERIFIED).
+
+> UNVERIFIED: `sdk/godot/anamnesis_sdk.gd` and `loci-godot/scripts/anamnesis_sdk.gd` have identical headers (`class_name AnamnesisSDK extends Node`) but were not byte-diffed for full equality.
+
+---
+
+## Shared Data Artifacts
+
+| Artifact | Writers | Readers | Notes |
+| :--- | :--- | :--- | :--- |
+| `state/events.jsonl` | ① Rust `core::events::append_events` (via desktop `record_event` + bridge `/api/v1/events`); ② extension `background.js::writeEventsJsonlToArchiveDisk` | `core::events::load_events` (streaks/progress); extension `events.js::computeStreakStats`; Godot via bridge `summary`/`practice` | Two independent writers — see Rule 4. Append-only JSONL (SPEC §3C). |
+| `courses/<slug>/` | Extension (writes downloaded files into it) | `core::spec.rs` (read-only per header) | Content vs state split (VISION §2). |
+| `world/loci/**/*.md` | Humans (lore contributors) | `core::loci.rs` | Read-only; zero app writes. |
+| `config.json` | `core::config.rs::save_config` | `core::config.rs::load_config` | OS app-config dir, not the archive (config.rs:95). |
+
+---
+
+## Dependency-Direction Rules
+
+1. **`core/` is a leaf.** It has no dependency on any app. Its only external crates are `serde`, `serde_json`, `chrono` (`core/Cargo.toml:8–13`). Direction: apps → core only, never core → app.
+
+2. **Only `desktop/src-tauri` links `anamnesis-core`.** Declared in `desktop/src-tauri/Cargo.toml:16`. The Svelte UI (`desktop/src`) and the Companion Bridge (`bridge_server.rs`) both sit *above* that Rust boundary.
+
+3. **Clients never import/link server code.** The Firefox extension (JS) and Godot client (GDScript) reach the desktop only over HTTP at `127.0.0.1:47291` (`extension/lib/desktop-bridge.js`; `loci-godot/scripts/anamnesis_sdk.gd`). The Svelte UI reaches `core` via Tauri `invoke` (`desktop/src/lib/api.js:8`) and falls back to the same HTTP bridge in a plain browser (`api.js:4–7`). No JS/GDScript code compiles or imports the Rust crate.
+
+4. **`events.jsonl` has exactly two writers, and Godot is not one of them.** Writer A is the desktop through `core::events::append_events` (`lib.rs::record_event`; `bridge_server.rs:212`). Writer B is the extension's `background.js::writeEventsJsonlToArchiveDisk` (3443–3451), which serializes its **entire** IndexedDB event store and rewrites the file (a full-file mirror, not an in-place append), gated by `settings.syncEventsToDiskFile` (`extension/lib/spec.js:57`). Godot only POSTs to `/api/v1/events` (`anamnesis_sdk.gd::record_learning_event`). Everyone reads through the streak/progress engines (`core::events::load_events`).
+
+5. **Content and lore are read-only; state is writable.** Course folders are "strictly read-only" (`core/src/spec.rs:4`) and the *Loci* vault is read-only (`core/src/loci.rs`). Mutable state lives under `state/`, `decks/`, `plugins/`, `projects/`, `users/` (migrated subdirs, `core/src/migrate.rs::ARCHIVE_SUBDIRS`).
