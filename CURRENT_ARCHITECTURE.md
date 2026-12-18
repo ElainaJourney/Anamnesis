@@ -5,6 +5,11 @@ schemas live in [`SPEC.md`](./SPEC.md); the vision and rationale live in [`VISIO
 
 > Status legend: **Implemented** = present and wired in this checkout (not a claim of production-readiness). **Data** = a data artifact, not executable code. **UNVERIFIED** = could not confirm from the provided files.
 
+> **Tier precedence (library analysis):** every generated record carries `origin`;
+> **`native` = `user` > `tier3` > `tier2` > `tier1`** — a lower tier never overwrites a higher one.
+> `origin_rank` in `core/src/analysis.rs` is the single precedence table. Read
+> [`docs/ANALYSIS_TIERS.md`](./docs/ANALYSIS_TIERS.md) before touching that code or data.
+
 ---
 
 ## Component Table
@@ -34,6 +39,9 @@ schemas live in [`SPEC.md`](./SPEC.md); the vision and rationale live in [`VISIO
 | `courses/<slug>/` | Extension (writes downloaded files into it) | `core::spec.rs` (read-only per header) | Content vs state split (VISION §2). |
 | `world/loci/**/*.md` | Humans (lore contributors) | `core::loci.rs` | Read-only; zero app writes. |
 | `config.json` | `core::config.rs::save_config` | `core::config.rs::load_config` | OS app-config dir, not the archive (config.rs:95). |
+| `state/library-analysis.json` | `core::analysis::refresh_library_analysis` (Tauri `refresh_library_analysis`) | `get_library_analysis`; future analysis tiers | Tier 1 derived data + `origin` provenance (schema v3) + `termDf` + `candidatePairs`. Precedence: `docs/ANALYSIS_TIERS.md`. |
+| `state/analysis-text-cache.json` | `core::analysis::refresh_library_analysis` | Tier 2 (via `core::analysis::load_text_cache`) | Per-lesson cleaned text + SHA-256 `contentHash`; per book page text. Tier 1 → Tier 2 handoff. |
+| `state/library-map.md` | `core::analysis::refresh_library_analysis` | humans | Generated readable summary; overwritten every refresh. |
 
 ---
 
@@ -48,3 +56,5 @@ schemas live in [`SPEC.md`](./SPEC.md); the vision and rationale live in [`VISIO
 4. **One process owns the canonical `events.jsonl`; the extension owns a separate outbox.** The desktop's `core::events::append_events` is the only writer of the canonical log, which lives at `users/<id>/state/events.jsonl` after profile migration (`core/src/profiles.rs::ensure_profiles_initialized`). The Firefox extension writes only its own `state/events.extension.jsonl` outbox (`background.js::writeEventsJsonlToArchiveDisk`) and pushes live events over `/api/v1/events`. The desktop folds the outbox into the canonical log via `core::migrate::fold_extension_events_outbox` (idempotent append + delete). Godot never writes a log file directly — it POSTs to `/api/v1/events` (`anamnesis_sdk.gd::record_learning_event`).
 
 5. **Content and lore are read-only; state is writable.** Course folders are "strictly read-only" (`core/src/spec.rs:4`) and the *Loci* vault is read-only (`core/src/loci.rs`). Mutable state lives under `state/`, `decks/`, `plugins/`, `projects/`, `users/` (migrated subdirs, `core/src/migrate.rs::ARCHIVE_SUBDIRS`).
+
+6. **Analysis tiers are ordered and provenance is never dropped.** `native` = `user` > `tier3` > `tier2` > `tier1`; a producer may only replace a record of equal or lower rank. A user edit of a `native` record warns first. See [`docs/ANALYSIS_TIERS.md`](./docs/ANALYSIS_TIERS.md) and `core/src/analysis.rs::origin_rank`.

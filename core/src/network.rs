@@ -32,18 +32,15 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum SyncLevel {
+    #[default]
     LocalOnly,
     DirectP2p,
     Freenet,
     Reticulum,
 }
 
-impl Default for SyncLevel {
-    fn default() -> Self {
-        SyncLevel::LocalOnly
-    }
-}
 
 /// User-friendly networking & background daemon settings persisted in `<archive_root>/state/network.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]

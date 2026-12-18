@@ -358,7 +358,7 @@ pub fn sha256_hex(input: &[u8]) -> String {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in padded.chunks_exact(64) {
+    for chunk in padded.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -876,7 +876,7 @@ pub fn send_cheer(
         direction: "sent".to_string(),
         delivered: false,
     };
-    append_cheers(archive_root, &[cheer.clone()])?;
+    append_cheers(archive_root, std::slice::from_ref(&cheer))?;
     Ok(cheer)
 }
 
@@ -988,7 +988,7 @@ pub fn create_post(
         created_at: ts,
         payload_digest: digest,
     };
-    append_posts(archive_root, &[post.clone()])?;
+    append_posts(archive_root, std::slice::from_ref(&post))?;
     Ok(post)
 }
 

@@ -1,11 +1,12 @@
 //! `loci.rs` — Human-authored *Loci* World Vault reader (`world/loci/*.md`).
 //!
 //! Reads Obsidian-compatible Markdown + YAML frontmatter files from:
-//!   - `world/loci/characters/*.md`
-//!   - `world/loci/locations/*.md`
-//!   - `world/loci/story-beats/*.md`
-//!   (and falls back to `world/loci/_templates/*.md` marked `is_template: true`
-//!    so the app displays your starter world like Marta & Bäckerei am Platz right away!)
+//! - `world/loci/characters/*.md`
+//! - `world/loci/locations/*.md`
+//! - `world/loci/story-beats/*.md`
+//!
+//! Falls back to `world/loci/_templates/*.md` marked `is_template: true`, so the app
+//! displays your starter world (like Marta & Bäckerei am Platz) right away.
 //!
 //! Strictly 100% human-authored lore & art (zero AI-generated creative content).
 

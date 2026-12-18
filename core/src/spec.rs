@@ -262,7 +262,7 @@ pub fn scan_courses(archive_root: &Path) -> Result<Vec<CourseManifest>, String> 
         }
     }
 
-    courses.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    courses.sort_by_key(|a| a.title.to_lowercase());
     Ok(courses)
 }
 
@@ -545,10 +545,7 @@ pub fn list_lesson_quizzes(
                 }
             }
             // Hide legacy pending `.quiz.json` placeholders when a real `quiz_*/quiz.json` is already archived
-            if e.relative_file.ends_with(".quiz.json") && !archived_urls.is_empty() {
-                return false;
-            }
-            true
+            !(e.relative_file.ends_with(".quiz.json") && !archived_urls.is_empty())
         })
         .collect();
 

@@ -1,9 +1,9 @@
 //! `bridge_server.rs` — Local Companion HTTP Bridge (`http://127.0.0.1:47291`).
 //!
-//! Implements `SPEC.md` Section 4 so BOTH:
-//!   - The Anamnesis Firefox Extension (live Thinkific & Google Forms streaks/grades)
-//!   - Native Godot 4 *Loci* games (Desktop, Steam Frame, Quest via `anamnesis_sdk.gd`)
-//! can communicate seamlessly with the Desktop App over localhost!
+//! Implements `SPEC.md` Section 4 so both the Firefox extension and the Godot games can
+//! communicate seamlessly with the Desktop App over localhost:
+//! - the Anamnesis Firefox Extension (live Thinkific & Google Forms streaks/grades)
+//! - native Godot 4 *Loci* games (Desktop, Steam Frame, Quest via `anamnesis_sdk.gd`)
 //!
 //! Security: Strictly binds to `127.0.0.1` (loopback only — never exposed to LAN/internet).
 

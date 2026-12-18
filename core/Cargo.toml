@@ -11,3 +11,5 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # `chrono` handles ISO-8601 UTC timestamps and local calendar days for retroactive streaks.
 chrono = { version = "0.4", features = ["serde"] }
+# `pdf-extract` pulls text out of PDFs with a text layer (used for local library analysis).
+pdf-extract = "0.12"

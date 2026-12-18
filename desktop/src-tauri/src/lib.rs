@@ -7,6 +7,10 @@ mod p2p_iroh;
 
 use crate::p2p_iroh::{IrohNodeStatus, IrohP2pHandle};
 
+use anamnesis_core::analysis::{
+    build_catalog, build_lesson_catalog, compute_lesson_overlaps, compute_overlaps, detect_series,
+    CourseOverlap, CourseSeries, LessonOverlap, LibraryAnalysis,
+};
 use anamnesis_core::classification::{
     list_udc_wings, normalize_udc_code, search_udc_catalog, UdcClassification, UdcEntry,
 };
@@ -639,6 +643,39 @@ fn search_udc(query: String) -> Vec<UdcEntry> {
 }
 
 #[tauri::command]
+fn get_course_overlaps(state: State<'_, AppState>) -> Result<Vec<CourseOverlap>, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let entries = build_catalog(&root)?;
+    Ok(compute_overlaps(&entries))
+}
+
+#[tauri::command]
+fn get_lesson_overlaps(state: State<'_, AppState>) -> Result<Vec<LessonOverlap>, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let lessons = build_lesson_catalog(&root)?;
+    Ok(compute_lesson_overlaps(&lessons))
+}
+
+#[tauri::command]
+fn get_course_series(state: State<'_, AppState>) -> Result<Vec<CourseSeries>, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let entries = build_catalog(&root)?;
+    Ok(detect_series(&entries))
+}
+
+#[tauri::command]
+fn refresh_library_analysis(state: State<'_, AppState>) -> Result<LibraryAnalysis, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    anamnesis_core::analysis::refresh_library_analysis(&root)
+}
+
+#[tauri::command]
+fn get_library_analysis(state: State<'_, AppState>) -> Result<Option<LibraryAnalysis>, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    Ok(anamnesis_core::analysis::load_library_analysis(&root))
+}
+
+#[tauri::command]
 fn set_course_udc(
     state: State<'_, AppState>,
     course_id: String,
@@ -1088,6 +1125,11 @@ pub fn run() {
             sync_direct_peers_now,
             get_udc_wings,
             search_udc,
+            get_course_overlaps,
+            get_lesson_overlaps,
+            get_course_series,
+            refresh_library_analysis,
+            get_library_analysis,
             set_course_udc,
             get_plugin_registry,
             install_tool_plugin,

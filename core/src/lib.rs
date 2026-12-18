@@ -11,6 +11,7 @@
 //!   ├── world/loci/{characters,locations,story-beats}/*.md
 //!   └── state/events.jsonl
 
+pub mod analysis;
 pub mod classification;
 pub mod config;
 pub mod decks;
@@ -19,6 +20,7 @@ pub mod fsrs;
 pub mod loci;
 pub mod migrate;
 pub mod network;
+pub mod pdf;
 pub mod plugins;
 pub mod profiles;
 pub mod social;

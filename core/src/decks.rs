@@ -88,7 +88,7 @@ pub fn list_decks(archive_root: &Path) -> Result<Vec<FlashcardDeck>, String> {
         }
     }
 
-    decks.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    decks.sort_by_key(|a| a.title.to_lowercase());
     Ok(decks)
 }
 

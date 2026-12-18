@@ -21,6 +21,8 @@ Legend: **implemented** = present and wired; **partial** = some paths work, some
 
 | Module | Status | Note |
 | :--- | :--- | :--- |
+| `analysis` (catalogue & overlap) | implemented | Tier 1 deterministic, read-only |
+| `pdf` (text extraction) | implemented | text-layer PDFs; OCR out of scope |
 | `spec` (course/quiz/markdown) | implemented | read-only content reader |
 | `events` (events.jsonl, streaks, progress) | implemented | deduped append |
 | `fsrs` | implemented | lightweight FSRS-inspired |
