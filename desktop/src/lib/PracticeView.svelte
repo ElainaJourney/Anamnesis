@@ -127,7 +127,7 @@
     if (updatedStreak) onStreakUpdated(updatedStreak);
     lastReaction =
       outcome === 'pass'
-        ? `${companion.name}: "Stark! Marked '${label}' — FSRS scheduled your next review."`
+        ? `${companion.name}: "Stark! Marked '${label}' — scheduled your next review."`
         : `${companion.name}: "Kein Problem! We'll bring that one back soon."`;
 
     revealed = false;

@@ -237,7 +237,7 @@
 <section class="card plugins-card">
   <div class="loci-header" style="margin-bottom: 0.65rem;">
     <div>
-      <h3 style="margin: 0 0 0.25rem;">On-Demand Open-Source Tool Plugins ({pluginRegistry.installed.length} installed)</h3>
+      <h3 style="margin: 0 0 0.25rem;">Tool Plugins ({pluginRegistry.installed.length} installed)</h3>
       <p class="muted" style="margin: 0;">
         Zero tools installed by default to keep Anamnesis tiny. Install a toolkit on demand (or promote from a course) to unlock spatial workbenches, shared course dependencies, and standalone use.
       </p>

@@ -289,7 +289,7 @@
           graded: possible > 0
         }
       });
-      savedMessage = 'Score & streak saved to events.jsonl!';
+      savedMessage = 'Score & streak saved!';
       onCompleted();
     } catch (_) {
       savedMessage = '';

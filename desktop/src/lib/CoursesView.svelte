@@ -58,6 +58,7 @@
   let lessonNotes = $state('');
   let renderedNotesHtml = $state('');
   let lessonPdfs = $state([]); // [{ title, url }]
+  let lessonAudios = $state([]); // [{ title, url }]
   let openPdfUrl = $state('');
 
   let lessonQuizzes = $state([]);
@@ -242,6 +243,7 @@
     lessonNotes = '';
     renderedNotesHtml = '';
     lessonPdfs = [];
+    lessonAudios = [];
     openPdfUrl = '';
     lessonQuizzes = [];
     activeQuizIndex = 0;
@@ -315,23 +317,44 @@
       captionUrl = toMediaUrl(capAbs);
     }
 
-    // 2. Archived PDF worksheets / slides
+    // 2. PDF worksheets / slides (link every PDF; fall back to its source URL when not yet downloaded)
     const pdfAssets = assets.filter(
       (a) =>
         (a.type === 'pdf' || (a.file && a.file.toLowerCase().endsWith('.pdf'))) &&
-        a.file
+        (a.file || a.externalUrl)
     );
     const resolvedPdfs = [];
     for (const p of pdfAssets) {
-      const abs = await resolveLessonFile(p.file, []);
+      const abs = p.file ? await resolveLessonFile(p.file, []) : '';
       if (abs) {
         resolvedPdfs.push({
           title: p.file.split('/').pop() || 'Worksheet.pdf',
-          url: toMediaUrl(abs)
+          url: toMediaUrl(abs),
+          externalUrl: p.externalUrl || ''
+        });
+      } else if (p.externalUrl) {
+        resolvedPdfs.push({
+          title: (p.file ? p.file.split('/').pop() : '') || 'Worksheet.pdf',
+          url: '',
+          externalUrl: p.externalUrl
         });
       }
     }
     lessonPdfs = resolvedPdfs;
+
+    // Archived audio files (podcasts, listen-along audio) rendered with an inline player
+    const audioAssets = assets.filter((a) => a.type === 'audio' && a.file);
+    const resolvedAudios = [];
+    for (const a of audioAssets) {
+      const abs = await resolveLessonFile(a.file, []);
+      if (abs) {
+        resolvedAudios.push({
+          title: a.file.split('/').pop() || 'Audio',
+          url: toMediaUrl(abs)
+        });
+      }
+    }
+    lessonAudios = resolvedAudios;
 
     // 3. Discover ALL quizzes on disk (even if course.json status was stale) + lesson notes
     const [notesText, quizzes] = await Promise.all([
@@ -590,7 +613,7 @@
     <div>
       <h2>The Library of Loci</h2>
       <p class="muted">
-        Your offline courses mapped across open Universal Decimal Classification (UDC) headings — the 2D view of your World of <em>Loci</em>.
+        Your offline courses, mapped across the open UDC branches of your World of <em>Loci</em>.
       </p>
     </div>
     <div style="display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center;">
@@ -885,6 +908,18 @@
           </div>
         {/if}
 
+        {#if lessonAudios.length > 0}
+          <div class="card">
+            <h3>Lesson Audio</h3>
+            {#each lessonAudios as audio}
+              <div class="audio-row">
+                <div class="audio-label">{audio.title}</div>
+                <audio controls preload="metadata" src={audio.url}></audio>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
         <!-- Inline PDF / Worksheet Viewer -->
         {#if lessonPdfs.length > 0 || openPdfUrl}
           <div class="card">
@@ -892,14 +927,20 @@
               <h3>Worksheets &amp; PDFs</h3>
               <div class="pdf-pills">
                 {#each lessonPdfs as pdf}
-                  <button
-                    type="button"
-                    class="small"
-                    class:secondary={openPdfUrl !== pdf.url}
-                    onclick={() => (openPdfUrl = openPdfUrl === pdf.url ? '' : pdf.url)}
-                  >
-                    📄 {pdf.title}
-                  </button>
+                  {#if pdf.url}
+                    <button
+                      type="button"
+                      class="small"
+                      class:secondary={openPdfUrl !== pdf.url}
+                      onclick={() => (openPdfUrl = openPdfUrl === pdf.url ? '' : pdf.url)}
+                    >
+                      📄 {pdf.title}
+                    </button>
+                  {:else if pdf.externalUrl}
+                    <a href={pdf.externalUrl} target="_blank" rel="noopener noreferrer">
+                      <button type="button" class="secondary small">🔗 {pdf.title} ↗</button>
+                    </a>
+                  {/if}
                 {/each}
                 {#if openPdfUrl}
                   <button type="button" class="secondary small" onclick={() => (openPdfUrl = '')}>
@@ -931,6 +972,7 @@
 
         <!-- Interactive In-Lesson Quiz Player -->
         {#if archivedQuizzes.length > 0}
+          {@const done = isLessonCompleted(activeMod, activeLesson)}
           <div class="card quiz-card" id="lesson-quiz-section" bind:this={quizSectionEl}>
             <div class="quiz-section-head">
               <div class="quiz-tabs">
@@ -966,16 +1008,26 @@
                 onCompleted={handleQuizCompleted}
               />
             {/if}
+            <div class="quiz-complete-row">
+              <button
+                type="button"
+                class="small"
+                class:secondary={done}
+                onclick={() => markLessonComplete(false)}
+              >
+                {done ? '✓ Completed' : '✓ Mark Complete'}
+              </button>
+            </div>
           </div>
         {/if}
 
         <!-- Pending quizzes (not downloaded yet) shown clearly instead of broken links -->
         {#if pendingQuizzes.length > 0}
           <div class="card pending-quiz-card">
-            <h3>Un-archived Lesson Quiz{pendingQuizzes.length > 1 ? 'zes' : ''}</h3>
+            <h3>{pendingQuizzes.length === 1 ? 'Quiz Not Yet Shelved' : 'Quizzes Not Yet Shelved'}</h3>
             <p class="muted">
-              This lesson links to {pendingQuizzes.length === 1 ? 'a quiz' : `${pendingQuizzes.length} quizzes`} that
-              {pendingQuizzes.length === 1 ? " hasn't" : " haven't"} been saved locally yet. Open the quiz in Firefox with
+              This lesson points to {pendingQuizzes.length === 1 ? 'a quiz' : `${pendingQuizzes.length} quizzes`} that
+              {pendingQuizzes.length === 1 ? " hasn't" : " haven't"} been shelved in your Library yet. Open the quiz in Firefox with
               the Anamnesis extension active to archive it automatically into this lesson:
             </p>
             <ul class="pending-list">
@@ -1304,6 +1356,20 @@
     background: #fff;
   }
 
+  .audio-row {
+    margin-top: 0.6rem;
+  }
+
+  .audio-label {
+    font-size: 0.9rem;
+    color: var(--muted);
+    margin-bottom: 0.3rem;
+  }
+
+  .audio-row audio {
+    width: 100%;
+  }
+
   .notes-md {
     font-size: 0.94rem;
     line-height: 1.6;
@@ -1398,6 +1464,12 @@
     display: flex;
     gap: 0.45rem;
     flex-wrap: wrap;
+  }
+
+  .quiz-complete-row {
+    margin-top: 0.9rem;
+    display: flex;
+    justify-content: flex-end;
   }
 
   .pending-quiz-card {

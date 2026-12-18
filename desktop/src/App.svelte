@@ -221,7 +221,7 @@
       <div class="brand-mark" aria-hidden="true">✦</div>
       <div>
         <h1>Anamnesis</h1>
-        <div class="brand-sub">The Library of Loci · Offline Courses · FSRS</div>
+        <div class="brand-sub">The Library of Loci · Offline Courses · Spaced Repetition</div>
       </div>
     </div>
 

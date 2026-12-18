@@ -133,10 +133,11 @@
       list.forEach((c, idx) => {
         const code = (c.classification && c.classification.code) || '0';
         const baseDeg = udcBranchHeadingDeg(code);
-        const slotAngleOffset = list.length === 1 ? 0 : ((idx % 3) - 1) * 11;
-        const ringLayer = Math.floor(idx / 3);
-        const radius = 152 + ringLayer * 74 + (idx % 2) * 18;
-        const deg = baseDeg + slotAngleOffset;
+        // One course per radial band, stepping straight outward along the wing's bearing.
+        // Pure radial spacing avoids the same-wing hex overlaps caused by angular staggering,
+        // while the fixed 40° separation between wings keeps neighboring branches clear.
+        const radius = 152 + idx * 76;
+        const deg = baseDeg;
         const rad = degToRad(deg);
         const cx = Math.cos(rad) * radius;
         const cy = Math.sin(rad) * radius;
@@ -228,7 +229,7 @@
   }
 
   function adjustZoom(delta) {
-    zoom = Math.max(0.65, Math.min(2.2, Number((zoom + delta).toFixed(2))));
+    zoom = Math.max(0.5, Math.min(2.2, Number((zoom + delta).toFixed(2))));
   }
 
   function resetView() {
@@ -243,7 +244,7 @@
       <div class="atlas-legend">
         <span class="legend-dot solid"></span><span>Mastered Territory</span>
         <span class="legend-dot descending"></span><span>Materializing from Nebula</span>
-        <span class="legend-dot cosmic"></span><span>Unexplored Cosmos (No Fog)</span>
+        <span class="legend-dot cosmic"></span><span>Unexplored Cosmos</span>
       </div>
       <div class="atlas-zoom-controls">
         <button type="button" class="secondary small" onclick={() => adjustZoom(-0.2)}>−</button>

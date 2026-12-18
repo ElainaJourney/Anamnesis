@@ -436,7 +436,7 @@
   </div>
   <div class="card stat">
     <div class="stat-val">{streak.totalEvents || 0}</div>
-    <div class="muted">Events in events.jsonl</div>
+    <div class="muted">Learning events recorded</div>
   </div>
 </div>
 
@@ -612,7 +612,7 @@
     <div>
       <h3 style="margin:0;">Public Study Feed, Subject &amp; Course Chats</h3>
       <p class="muted small-text" style="margin-top:0.2rem;">
-        Syncs automatically with online paired friends via encrypted <strong>iroh P2P</strong> and mirrors to your <strong>3D Loci Holo-Tablet (Tab)</strong> (Freenet-ready schema in <code>state/posts.jsonl</code>).
+        Syncs automatically with online paired friends via encrypted <strong>iroh P2P</strong> and mirrors to your <strong>3D Loci Holo-Tablet (Tab)</strong>.
       </p>
     </div>
     <div style="display:flex; gap:0.4rem;">
@@ -724,7 +724,7 @@
 <div class="card">
   <div class="card-head-row">
     <div>
-      <h3>Progressive Decentralization &amp; Network Transports</h3>
+      <h3>Sync &amp; Network</h3>
       <p class="muted small-text">
         Your data stays plain JSON/Markdown on disk. Turn on higher sync tiers anytime — zero terminal required.
       </p>
@@ -760,7 +760,7 @@
     <label class="check-row">
       <input type="checkbox" bind:checked={netConfig.p2pEnabled} />
       <span>
-        <strong>Level 1 · Personal P2P (iroh Encrypted QUIC)</strong> — zero-config NAT traversal &amp; relay sync with your paired devices and friends (zero port forwarding or VPN required)
+        <strong>Level 1 · Personal P2P (iroh Encrypted QUIC)</strong> — encrypted peer-to-peer sync with your paired devices and friends. No port forwarding or VPN needed.
       </span>
     </label>
     {#if netConfig.p2pEnabled}
