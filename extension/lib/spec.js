@@ -54,7 +54,7 @@
     bundlePdfsInZip: true,                // Fetch & store PDF binaries
     includeHtmlQuizzesInZip: true,        // Also emit standalone interactive .quiz.html alongside .quiz.json
     trackActivityForStreaks: true,        // Record LearningEvents (streaks, grades, completions) locally & for desktop sync
-    syncEventsToDiskFile: true,           // Keep `<archiveFolder>/state/events.jsonl` updated on disk for local players/desktop
+    syncEventsToDiskFile: true,           // Keep `<archiveFolder>/state/events.extension.jsonl` (extension-owned outbox) updated on disk
     desktopSyncMode: 'auto',              // 'auto' (native -> http) | 'native' | 'http' | 'off'
     desktopBridgeUrl: 'http://127.0.0.1:47291'
   };

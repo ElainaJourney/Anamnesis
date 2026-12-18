@@ -207,7 +207,7 @@
           <div class="btn-row">
             <button id="btn-connect-desktop" class="btn tiny primary">Connect Desktop App</button>
             <button id="btn-sync-desktop" class="btn tiny secondary">Sync Now</button>
-            <button id="btn-export-events" class="btn tiny secondary">Export events.jsonl</button>
+            <button id="btn-export-events" class="btn tiny secondary">Export events (outbox)</button>
           </div>
           <label class="toggle-row">
             <input type="checkbox" id="opt-track-streaks">
@@ -215,7 +215,7 @@
           </label>
           <label class="toggle-row">
             <input type="checkbox" id="opt-sync-events-disk">
-            <span>Keep <code>state/events.jsonl</code> updated inside your archive folder</span>
+            <span>Keep the extension's <code>events.extension.jsonl</code> outbox updated inside your archive folder</span>
           </label>
           <div id="tracked-sites-wrap" class="hidden">
             <div class="muted-small" style="margin-bottom:4px;">Tracked Thinkific sites:</div>

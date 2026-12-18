@@ -5,8 +5,8 @@
  * `scripting.registerContentScripts` (zero wildcard all-sites host permissions!).
  *
  * Watches what the learner does on the original Thinkific course site and logs SPEC v1.1
- * `LearningEvent`s into `background.js` (queued locally in IndexedDB, mirrored to
- * `state/events.jsonl`, and synced to the Anamnesis Desktop App):
+ * `LearningEvent`s into `background.js` (queued locally in IndexedDB, mirrored to the
+ * extension-owned `state/events.extension.jsonl` outbox, and synced to the Anamnesis Desktop App):
  *   1. Lesson completions ("Complete & Continue" / "Mark Complete" clicks + initial
  *      retroactive sync of already-completed lessons from Thinkific's Course Player API).
  *   2. Video watching (`<video>` playback ticks + ended/pagehide -> `watched` / `listening`).

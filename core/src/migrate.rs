@@ -10,7 +10,7 @@
 //!      the active migrated `archive_root`.
 //!   5. Diagnoses and offers 1-click fixes for common archive error states.
 
-use crate::events::{append_events, load_events, now_iso};
+use crate::events::{append_events, load_events, now_iso, parse_jsonl};
 use crate::{default_archive_root, ensure_archive_layout};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -500,7 +500,44 @@ pub fn sweep_downloads_inbox_for_user(
         }
     }
 
+    // Fold the Firefox extension's outbox into the active user's canonical events log
+    // (works both when the archive is the Downloads folder itself and when it was migrated
+    // elsewhere and the Downloads folder acts as a staging relay).
+    let _ = fold_extension_events_outbox(&s, &u);
+
     Ok(report)
+}
+
+/// Filename of the Firefox extension's outbox inside `<staging_root>/state/`.
+///
+/// The extension owns this file exclusively and rewrites it from its IndexedDB store
+/// (a browser can only write whole files, never append), so it is safe for the extension
+/// to replace it — no other process writes it.
+pub const EXTENSION_EVENTS_OUTBOX: &str = "events.extension.jsonl";
+
+/// Fold the Firefox extension's outbox into the active user's canonical `events.jsonl`.
+///
+/// When the Desktop App is offline, the extension writes its events to
+/// `<staging_root>/state/events.extension.jsonl` (its own file, never the canonical log).
+/// This reads those events, appends them idempotently (deduped by `id` and `dedupeKey`) into
+/// `<user_state_root>/state/events.jsonl`, then removes the outbox so it is neither mistaken
+/// for the canonical log nor re-merged on the next run.
+///
+/// Returns the number of accepted IDs (0 when no outbox exists).
+pub fn fold_extension_events_outbox(
+    staging_root: &Path,
+    user_state_root: &Path,
+) -> Result<usize, String> {
+    let outbox = staging_root.join("state").join(EXTENSION_EVENTS_OUTBOX);
+    if !outbox.is_file() {
+        return Ok(0);
+    }
+    let raw = fs::read_to_string(&outbox)
+        .map_err(|e| format!("Failed to read {}: {}", outbox.display(), e))?;
+    let events = parse_jsonl(&raw);
+    let accepted = append_events(user_state_root, &events)?;
+    let _ = fs::remove_file(&outbox);
+    Ok(accepted.len())
 }
 
 /// Sweep completed files downloaded by Firefox into `staging_root` (`~/Downloads/Anamnesis`)
@@ -779,6 +816,38 @@ mod tests {
         assert!(archive.join("courses/german-a1/01_M1/video.mp4").exists());
         assert!(staged_lesson.join("pending.mp4.part").exists());
         assert!(staged_lesson.join("tiny_stub.mp4").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fold_extension_events_outbox_merges_dedupes_and_removes() {
+        let root = temp_dir("fold_outbox");
+        let staging = root.join("Downloads").join("Anamnesis");
+        let user = root.join("Documents").join("Anamnesis").join("users").join("default");
+        fs::create_dir_all(staging.join("state")).unwrap();
+        fs::create_dir_all(user.join("state")).unwrap();
+
+        // Canonical log already has one desktop event.
+        fs::write(
+            user.join("state").join("events.jsonl"),
+            "{\"id\":\"desktop-1\",\"timestamp\":\"2026-12-18T10:00:00Z\",\"client\":\"desktop\",\"verb\":\"completed\",\"modality\":\"reading\",\"target\":{},\"evaluations\":[],\"result\":{}}\n",
+        )
+        .unwrap();
+
+        // Outbox has one brand-new extension event and one duplicate of the desktop event.
+        fs::write(
+            staging.join("state").join(EXTENSION_EVENTS_OUTBOX),
+            "{\"id\":\"ext-1\",\"timestamp\":\"2026-12-18T11:00:00Z\",\"client\":\"firefox-extension\",\"verb\":\"watched\",\"modality\":\"reading\",\"target\":{},\"evaluations\":[],\"result\":{}}\n{\"id\":\"desktop-1\",\"timestamp\":\"2026-12-18T10:00:00Z\",\"client\":\"desktop\",\"verb\":\"completed\",\"modality\":\"reading\",\"target\":{},\"evaluations\":[],\"result\":{}}\n",
+        )
+        .unwrap();
+
+        let accepted = fold_extension_events_outbox(&staging, &user).unwrap();
+        assert_eq!(accepted, 2); // both IDs are ACKed even though the duplicate is skipped on disk
+        assert!(!staging.join("state").join(EXTENSION_EVENTS_OUTBOX).exists());
+
+        let events = load_events(&user).unwrap();
+        assert_eq!(events.len(), 2); // desktop-1 + ext-1, duplicate deduped away
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -10,7 +10,7 @@
  *      optional `nativeMessaging` permission granted on user click).
  *   2. Local Companion HTTP (`http://127.0.0.1:47291/api/v1/{ping,events}`) — handy
  *      for local dev or self-hosted companion instances.
- *   3. Offline Queue + `<archiveFolder>/state/events.jsonl` disk mirror (handled in
+ *   3. Offline Queue + `<archiveFolder>/state/events.extension.jsonl` outbox (handled in
  *      background.js whenever neither live channel is reachable).
  *
  * Exposes `globalThis.AnamnesisDesktopBridge` (and CommonJS `module.exports`).

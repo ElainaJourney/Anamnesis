@@ -433,7 +433,7 @@
       const res = await Spec.sendRuntimeMessage({ type: 'EXPORT_EVENTS_JSONL' });
       if (res && res.ok) {
         const count = res.count != null ? res.count : (res.eventsCount || 0);
-        const dest = res.filename ? ('Downloads/' + res.filename) : 'state/events.jsonl';
+        const dest = res.filename ? ('Downloads/' + res.filename) : 'state/events.extension.jsonl';
         showToolsToast('Saved ' + count + ' event(s) to ' + dest + '.', false);
       } else {
         showToolsToast('Could not export events log: ' + ((res && res.error) || 'Unknown error'), true);

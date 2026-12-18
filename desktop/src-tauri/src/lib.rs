@@ -23,8 +23,9 @@ use anamnesis_core::events::{
 use anamnesis_core::fsrs::{derive_card_states, CardMemoryState};
 use anamnesis_core::loci::{load_loci_world, LociWorldSnapshot};
 use anamnesis_core::migrate::{
-    archive_uses_downloads_relay, diagnose_archive_health, inspect_migration_plan, migrate_archive,
-    read_moved_pointer, repair_archive_issue, resolve_downloads_staging_root,
+    archive_uses_downloads_relay, diagnose_archive_health, fold_extension_events_outbox,
+    inspect_migration_plan, migrate_archive, read_moved_pointer, repair_archive_issue,
+    resolve_downloads_staging_root,
     sweep_downloads_inbox_for_user, ArchiveHealthReport, InboxSweepReport, MigrationPlan,
     MigrationReport,
 };
@@ -312,6 +313,11 @@ fn resolve_asset_path(
 ) -> Result<String, String> {
     let root = state.archive_root.read().map_err(|e| e.to_string())?;
     let path = resolve_course_file(&root, &course_id, &relative_path)?;
+    // Only resolve to a real file so callers (the lesson video/PDF/audio players) never
+    // render a broken element for an asset that is still missing on disk.
+    if !path.is_file() {
+        return Err(format!("Asset not found: {}", relative_path));
+    }
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -1007,6 +1013,10 @@ pub fn run() {
     if archive_uses_downloads_relay(&archive_path, &staging) {
         let _ = sweep_downloads_inbox_for_user(&staging, &archive_path, &user_state_path);
     }
+    // Fold the Firefox extension's outbox into this user's canonical events log even when the
+    // archive is the default Downloads folder (no relay), so offline extension events recorded
+    // while the Desktop App was closed are merged on next launch.
+    let _ = fold_extension_events_outbox(&staging, &user_state_path);
     let loci_path = discover_loci_root(&archive_path);
     let setup_archive_path = archive_path.clone();
     let setup_user_state_path = user_state_path.clone();

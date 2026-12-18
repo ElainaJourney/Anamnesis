@@ -3436,22 +3436,27 @@
   }
 
   /**
-   * Write the append-only SPEC v1.1 `events.jsonl` file into `<archiveFolder>/state/events.jsonl`
-   * so both the upcoming Tauri Desktop App and standalone local players can read live streaks,
-   * grades, and lesson completions even when no live socket/native host is open.
+   * Write the extension's OWN outbox file (`<archiveFolder>/state/events.extension.jsonl`)
+   * rather than the canonical `state/events.jsonl`.
+   *
+   * Why a separate file: the Desktop App owns `users/<user-id>/state/events.jsonl` and
+   * appends to it. A browser extension cannot append to an existing file (only whole-file
+   * downloads), so if we wrote the canonical file we would replace it and drop the Desktop's
+   * events. Writing a distinct, extension-owned file is safe — only this extension writes it —
+   * and the Desktop App later folds it into the canonical log via `append_events` and deletes it.
    */
   async function writeEventsJsonlToArchiveDisk() {
     const settings = await Spec.getSettings();
     const archiveFolder = Spec.sanitizeArchiveFolder(settings.archiveFolder);
     const allEvents = await idbGetAll(STORE_EVENTS);
     const jsonl = Events.serializeEventsJsonl(allEvents);
-    const filename = archiveFolder + '/state/events.jsonl';
+    const filename = archiveFolder + '/state/events.extension.jsonl';
     const blob = new Blob([jsonl], { type: 'application/x-ndjson;charset=utf-8' });
     await triggerBrowserDownload(blob, filename);
     return { ok: true, filename: filename, count: allEvents.length };
   }
 
-  /** Debounce writing `state/events.jsonl` on disk so rapid bursts only write once. */
+  /** Debounce writing the extension's `events.extension.jsonl` outbox so rapid bursts only write once. */
   function scheduleDiskEventsMirror() {
     if (diskEventsWriteTimer) clearTimeout(diskEventsWriteTimer);
     diskEventsWriteTimer = setTimeout(async () => {
@@ -3470,7 +3475,7 @@
 
   /**
    * Append one or more `LearningEvent`s into IndexedDB (deduplicated by `dedupeKey`),
-   * mirror to `<archiveFolder>/state/events.jsonl`, and flush to the Desktop App if connected.
+   * mirror to `<archiveFolder>/state/events.extension.jsonl`, and flush to the Desktop App if connected.
    */
   async function recordLearningEventsBatch(rawList) {
     const settings = await Spec.getSettings();
