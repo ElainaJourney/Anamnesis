@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "anamnesis-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "serde",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "anamnesis-desktop"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anamnesis-core",
  "chrono",
