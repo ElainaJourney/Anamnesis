@@ -5,7 +5,7 @@ without the Desktop app.
 
 ## What it does
 - Scrapes courses/quizzes → human-readable archive, standalone `.quiz.html`, offline
-  `index.html`, ZIP export (`lib/exporter.js`, `lib/gform-parser.js`).
+  `index.html` (inline video + audio playback), ZIP export (`lib/exporter.js`, `lib/gform-parser.js`).
 - Persists manifest/files/events in IndexedDB (`background.js:33`), queues `.mp4` downloads,
   records streaks.
 - Syncs to Desktop over the Companion Bridge (`lib/desktop-bridge.js`) with an offline queue.
@@ -21,5 +21,6 @@ without the Desktop app.
 ## What's stubbed / rough edges
 - No filesystem read: disk truth comes from `downloads.search` + Desktop hydrate
   (`background.js:630,766`).
-- `events.jsonl` mirror overwrites the shared log (`background.js:3443`) — see `NEXT.md` #1.
+- Writes its events to an extension-owned `state/events.extension.jsonl` outbox (never the canonical
+  log); the desktop folds it in via `core::migrate::fold_extension_events_outbox`.
 - Native Messaging host is declared, but HTTP is the working fallback (`desktop-bridge.js:8-14`).

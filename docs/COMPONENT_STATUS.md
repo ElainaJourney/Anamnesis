@@ -59,5 +59,5 @@ Legend: **implemented** = present and wired; **partial** = some paths work, some
 
 ## Known rough edges (cross-component)
 
-See `NEXT.md`: `events.jsonl` overwrite, duplicated Godot SDK, unbundled fonts,
+See `NEXT.md`: extension events outbox (residual error-fallback), duplicated Godot SDK, unbundled fonts,
 Freenet/Reticulum probe stubs.
