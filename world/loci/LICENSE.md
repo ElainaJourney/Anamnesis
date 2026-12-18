@@ -1,6 +1,6 @@
 # Content & Lore License — Creative Commons Attribution-ShareAlike 4.0 International (`CC-BY-SA-4.0`)
 
-Copyright (C) 2026 Elaina (ElainaJourney) and Anamnesis Contributors
+Copyright (C) 2026 Elaina Journey Rowan (ElainaJourney) and Anamnesis Contributors
 
 All canonical worldbuilding, lore, writing, concept art, 3D assets, style guides, and project documentation in this repository — specifically [`world/loci/`](./), [`SPEC.md`](../../SPEC.md), and [`VISION.md`](../../VISION.md) — are licensed under the **Creative Commons Attribution-ShareAlike 4.0 International Public License (`CC-BY-SA-4.0`)**, unless otherwise noted in an asset's frontmatter or attribution metadata.
 

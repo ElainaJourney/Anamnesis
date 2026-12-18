@@ -1,10 +1,9 @@
 ---
 type: gallery
 id: reference-art-board
-title: "Reference Art & Moodboards"
+title: Reference Art & Moodboards
 canon_status: draft
 license: CC-BY-SA-4.0
-ai_generated: false
 ---
 
 # Reference Art & Moodboards

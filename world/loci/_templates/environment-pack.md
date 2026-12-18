@@ -1,20 +1,19 @@
 ---
 type: environment-pack
-id: ""                      # Unique pack slug (e.g. "env-811-112-2-courtyard")
-title: ""                   # Environment pack title
-udc_code: ""                # Open UDC decimal coordinate this 3D/2D environment maps to
-location_id: ""             # Canonical location ID in `locations/` that this pack realizes
-godot_scene_path: ""        # Entry scene inside the pack (e.g. "res://packs/courtyard/main.tscn")
-anchor_nodes: []            # Godot Node3D/Node2D anchor paths for spatial flashcards & companion placement
-performance_targets:        # Supported hardware profiles
+id: ""
+title: ""
+udc_code: ""
+location_id: ""
+godot_scene_path: ""
+anchor_nodes: []
+performance_targets:
   - desktop
   - handheld-steam-deck
   - quest-vr
-style_guide_compliant: true # Follows the cohesive Solarpunk + Cyberpunk Cozy Dream style guide
-canon_status: inbox         # Workflow: inbox | draft | review | canonical
-author: ""                  # Human creator / artist name or handle
+style_guide_compliant: true
+canon_status: inbox
+author: ""
 license: CC-BY-SA-4.0
-ai_generated: false         # Required: 100% human-authored 3D/2D art & audio only
 ---
 
 # {{title}}

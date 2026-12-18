@@ -1,17 +1,16 @@
 ---
 type: character
-id: ""                      # Unique kebab-case slug
-name: ""                    # Character's display name
-role: ""                    # Role in Loci (e.g. Archivist, Cartographer, Mentor, Neighbor)
-home_location: ""           # Location ID where this character is usually found
-udc_codes: []               # Open UDC branches this character guides or cares about (e.g. ["811.112.2"])
-cefr_level: ""              # Optional for language characters (A1, A2, B1, B2, C1, C2); leave blank otherwise
-known_concepts: []          # Specific concept tags this character reacts to or practices with the learner
-relationships: []           # Other character IDs or [[wiki-links]]
-canon_status: inbox         # Workflow: inbox | draft | review | canonical
-author: ""                  # Human creator name or handle
+id: ""
+name: ""
+role: ""
+home_location: ""
+udc_codes: []
+cefr_level: ""
+known_concepts: []
+relationships: []
+canon_status: inbox
+author: ""
 license: CC-BY-SA-4.0
-ai_generated: false         # Required: 100% human-authored lore & art only
 ---
 
 # {{title}}

@@ -1,11 +1,10 @@
 ---
 type: guide
 id: style-guide
-title: "Loci Aesthetic & Environment Style Guide"
+title: Loci Aesthetic & Environment Style Guide
 canon_status: draft
 author: ""
 license: CC-BY-SA-4.0
-ai_generated: false
 ---
 
 # Loci Aesthetic & Environment Style Guide
@@ -80,4 +79,4 @@ ai_generated: false
 
 ## 7. Strict Human-First Art & Lore Rule
 - **Zero AI-generated art, 3D models, textures, music, voice lines, or lore.**
-- All contributions must set `ai_generated: false` and include human creator attribution and an open license (`CC-BY-SA-4.0` or compatible).
+- All contributions must be 100% human-authored and include human creator attribution and an open license (`CC-BY-SA-4.0` or compatible).

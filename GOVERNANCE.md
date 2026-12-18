@@ -61,6 +61,6 @@ A healthy open project must never stall or fragment if its founder steps back or
 ## Article 5 — Day-to-Day Decisions & Conduct
 
 * **Small Fixes & Polish:** Reviewed and merged by any module maintainer with verifying tests passing.
-* **New *Loci* Lore & Biome Assets:** Submitted via [`CONTRIBUTING.md`](./CONTRIBUTING.md), verified as `ai_generated: false` under `CC-BY-SA-4.0` (or `CC0`), aligned with [`world/loci/STYLE_GUIDE.md`](./world/loci/STYLE_GUIDE.md), and merged with full contributor attribution.
+* **New *Loci* Lore & Biome Assets:** Submitted via [`CONTRIBUTING.md`](./CONTRIBUTING.md), verified as 100% human-made under `CC-BY-SA-4.0` (or `CC0`), aligned with [`world/loci/STYLE_GUIDE.md`](./world/loci/STYLE_GUIDE.md), and merged with full contributor attribution.
 * **Breaking Spec or Governance Proposals:** Open a brief RFC issue or discussion thread and allow at least 7 days for public feedback.
 * **Community Conduct:** Be kind, welcoming to newcomers of every technical background, respectful of creators and learners of all abilities, and zero-tolerance toward harassment, discrimination, or deceptive attribution.

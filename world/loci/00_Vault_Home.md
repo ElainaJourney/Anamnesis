@@ -7,7 +7,7 @@ license: CC-BY-SA-4.0
 
 # The World of Loci — Canonical Vault Home
 
-> **Single Source of Truth:** This Obsidian vault (`world/loci/`) is the canonical home for *Loci* locations, characters, story beats, UDC wings, and community environment packs. All lore and art here is **100% human-authored** (`ai_generated: false`).
+> **Single Source of Truth:** This Obsidian vault (`world/loci/`) is the canonical home for *Loci* locations, characters, story beats, UDC wings, and community environment packs. All lore and art here is **100% human-authored**.
 
 ## Core Vault Documents
 - [[STYLE_GUIDE|Aesthetic & Environment Style Guide]] *(Solarpunk with a cyberpunk edge within a cozy dream)*
