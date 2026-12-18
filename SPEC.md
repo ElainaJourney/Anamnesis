@@ -200,7 +200,7 @@ Browser extensions remain 100% offline-first (buffering `LearningEvent`s locally
 To build a unified inventory of things known (tracking both **receptive/passive** and **productive/active** mastery):
 1. **Tier 1 (Deterministic, Zero-AI):** Exact/fuzzy matching, lemma/glossary tagging (e.g., Goethe A1–B1 lists), mechanical error detection.
 2. **Tier 2 (Tiny Local Embeddings, ~30–90 MB):** CPU-only semantic similarity (`all-MiniLM-L6-v2` / ONNX) to bridge synonyms across courses and grade near-miss short answers.
-3. **Tier 3 (Opt-In Local LLM):** Strictly optional, disabled-by-default local adapter (Ollama / `llama.cpp`) for free-form writing/speaking diagnostics and ability-aware conversation practice.
+3. **Tier 3 (Opt-In Local LLM):** Strictly optional, disabled-by-default local adapter (Ollama / `llama.cpp`) for free-form writing/speaking diagnostics, ability-aware conversation practice, and optional analysis of shelved courses to organize them within Loci.
 
 ---
 

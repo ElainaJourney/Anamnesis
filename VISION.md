@@ -27,6 +27,7 @@ We believe creative tools and educational archives belong to the public. The too
   1. Writing code for this project.
   2. Opt-in, local-first language conversation practice.
   3. Optional, local-first diagnostic feedback on student responses.
+  4. Optional, local-first analysis of shelved courses to organize them within Loci.
 * **Zero CLI for End Users:** Every workflow for non-technical learners must be simple and visual—GUI installers, one-click browser handoffs, zero-click archive hydration, and QR/invite pairing. Never require terminal commands, manual Tailscale/WireGuard setup, router port forwarding, or exposed raw crypto hashes.
 * **Ruthless Default Path, Generous Escape Hatches:** Do not cut power—sequence it. The first screen keeps the default path effortless (one active course, one deck, one avatar, one clear action), while every advanced capability (P2P transports, verified library migration, raw UDC codes, plugin telemetry, JSON export) remains one click away in clean secondary escape hatches.
 * **Self-Explaining & Self-Healing Error States:** Errors can never simply fail silently or show raw system codes. Every error explains what happened and why in plain English, offers a 1-click auto-fix for common issues (`.part` cleanup, moved/relayed archive recovery, bridge wake-up, plugin install), and tucks technical diagnostics into a copyable escape hatch.
