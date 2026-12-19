@@ -18,6 +18,7 @@ pub mod content;
 pub mod decks;
 pub mod events;
 pub mod fsrs;
+pub mod import_bundle;
 pub mod loci;
 pub mod migrate;
 pub mod network;
