@@ -1,8 +1,8 @@
 //! `content.rs` — Platform-agnostic learning content model (Phase 1: exercise envelope).
 //!
-//! This is the code side of `docs/CONTENT_MODEL.md`. It intentionally models the *leaf*
-//! exercise shape first: `kind` + stimulus + payload + grading, with provenance. The
-//! composite `activity.*` scene graph, content/concept graphs, and adaptation layer come
+//! This is the code side of `docs/CONTENT_MODEL.md`. It models the *leaf* exercise shape
+//! (`kind` + stimulus + payload + grading, with provenance) and the composite `activity.*`
+//! scene graph + per-learner session. The content/concept graphs and adaptation layer come
 //! in later phases — this module is where their leaves plug in.
 //!
 //! Design rules (see the doc):
@@ -198,7 +198,7 @@ pub struct ContentSource {
 
 /// A leaf exercise (a single response shape). `payload`/`answer` are deliberately
 /// `serde_json::Value` so each kind can evolve its own schema without touching this envelope.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Exercise {
     pub id: String,
@@ -233,6 +233,114 @@ pub struct Exercise {
 
 fn default_version() -> u32 {
     1
+}
+
+/// A single step inside a composite `activity.*`.
+///
+/// Scenes form a directed story graph: `narration` (text + `next`), `choice` (learner picks a
+/// reply that points to the next scene), `exercise` (embeds any leaf `Exercise`), and `end`.
+/// Conditional routing (`condition`) is reserved but not evaluated yet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Scene {
+    Narration {
+        id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+    },
+    Choice {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        choices: Vec<SceneChoice>,
+    },
+    Exercise {
+        id: String,
+        exercise: Box<Exercise>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+    },
+    End { id: String },
+}
+
+/// One option in a `choice` scene.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneChoice {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// Optional flag-expression gate (future: quest state). Not evaluated yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+}
+
+/// Who/where an activity takes place (presentation-agnostic; 2D renders it, VR lives it).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivitySetting {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    #[serde(default)]
+    pub cast: Vec<ActivityCast>,
+}
+
+/// A character in an activity's setting.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityCast {
+    pub id: String,
+    pub name: String,
+}
+
+/// How a composite activity is considered "complete".
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "mode", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Completion {
+    #[default]
+    All,
+    MinPercent { min_percent: u8 },
+}
+
+/// A composite activity (story / dialogue / quest / roleplay / lab).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Activity {
+    pub id: String,
+    /// `activity.story` | `activity.dialogue` | `activity.quest` | `activity.roleplay` | `activity.lab`.
+    pub kind: String,
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setting: Option<ActivitySetting>,
+    #[serde(default)]
+    pub scenes: Vec<Scene>,
+    #[serde(default)]
+    pub completion: Completion,
+    #[serde(default)]
+    pub concepts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    #[serde(default)]
+    pub source: ContentSource,
+    #[serde(default)]
+    pub origin: String,
+}
+
+/// Per-learner resumable cursor for one activity (quest state lives here, not in content).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivitySession {
+    pub activity_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_scene: Option<String>,
+    #[serde(default)]
+    pub flags: std::collections::HashMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 #[cfg(test)]
@@ -303,5 +411,46 @@ mod tests {
         let clip = ex.stimulus.unwrap().audio.unwrap();
         assert_eq!(clip.asset, "a.mp3");
         assert_eq!(clip.start, 1.0);
+    }
+
+    #[test]
+    fn quest_scene_graph_round_trips() {
+        let json = r#"{
+            "id": "de:a1:quest-market",
+            "kind": "activity.quest",
+            "goal": "Buy bread",
+            "setting": { "place": "market", "cast": [{ "id": "baker", "name": "Frau Weber" }] },
+            "scenes": [
+                { "kind": "narration", "id": "s1", "text": "You see the bakery", "next": "s2" },
+                { "kind": "choice", "id": "s2", "prompt": "Greet?", "choices": [
+                    { "text": "Guten Tag!", "next": "s3" },
+                    { "text": "Tschüss!", "next": "end" }
+                ] },
+                { "kind": "exercise", "id": "s3", "exercise": { "id": "ex1", "kind": "text.short" }, "next": "end" },
+                { "kind": "end", "id": "end" }
+            ],
+            "completion": { "mode": "all" }
+        }"#;
+        let activity: Activity = serde_json::from_str(json).unwrap();
+        assert_eq!(activity.kind, "activity.quest");
+        assert_eq!(activity.scenes.len(), 4);
+        assert!(matches!(&activity.scenes[0], Scene::Narration { .. }));
+        assert!(matches!(&activity.scenes[1], Scene::Choice { .. }));
+        assert!(matches!(&activity.scenes[2], Scene::Exercise { .. }));
+        assert!(matches!(&activity.scenes[3], Scene::End { .. }));
+        assert_eq!(activity.completion, Completion::All);
+        assert_eq!(activity.setting.unwrap().cast[0].name, "Frau Weber");
+    }
+
+    #[test]
+    fn session_flags_round_trip() {
+        let json = r#"{
+            "activityId": "de:a1:quest-market",
+            "currentScene": "s2",
+            "flags": { "hasBread": false, "coins": 3 }
+        }"#;
+        let session: ActivitySession = serde_json::from_str(json).unwrap();
+        assert_eq!(session.current_scene.as_deref(), Some("s2"));
+        assert_eq!(session.flags["coins"], 3);
     }
 }
