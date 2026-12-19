@@ -8,7 +8,7 @@
 //! Design rules (see the doc):
 //!   - `kind` is a `String`, never an enum — unknown kinds must round-trip unchanged so an
 //!     older client can preserve newer content and degrade gracefully.
-//!   - grading carries its *source* (auto / self / assistant / instructor / peer).
+//!   - grading carries its *source* (key / self / assistant / instructor / peer).
 //!   - stimulus (text/audio/image/video/clip) is separate from `kind`, so "listen and type"
 //!     is `text.short` with an audio stimulus, not a new kind.
 
@@ -131,7 +131,7 @@ pub fn normalize_kind(raw: &str) -> String {
 #[serde(rename_all = "lowercase")]
 pub enum Grading {
     #[default]
-    Auto,
+    Key,
     #[serde(rename = "self")]
     SelfGraded,
     Assistant,
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn grading_round_trips_all_sources() {
         for (json, expected) in [
-            (r#""auto""#, Grading::Auto),
+            (r#""key""#, Grading::Key),
             (r#""self""#, Grading::SelfGraded),
             (r#""assistant""#, Grading::Assistant),
             (r#""instructor""#, Grading::Instructor),

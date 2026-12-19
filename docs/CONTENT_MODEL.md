@@ -49,7 +49,7 @@ Leaf nodes (exercises, notes, clips, flashcards) have no `children`; container/c
   "stimulus": { "audio": { "asset": "audio.mp3", "start": 12.4, "end": 18.9 } },
   "prompt": "What did she say?",
   "payload": { "accept": ["Das Haus ist groß"], "normalize": "lower" },
-  "grading": "auto",
+  "grading": "key",
   "grader": { "source": "key", "version": "1" },
   "concepts": ["de:vocab:house"],
   "level": "A1",
@@ -67,7 +67,7 @@ with image options. This is what prevents a combinatorial explosion of kinds.
 
 | grading | who scores it | example |
 | :--- | :--- | :--- |
-| `auto` | deterministic answer key / expression | multiple choice, cloze, numeric |
+| `key` | deterministic answer key / expression | multiple choice, cloze, numeric |
 | `self` | the learner (Again/Hard/Good/Easy) | flashcards |
 | `assistant` | local LLM, opt-in (Tier 3) | speaking, free writing, roleplay |
 | `instructor` | course author or a trusted TA | essays, uploads, open work |
@@ -81,9 +81,9 @@ with image options. This is what prevents a combinatorial explosion of kinds.
 
 `role` is `author` or `ta` (expandable), and `actorId` points at the identity in the social/profile
 layer. Every evaluation records its **grader source** (`grader.source`, `role`, `actorId`, version) —
-so "auto-scored by AI" is `assistant`, a course author or trusted TA is `instructor`, and a learner
-is `self`/`peer`. Nothing is ungradable in principle; the grading *source* varies, and we keep that
-provenance.
+so deterministic answer-key grading is `key`, AI feedback is `assistant`, a course author or
+trusted TA is `instructor`, and a learner is `self`/`peer`. Nothing is ungradable in principle;
+the grading *source* varies, and we keep that provenance.
 
 ## 4. Kind registry
 
