@@ -102,6 +102,9 @@ We believe creative tools and educational archives belong to the public. The too
    * Multi-surface clients: Watch micro-cards, Mobile PWA & AR Glasses spatial overlays, Big-Screen / Steam Deck controller-first GUI, TV / Apple TV, and OpenXR VR/AR spatial learning & creation with SlimeVR/FluxPose FBT and LucidVR/bHaptics/OWO/Woojer/ButtKicker presence gear.
    * Tiered local concept & response analysis (Tier 1 deterministic -> Tier 2 tiny local embeddings -> Tier 3 opt-in local LLM).
    * **The Study Commons (body doubling):** a co-present study area in *Loci* where learners "body double" — sit and work alongside authored *Loci* characters (NPCs) or alongside other users over P2P — sharing ambient presence, focus timers, streaks, and quiet parallel-work cues, so solitary review becomes a shared ritual.
+   * **Open Reading & Bloom Library:** import open, human-authored readers (e.g. Bloom Library) as optional reading; derive each book's reading level from CEFR vocabulary lists + sentence-structure analysis; auto-label, search/filter, and shelve them by UDC in the central Library. In *Loci*/VR, pulling a book off the shelf downloads the (text-only) ebook, with optional **Calibre** integration to forward it to a chosen device.
+   * **First-class Journaling & Writing:** daily writing/journal prompts as a long-form production activity, with opt-in `instructor`/`assistant` feedback and streak integration.
+   * **Human-owned concept graph, model-suggested edges (DIY-MKG-style):** Tier 3 proposes concept-graph edges (related / prerequisite words) for review; the learner/author confirms or rejects — the model suggests *structure*, never writes content.
 
 ---
 
