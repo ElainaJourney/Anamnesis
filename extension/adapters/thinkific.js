@@ -893,9 +893,48 @@
 
     return {
       manifest: manifest,
+      importBundle: buildImportBundleFromSyllabus({
+        platform: 'thinkific',
+        url: window.location.origin + '/courses/take/' + (courseObj.slug || courseSlug),
+        modules: modules
+      }),
       internalLessons: internalLessonMap,
       courseImages: extractCourseLevelImages(apiData),
       source: 'api'
+    };
+  }
+
+  /**
+   * Build a structure-only ImportBundle from an already-parsed syllabus (Phase 2 seam).
+   * Media and exercises are populated later, during per-lesson archive, because their
+   * locators (Wistia id, quiz payload) are not known at syllabus time.
+   */
+  function buildImportBundleFromSyllabus(opts) {
+    const modules = Array.isArray(opts.modules) ? opts.modules : [];
+    const items = [];
+    const collections = modules.map((mod) => {
+      const lessonIds = (mod.lessons || []).map((lesson) => {
+        items.push({
+          id: lesson.id,
+          kind: 'lesson',
+          title: lesson.title || lesson.id,
+          body: null,
+          media: [],
+          exercises: [],
+          activity: null
+        });
+        return lesson.id;
+      });
+      return { id: mod.id, title: mod.title, level: null, items: lessonIds };
+    });
+    return {
+      schemaVersion: 1,
+      source: { platform: opts.platform || 'thinkific', url: opts.url || '', contentHash: null },
+      concepts: [],
+      collections: collections,
+      items: items,
+      exercises: [],
+      media: []
     };
   }
 
@@ -1211,6 +1250,11 @@
 
     return {
       manifest: manifest,
+      importBundle: buildImportBundleFromSyllabus({
+        platform: 'thinkific',
+        url: window.location.href,
+        modules: modules
+      }),
       internalLessons: internalLessons,
       courseImages: extractCourseLevelImages(null),
       source: 'dom'

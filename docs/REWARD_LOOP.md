@@ -77,3 +77,27 @@ Same loop, different skin; a learner can move between wings and the loop still r
 - Loci materialization (tiles descend as mastery grows) = "growth is world".
 - Concept graph + `ImportBundle` + adaptation/mod-packs = "create & contribute".
 - Study Commons + Bloom reading + journaling (roadmap) = wing-8 flavour already planned.
+
+## Carrot-and-stick & attachment loop (refinements)
+
+Rewards are a **carrot, not a mystery**: the player can see at least roughly what the next
+reward will be (a named cosmetic, tool, shelf, region) so they have a reason to come back — while
+keeping room for an occasional pleasant surprise sprinkled on top.
+
+- **NPC messages (quest-timed).** After finishing a quest, a character they helped sends a
+  thank-you — which can open a side quest or gift a decoration/accessory. These are *never*
+  delivered during a study session; they arrive between sessions, and eventually outside the
+  desktop/VR app entirely via the planned Fluxer/Slack-like messenger, so NPCs reach the learner
+  exactly like a real person would. The point is attachment to characters and world, not spam.
+- **Generosity & gifting.** Rewards can be given away — to NPCs and to other users. Gifts are of
+  *stuff and of knowledge* (a deck, a port, a well-made note), building a culture of generosity
+  that deepens attachment to both people and characters.
+- **Guided tasks.** A quest log (name TBD — candidates in the cartography language: *Waypoints*,
+  *The Bearing*, *The Itinerary*) keeps the learner pointed at the next learning, productivity, or
+  creativity task so they never feel aimless.
+- **Affection levels (Fallout-style, never hostile).** NPCs have individual affection and
+  groups/societies have faction standing. Befriending an NPC unlocks hanging out and
+  body-doubling with them in the Study Commons.
+
+All of it stays **positive and life-improving**: the goal is compulsive *engagement with learning,
+creativity, and productivity* — not dark patterns, no hostility, no paywalled or RNG-gated reward.
