@@ -192,6 +192,14 @@ impl ImportBundle {
                 }
             }
         }
+        for exercise in &self.exercises {
+            exercise.validate()?;
+        }
+        for item in &self.items {
+            if let Some(activity) = &item.activity {
+                activity.validate()?;
+            }
+        }
         Ok(())
     }
 }

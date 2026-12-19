@@ -13,6 +13,7 @@
 //!     is `text.short` with an audio stimulus, not a new kind.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Leaf exercise kinds (one response shape each).
 pub const LEAF_KINDS: &[&str] = &[
@@ -343,6 +344,105 @@ pub struct ActivitySession {
     pub updated_at: Option<String>,
 }
 
+impl Exercise {
+    /// Check structural invariants. Unknown kinds are allowed and kept verbatim.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.trim().is_empty() {
+            return Err("exercise id must not be empty".to_string());
+        }
+        if self.kind.trim().is_empty() {
+            return Err(format!("exercise {} has an empty kind", self.id));
+        }
+        // Instructor grading must be attributable to a real instructor/TA.
+        if self.grading == Grading::Instructor {
+            match &self.grader {
+                None => {
+                    return Err(format!(
+                        "exercise {}: instructor grading requires a grader",
+                        self.id
+                    ))
+                }
+                Some(g) => {
+                    if g.source != Grading::Instructor {
+                        return Err(format!(
+                            "exercise {}: instructor grading but grader.source is not instructor",
+                            self.id
+                        ));
+                    }
+                    if g.role.is_none() {
+                        return Err(format!(
+                            "exercise {}: instructor grader is missing a role",
+                            self.id
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Activity {
+    /// Validate the scene graph: unique scene ids, resolvable `next`/choice targets,
+    /// and that embedded exercises validate.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.trim().is_empty() {
+            return Err("activity id must not be empty".to_string());
+        }
+        if self.kind.trim().is_empty() {
+            return Err(format!("activity {} has an empty kind", self.id));
+        }
+        if self.scenes.is_empty() {
+            return Err(format!("activity {} has no scenes", self.id));
+        }
+
+        fn scene_id(s: &Scene) -> &str {
+            match s {
+                Scene::Narration { id, .. }
+                | Scene::Choice { id, .. }
+                | Scene::Exercise { id, .. }
+                | Scene::End { id } => id,
+            }
+        }
+        let mut ids: HashSet<&str> = HashSet::new();
+        for s in &self.scenes {
+            let id = scene_id(s);
+            if id.trim().is_empty() {
+                return Err(format!("activity {} has a scene with an empty id", self.id));
+            }
+            if !ids.insert(id) {
+                return Err(format!(
+                    "activity {} has duplicate scene id {id}",
+                    self.id
+                ));
+            }
+        }
+
+        for s in &self.scenes {
+            let targets: Vec<&str> = match s {
+                Scene::Narration { next, .. } => next.iter().map(String::as_str).collect(),
+                Scene::Choice { choices, .. } => {
+                    choices.iter().filter_map(|c| c.next.as_deref()).collect()
+                }
+                Scene::Exercise { next, .. } => next.iter().map(String::as_str).collect(),
+                Scene::End { .. } => Vec::new(),
+            };
+            for target in targets {
+                if !ids.contains(target) {
+                    return Err(format!(
+                        "activity {} references unknown scene {target}",
+                        self.id
+                    ));
+                }
+            }
+            if let Scene::Exercise { exercise, .. } = s {
+                exercise.validate()?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,5 +552,50 @@ mod tests {
         let session: ActivitySession = serde_json::from_str(json).unwrap();
         assert_eq!(session.current_scene.as_deref(), Some("s2"));
         assert_eq!(session.flags["coins"], 3);
+    }
+
+    #[test]
+    fn exercise_validate_rejects_empty_id_and_instructor_without_grader() {
+        let empty_id: Exercise = serde_json::from_str(r#"{"id":"","kind":"text.short"}"#).unwrap();
+        assert!(empty_id.validate().unwrap_err().contains("id must not be empty"));
+
+        let no_grader: Exercise =
+            serde_json::from_str(r#"{"id":"e","kind":"text.long","grading":"instructor"}"#).unwrap();
+        assert!(no_grader
+            .validate()
+            .unwrap_err()
+            .contains("instructor grading requires a grader"));
+
+        let wrong_source: Exercise = serde_json::from_str(
+            r#"{"id":"e","kind":"text.long","grading":"instructor","grader":{"source":"key"}}"#,
+        )
+        .unwrap();
+        assert!(wrong_source
+            .validate()
+            .unwrap_err()
+            .contains("grader.source is not instructor"));
+    }
+
+    #[test]
+    fn activity_validate_rejects_duplicate_scenes_and_dangling_next() {
+        let dangling: Activity = serde_json::from_str(
+            r#"{"id":"a","kind":"activity.quest","scenes":[
+                {"kind":"narration","id":"s1","text":"hi","next":"nope"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(dangling
+            .validate()
+            .unwrap_err()
+            .contains("unknown scene"));
+
+        let dup: Activity = serde_json::from_str(
+            r#"{"id":"a","kind":"activity.quest","scenes":[
+                {"kind":"narration","id":"s1","text":"hi"},
+                {"kind":"end","id":"s1"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(dup.validate().unwrap_err().contains("duplicate scene id"));
     }
 }
