@@ -571,10 +571,43 @@ def test_spec_exporter_markdown_parser_in_jsc():
         os.unlink(tmp_path)
 
 
+def test_import_bundle_in_jsc():
+    fixture_path = os.path.join(ROOT, "tests", "fixtures", "thinkific.import-bundle.json")
+    with open(fixture_path, encoding="utf-8") as f:
+        fixture_json = f.read()
+
+    js_harness = f"""
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/import_bundle.js'))});
+
+    function assertOk(cond, msg) {{
+      if (!cond) throw new Error(msg);
+    }}
+
+    const IB = globalThis.AnamnesisImportBundle;
+    const fixture = JSON.parse({json.dumps(fixture_json)});
+
+    const v = IB.validateImportBundle(fixture);
+    assertOk(v.ok, 'fixture should validate: ' + JSON.stringify(v.errors));
+
+    IB.normalizeImportBundle(fixture);
+    assertOk(fixture.exercises[0].kind === 'choice.single', 'normalize should map radio -> choice.single');
+
+    const broken = JSON.parse(JSON.stringify(fixture));
+    broken.items[0].media = ['missing'];
+    const bv = IB.validateImportBundle(broken);
+    assertOk(!bv.ok, 'broken bundle should fail validation');
+
+    print('import bundle ok');
+    """
+    out = run_jsc(js_harness)
+    assert out == "import bundle ok", out
+
+
 if __name__ == "__main__":
     run_test("manifest.json MV3 + AMO compliance & file references", test_manifest_and_amo)
     run_test("all extension JS files parse cleanly (JSC syntax check)", test_all_js_syntax)
     run_test("popup/popup.html MV3 CSP compliance", test_popup_csp)
     run_test("Firefox content-script globalThis sandbox compatibility", test_firefox_sandbox_globalthis_lookup)
     run_test("Spec, Exporter, HtmlToMd, GFormParser, and ZIP archive integrity", test_spec_exporter_markdown_parser_in_jsc)
+    run_test("ImportBundle adapter contract (JSC)", test_import_bundle_in_jsc)
     print(f"\nAll {passed} verification suites passed!")

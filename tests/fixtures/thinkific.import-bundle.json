@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "platform": "thinkific",
+    "url": "https://school.example.com/courses/take/german-a1"
+  },
+  "concepts": [
+    { "id": "de:grammar:gender", "label": "Noun Gender" }
+  ],
+  "collections": [
+    {
+      "id": "course-german-a1",
+      "title": "German A1",
+      "level": "A1",
+      "items": ["lesson-noun-gender"]
+    }
+  ],
+  "items": [
+    {
+      "id": "lesson-noun-gender",
+      "kind": "lesson",
+      "title": "Noun gender",
+      "body": "In German, nouns have grammatical gender.",
+      "media": ["video-intro"],
+      "exercises": ["ex-gender"]
+    }
+  ],
+  "exercises": [
+    {
+      "id": "ex-gender",
+      "kind": "radio",
+      "prompt": "Which article is neuter?",
+      "payload": { "options": ["der", "die", "das"] },
+      "answer": { "correct": ["das"] }
+    }
+  ],
+  "media": [
+    {
+      "id": "video-intro",
+      "kind": "video",
+      "resolver": "wistia",
+      "url": "https://fast.wistia.com/embed/medias/example",
+      "asset": "video.mp4"
+    }
+  ]
+}
