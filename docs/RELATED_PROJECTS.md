@@ -32,12 +32,6 @@ human-authored, licensed content, and AI stays behind the scenes.
 - **What we take:** CEFR/level study plans (→ content graph `level` + paths); voice conversation
   (→ `speak.*` + `activity.roleplay`); AI tutor *placement* (we keep it opt-in/behind-the-scenes).
 
-## Polyglot
-
-- **Repo:** `Chunngai/Polyglot`
-- **License:** **UNVERIFIED** — not stated in the README we saw. Verify before any code reuse.
-- Multi-language phrase-review app; too thin in the search results to judge beyond that.
-
 ## DIY-MKG (bonus find)
 
 - **Repo:** `kenantang/DIY-MKG` (paper: LLM-based polyglot vocabulary knowledge graph).
@@ -69,3 +63,5 @@ Import open, human-authored readers as optional reading:
    integration forwards it to a chosen device.
 
 This is content-side analysis (Tier 1/2) + asset delivery, not AI generation.
+Religious texts are never auto-suggested; they surface only when the learner seeks them out in the
+Religions (UDC `2`) wing, and every religion is treated equally with no preference.
