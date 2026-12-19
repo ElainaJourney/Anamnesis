@@ -16,7 +16,7 @@ use crate::spec::{
     CourseLesson, CourseManifest, CourseModule, LessonAsset, QuizMeta, QuizPayload, QuizQuestion,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub const IMPORT_BUNDLE_SCHEMA_VERSION: u32 = 1;
@@ -210,32 +210,93 @@ impl ImportBundle {
         Ok(())
     }
 
-    /// Materialise this bundle into a SPEC v1.1 archive on disk.
+    /// Materialise this bundle into a SPEC v1.1 archive on disk, **merging** into any existing
+    /// `course.json` instead of overwriting it.
     ///
-    /// Writes `courses/<course_id>/course.json`, each lesson's `lesson.md` (when `body` is
-    /// present), and `quiz_01/quiz.json` (when the lesson references exercises). Media assets
-    /// are recorded in the manifest as `pending` — the resolver layer downloads them later.
+    /// - Lessons are keyed by `sourceUrl` (falling back to `id`); a re-archive reuses the
+    ///   existing lesson id/folder, so nothing is duplicated.
+    /// - Existing lessons whose key is absent from this bundle are **tombstoned**
+    ///   (`status: "removed"`): files are kept, hidden by default, never auto-deleted.
+    /// - Media assets are recorded as `pending` (the resolver layer downloads them later).
+    ///
     /// Returns the written `course.json` path.
     pub fn write_archive(&self, archive_root: &Path) -> Result<String, String> {
         self.validate()?;
         let course_id = self.course_id();
         let course_dir = archive_root.join("courses").join(&course_id);
+        let manifest_path = course_dir.join("course.json");
 
-        let modules: Vec<CourseModule> = self
+        // Load any existing manifest for merge + tombstone.
+        let existing: Option<CourseManifest> = std::fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok());
+        let index = ExistingIndex::from_manifest(existing.as_ref());
+
+        // Identity keys present in this bundle (for removal detection).
+        let incoming_keys: HashSet<String> = self
+            .collections
+            .iter()
+            .flat_map(|c| c.items.iter())
+            .filter_map(|id| self.item_by_id(id))
+            .map(item_key)
+            .collect();
+
+        // Build incoming modules, reusing existing lesson ids when keys match.
+        let mut modules: Vec<CourseModule> = self
             .collections
             .iter()
             .enumerate()
-            .map(|(mi, col)| CourseModule {
-                id: format!("Module_{}", mi + 1),
-                title: col.title.clone(),
-                lessons: col
+            .map(|(mi, col)| {
+                let module_id = format!("Module_{}", mi + 1);
+                let lessons = col
                     .items
                     .iter()
                     .filter_map(|id| self.item_by_id(id))
-                    .map(|item| self.item_to_lesson(item))
-                    .collect(),
+                    .map(|item| {
+                        let key = item_key(item);
+                        let id = index
+                            .lesson_id_for(&key)
+                            .unwrap_or_else(|| safe_segment(&item.id));
+                        self.item_to_lesson(item, id)
+                    })
+                    .collect();
+                CourseModule {
+                    id: module_id,
+                    title: col.title.clone(),
+                    lessons,
+                }
             })
             .collect();
+
+        // Tombstone existing lessons no longer present in this bundle.
+        if let Some(em) = &existing {
+            for m in &em.modules {
+                let removed: Vec<CourseLesson> = m
+                    .lessons
+                    .iter()
+                    .filter(|l| {
+                        let key = if l.source_url.is_empty() {
+                            l.id.clone()
+                        } else {
+                            l.source_url.clone()
+                        };
+                        !incoming_keys.contains(&key)
+                    })
+                    .map(|l| {
+                        let mut cl = l.clone();
+                        cl.status = "removed".to_string();
+                        cl
+                    })
+                    .collect();
+                if !removed.is_empty() {
+                    modules.push(CourseModule {
+                        id: m.id.clone(),
+                        title: m.title.clone(),
+                        lessons: removed,
+                    });
+                }
+            }
+        }
 
         let manifest = CourseManifest {
             schema_version: 1,
@@ -259,21 +320,21 @@ impl ImportBundle {
         };
 
         std::fs::create_dir_all(&course_dir).map_err(|e| e.to_string())?;
-        let manifest_path = course_dir.join("course.json");
         std::fs::write(
             &manifest_path,
             serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
 
-        // Lessons and their quiz payloads.
+        // Lessons and their quiz payloads (incoming only; tombstones already exist on disk).
         for (mi, col) in self.collections.iter().enumerate() {
             for item_id in &col.items {
                 if let Some(item) = self.item_by_id(item_id) {
                     let module_id = format!("Module_{}", mi + 1);
-                    let lesson_dir = course_dir
-                        .join(&module_id)
-                        .join(safe_segment(&item.id));
+                    let lesson_id = index
+                        .lesson_id_for(&item_key(item))
+                        .unwrap_or_else(|| safe_segment(&item.id));
+                    let lesson_dir = course_dir.join(&module_id).join(&lesson_id);
                     std::fs::create_dir_all(&lesson_dir).map_err(|e| e.to_string())?;
                     if let Some(body) = &item.body {
                         std::fs::write(lesson_dir.join("lesson.md"), body).map_err(|e| e.to_string())?;
@@ -291,11 +352,7 @@ impl ImportBundle {
                                 title: item.title.clone().unwrap_or_default(),
                                 description: String::new(),
                                 course_id: Some(course_id.clone()),
-                                lesson_id: Some(format!(
-                                    "{}/{}",
-                                    module_id,
-                                    safe_segment(&item.id)
-                                )),
+                                lesson_id: Some(format!("{module_id}/{lesson_id}")),
                                 source_platform: self.source.platform.clone(),
                                 source_url: self.source.url.clone().unwrap_or_default(),
                                 exported_at: String::new(),
@@ -334,7 +391,7 @@ impl ImportBundle {
         self.exercises.iter().find(|e| e.id == id)
     }
 
-    fn item_to_lesson(&self, item: &ImportItem) -> CourseLesson {
+    fn item_to_lesson(&self, item: &ImportItem, id: String) -> CourseLesson {
         let mut assets = Vec::new();
         if item.body.is_some() {
             assets.push(LessonAsset {
@@ -373,12 +430,47 @@ impl ImportBundle {
             });
         }
         CourseLesson {
-            id: safe_segment(&item.id),
+            id,
             title: item.title.clone().unwrap_or_else(|| item.id.clone()),
             source_url: item.source_url.clone().unwrap_or_default(),
             status: String::new(),
             assets,
         }
+    }
+}
+
+/// Identity key for a content item: its stable source URL, falling back to its id.
+fn item_key(item: &ImportItem) -> String {
+    item.source_url
+        .clone()
+        .unwrap_or_else(|| item.id.clone())
+}
+
+/// Index of existing lessons in a course manifest, keyed by identity (source URL or id).
+struct ExistingIndex {
+    map: HashMap<String, String>,
+}
+
+impl ExistingIndex {
+    fn from_manifest(manifest: Option<&CourseManifest>) -> Self {
+        let mut map = HashMap::new();
+        if let Some(m) = manifest {
+            for module in &m.modules {
+                for lesson in &module.lessons {
+                    let key = if lesson.source_url.is_empty() {
+                        lesson.id.clone()
+                    } else {
+                        lesson.source_url.clone()
+                    };
+                    map.entry(key).or_insert_with(|| lesson.id.clone());
+                }
+            }
+        }
+        ExistingIndex { map }
+    }
+
+    fn lesson_id_for(&self, key: &str) -> Option<String> {
+        self.map.get(key).cloned()
     }
 }
 
@@ -564,6 +656,69 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&quiz_path).unwrap()).unwrap();
         // `radio` alias normalises to choice.single -> SPEC `radio` question type
         assert_eq!(quiz["questions"][0]["type"], "radio");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn bundle_with(entries: &[(&str, &str)]) -> ImportBundle {
+        let ids: Vec<&str> = entries.iter().map(|(id, _)| *id).collect();
+        let item_vals: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|(id, url)| {
+                serde_json::json!({
+                    "id": id,
+                    "kind": "lesson",
+                    "title": id,
+                    "sourceUrl": url,
+                    "body": format!("body of {id}"),
+                    "media": [],
+                    "exercises": []
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "source": { "platform": "thinkific", "url": "https://x/course" },
+            "collections": [ { "id": "c1", "title": "Course", "items": ids } ],
+            "items": item_vals,
+            "exercises": [],
+            "media": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn write_archive_is_idempotent_and_tombstones_removed() {
+        let dir = std::env::temp_dir().join(format!("anamnesis-merge-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Write two lessons, then write the same bundle again -> no duplicates.
+        bundle_with(&[("a", "https://x/a"), ("b", "https://x/b")])
+            .write_archive(&dir)
+            .unwrap();
+        bundle_with(&[("a", "https://x/a"), ("b", "https://x/b")])
+            .write_archive(&dir)
+            .unwrap();
+
+        // Now re-archive with only "a"; "b" must be tombstoned, not deleted.
+        bundle_with(&[("a", "https://x/a")]).write_archive(&dir).unwrap();
+
+        let manifest_path = dir.join("courses/c1/course.json");
+        let manifest: CourseManifest =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        let lessons: Vec<(String, String, String)> = manifest
+            .modules
+            .iter()
+            .flat_map(|m| m.lessons.iter())
+            .map(|l| (l.id.clone(), l.status.clone(), l.source_url.clone()))
+            .collect();
+
+        assert_eq!(lessons.len(), 2, "no duplicates, b kept as tombstone");
+        assert!(lessons.iter().any(|(id, st, _)| id == "a" && st.is_empty()));
+        assert!(lessons.iter().any(|(id, st, _)| id == "b" && st == "removed"));
+
+        // Tombstoned lesson's files are still on disk.
+        assert!(dir.join("courses/c1/Module_1/b/lesson.md").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
