@@ -52,6 +52,8 @@ fn main() {
         let mut exercises_fully_solved = 0usize;
         let mut instruction_only = 0usize;
         let mut no_exercises: Vec<String> = Vec::new();
+        let mut mismatch_samples: Vec<String> = Vec::new();
+        let mut mismatch_by_file: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 
         for pdf in &pdfs {
             let pages = extract_pages(pdf);
@@ -77,6 +79,21 @@ fn main() {
                     exercises_with_solution += 1;
                     if ex.solution.len() == ex.items.len() {
                         exercises_fully_solved += 1;
+                    } else {
+                        let short: String = pdf
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        *mismatch_by_file.entry(short.clone()).or_default() += 1;
+                        if mismatch_samples.len() < 12 {
+                            mismatch_samples.push(format!(
+                                "{short} | ex {} | items {} | sol {} | {}",
+                                ex.number,
+                                ex.items.len(),
+                                ex.solution.len(),
+                                ex.instruction.chars().take(60).collect::<String>()
+                            ));
+                        }
                     }
                 }
             }
@@ -95,6 +112,16 @@ fn main() {
         println!("pdfs with a text layer but no exercises ({}):", no_exercises.len());
         for p in no_exercises.iter().take(12) {
             println!("  {p}");
+        }
+        println!("solution-count mismatch samples:");
+        for m in &mismatch_samples {
+            println!("  {m}");
+        }
+        println!("mismatch by file (top 10):");
+        let mut mf: Vec<(&String, &usize)> = mismatch_by_file.iter().collect();
+        mf.sort_by(|a, b| b.1.cmp(a.1));
+        for (name, count) in mf.iter().take(10) {
+            println!("  {name}: {count}");
         }
     } else {
         let path = Path::new(&args[0]);
