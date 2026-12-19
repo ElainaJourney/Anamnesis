@@ -125,12 +125,96 @@
     return { ok: errors.length === 0, errors };
   }
 
+  /** Map a content-model Exercise onto a SPEC quiz question (best-effort, common kinds). */
+  function exerciseToQuizQuestion(exercise) {
+    const ex = exercise || {};
+    const payload = ex.payload || {};
+    const answer = ex.answer || {};
+    const q = { question: ex.prompt || '' };
+    if (Array.isArray(ex.concepts) && ex.concepts.length) q.concepts = ex.concepts.slice();
+
+    switch (ex.kind) {
+      case 'choice.single':
+        q.type = 'radio';
+        q.options = Array.isArray(payload.options) ? payload.options.slice() : [];
+        q.correct = Array.isArray(answer.correct) ? answer.correct.slice() : [];
+        break;
+      case 'choice.multiple':
+        q.type = 'checkbox';
+        q.options = Array.isArray(payload.options) ? payload.options.slice() : [];
+        q.correct = Array.isArray(answer.correct) ? answer.correct.slice() : [];
+        break;
+      case 'text.short':
+        q.type = 'text';
+        q.correct = Array.isArray(answer.correct) ? answer.correct.slice() : [];
+        break;
+      case 'context':
+        q.type = 'context';
+        q.body = ex.prompt || '';
+        break;
+      default:
+        q.type = 'context';
+        q.body = ex.prompt || ('[' + ex.kind + ' not yet converted]');
+    }
+    return q;
+  }
+
+  /**
+   * Convert an ImportBundle into a SPEC course manifest: collections→modules, items→lessons,
+   * media→lesson assets. Uses `Spec.buildCourseManifest` when `Spec` (or `AnamnesisSpec`) is
+   * available; otherwise returns the raw options. Quiz *payloads* are produced separately via
+   * `exerciseToQuizQuestion`.
+   */
+  function importBundleToCourse(bundle, Spec) {
+    const S = Spec || (typeof globalThis !== 'undefined' ? globalThis.AnamnesisSpec : null);
+    const first = (bundle.collections && bundle.collections[0]) || {};
+    const courseId =
+      String(first.id || bundle.source.platform || 'archived-course')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'archived-course';
+
+    const modules = (bundle.collections || []).map((col, mi) => {
+      const lessons = (col.items || []).map((itemId, li) => {
+        const item = (bundle.items || []).find((i) => i && i.id === itemId) || {};
+        const lesson = { id: 'Lesson_' + (li + 1), title: item.title || itemId, assets: [] };
+        if (item.body) {
+          lesson.assets.push({ type: 'notes', file: 'lesson.md', status: 'archived' });
+        }
+        for (const mid of item.media || []) {
+          const m = (bundle.media || []).find((x) => x && x.id === mid);
+          if (m && m.asset) lesson.assets.push({ type: m.kind, file: m.asset, status: 'pending' });
+        }
+        const hasQuiz = (item.exercises || []).some((eid) =>
+          (bundle.exercises || []).some((e) => e && e.id === eid)
+        );
+        if (hasQuiz) {
+          lesson.assets.push({ type: 'quiz', file: 'quiz_01/quiz.json', status: 'pending' });
+        }
+        return lesson;
+      });
+      return { id: 'Module_' + (mi + 1), title: col.title, lessons };
+    });
+
+    const options = {
+      id: courseId,
+      title: first.title || bundle.source.platform,
+      sourcePlatform: bundle.source.platform,
+      sourceUrl: (bundle.source && bundle.source.url) || '',
+      concepts: (bundle.concepts || []).map((c) => c.id),
+      modules
+    };
+    return S ? S.buildCourseManifest(options) : options;
+  }
+
   const api = {
     SCHEMA_VERSION,
     normalizeKind,
     buildImportBundle,
     normalizeImportBundle,
-    validateImportBundle
+    validateImportBundle,
+    exerciseToQuizQuestion,
+    importBundleToCourse
   };
 
   root.AnamnesisImportBundle = api;

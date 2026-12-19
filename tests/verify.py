@@ -577,6 +577,7 @@ def test_import_bundle_in_jsc():
         fixture_json = f.read()
 
     js_harness = f"""
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/spec.js'))});
     load({json.dumps(os.path.join(EXT_DIR, 'lib/import_bundle.js'))});
 
     function assertOk(cond, msg) {{
@@ -596,6 +597,19 @@ def test_import_bundle_in_jsc():
     broken.items[0].media = ['missing'];
     const bv = IB.validateImportBundle(broken);
     assertOk(!bv.ok, 'broken bundle should fail validation');
+
+    const manifest = IB.importBundleToCourse(fixture);
+    assertOk(manifest.id === 'course-german-a1', 'course id');
+    assertOk(manifest.modules.length === 1, 'one module');
+    assertOk(manifest.modules[0].lessons.length === 1, 'one lesson');
+    const assets = manifest.modules[0].lessons[0].assets;
+    assertOk(assets.some(a => a.type === 'notes'), 'notes asset present');
+    assertOk(assets.some(a => a.type === 'video'), 'video asset present');
+    assertOk(assets.some(a => a.type === 'quiz'), 'quiz asset present');
+
+    const q = IB.exerciseToQuizQuestion(fixture.exercises[0]);
+    assertOk(q.type === 'radio', 'exercise maps to radio question');
+    assertOk(JSON.stringify(q.correct) === JSON.stringify(['das']), 'correct answer preserved');
 
     print('import bundle ok');
     """
