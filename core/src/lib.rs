@@ -14,6 +14,7 @@
 pub mod analysis;
 pub mod classification;
 pub mod config;
+pub mod content;
 pub mod decks;
 pub mod events;
 pub mod fsrs;
