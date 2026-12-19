@@ -85,6 +85,9 @@ pub struct ImportItem {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Stable identity key for dedupe / removal detection (e.g. the source lesson URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
     /// Markdown body for `lesson` / `note`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -372,7 +375,8 @@ impl ImportBundle {
         CourseLesson {
             id: safe_segment(&item.id),
             title: item.title.clone().unwrap_or_else(|| item.id.clone()),
-            source_url: String::new(),
+            source_url: item.source_url.clone().unwrap_or_default(),
+            status: String::new(),
             assets,
         }
     }
@@ -483,6 +487,7 @@ mod tests {
                 id: "lesson-1".to_string(),
                 kind: "lesson".to_string(),
                 title: Some("Noun gender".to_string()),
+                source_url: Some("https://school.com/lessons/1".to_string()),
                 body: Some("Nouns have gender.".to_string()),
                 media: vec!["m1".to_string()],
                 exercises: vec!["ex-1".to_string()],

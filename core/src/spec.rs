@@ -62,6 +62,10 @@ pub struct CourseLesson {
     pub title: String,
     #[serde(default)]
     pub source_url: String,
+    /// Lesson lifecycle status: `""` (active) or `"removed"` (tombstoned after the source
+    /// course dropped the lesson — files are kept, the lesson is hidden by default).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
     #[serde(default)]
     pub assets: Vec<LessonAsset>,
 }

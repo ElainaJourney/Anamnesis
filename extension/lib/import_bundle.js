@@ -177,7 +177,12 @@
     const modules = (bundle.collections || []).map((col, mi) => {
       const lessons = (col.items || []).map((itemId, li) => {
         const item = (bundle.items || []).find((i) => i && i.id === itemId) || {};
-        const lesson = { id: 'Lesson_' + (li + 1), title: item.title || itemId, assets: [] };
+        const lesson = {
+          id: 'Lesson_' + (li + 1),
+          title: item.title || itemId,
+          sourceUrl: item.sourceUrl || '',
+          assets: []
+        };
         if (item.body) {
           lesson.assets.push({ type: 'notes', file: 'lesson.md', status: 'archived' });
         }

@@ -20,6 +20,7 @@
       "id": "lesson-noun-gender",
       "kind": "lesson",
       "title": "Noun gender",
+      "sourceUrl": "https://school.example.com/courses/take/german-a1/lessons/1",
       "body": "In German, nouns have grammatical gender.",
       "media": ["video-intro"],
       "exercises": ["ex-gender"]
