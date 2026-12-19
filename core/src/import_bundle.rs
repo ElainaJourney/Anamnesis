@@ -12,8 +12,12 @@
 //!     broken content.
 
 use crate::content::{normalize_kind, Activity, Exercise};
+use crate::spec::{
+    CourseLesson, CourseManifest, CourseModule, LessonAsset, QuizMeta, QuizPayload, QuizQuestion,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::path::Path;
 
 pub const IMPORT_BUNDLE_SCHEMA_VERSION: u32 = 1;
 
@@ -202,6 +206,254 @@ impl ImportBundle {
         }
         Ok(())
     }
+
+    /// Materialise this bundle into a SPEC v1.1 archive on disk.
+    ///
+    /// Writes `courses/<course_id>/course.json`, each lesson's `lesson.md` (when `body` is
+    /// present), and `quiz_01/quiz.json` (when the lesson references exercises). Media assets
+    /// are recorded in the manifest as `pending` — the resolver layer downloads them later.
+    /// Returns the written `course.json` path.
+    pub fn write_archive(&self, archive_root: &Path) -> Result<String, String> {
+        self.validate()?;
+        let course_id = self.course_id();
+        let course_dir = archive_root.join("courses").join(&course_id);
+
+        let modules: Vec<CourseModule> = self
+            .collections
+            .iter()
+            .enumerate()
+            .map(|(mi, col)| CourseModule {
+                id: format!("Module_{}", mi + 1),
+                title: col.title.clone(),
+                lessons: col
+                    .items
+                    .iter()
+                    .filter_map(|id| self.item_by_id(id))
+                    .map(|item| self.item_to_lesson(item))
+                    .collect(),
+            })
+            .collect();
+
+        let manifest = CourseManifest {
+            schema_version: 1,
+            id: course_id.clone(),
+            title: self
+                .collections
+                .first()
+                .map(|c| c.title.clone())
+                .unwrap_or_default(),
+            instructor: String::new(),
+            subject: String::new(),
+            classification: None,
+            license: "personal-archive".to_string(),
+            source_platform: self.source.platform.clone(),
+            source_url: self.source.url.clone().unwrap_or_default(),
+            archived_at: self.source.fetched_at.clone().unwrap_or_default(),
+            assets: vec![],
+            concepts: self.concepts.iter().map(|c| c.id.clone()).collect(),
+            requires_plugins: vec![],
+            modules,
+        };
+
+        std::fs::create_dir_all(&course_dir).map_err(|e| e.to_string())?;
+        let manifest_path = course_dir.join("course.json");
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Lessons and their quiz payloads.
+        for (mi, col) in self.collections.iter().enumerate() {
+            for item_id in &col.items {
+                if let Some(item) = self.item_by_id(item_id) {
+                    let module_id = format!("Module_{}", mi + 1);
+                    let lesson_dir = course_dir
+                        .join(&module_id)
+                        .join(safe_segment(&item.id));
+                    std::fs::create_dir_all(&lesson_dir).map_err(|e| e.to_string())?;
+                    if let Some(body) = &item.body {
+                        std::fs::write(lesson_dir.join("lesson.md"), body).map_err(|e| e.to_string())?;
+                    }
+                    if !item.exercises.is_empty() {
+                        let questions: Vec<QuizQuestion> = item
+                            .exercises
+                            .iter()
+                            .filter_map(|eid| self.exercise_by_id(eid))
+                            .map(exercise_to_quiz_question)
+                            .collect();
+                        let quiz = QuizPayload {
+                            schema_version: 1,
+                            meta: QuizMeta {
+                                title: item.title.clone().unwrap_or_default(),
+                                description: String::new(),
+                                course_id: Some(course_id.clone()),
+                                lesson_id: Some(format!(
+                                    "{}/{}",
+                                    module_id,
+                                    safe_segment(&item.id)
+                                )),
+                                source_platform: self.source.platform.clone(),
+                                source_url: self.source.url.clone().unwrap_or_default(),
+                                exported_at: String::new(),
+                                graded: false,
+                            },
+                            questions,
+                        };
+                        let quiz_dir = lesson_dir.join("quiz_01");
+                        std::fs::create_dir_all(&quiz_dir).map_err(|e| e.to_string())?;
+                        std::fs::write(
+                            quiz_dir.join("quiz.json"),
+                            serde_json::to_string_pretty(&quiz).map_err(|e| e.to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+        }
+        Ok(manifest_path.display().to_string())
+    }
+
+    fn course_id(&self) -> String {
+        let id = self
+            .collections
+            .first()
+            .map(|c| c.id.as_str())
+            .unwrap_or(self.source.platform.as_str());
+        safe_segment(id)
+    }
+
+    fn item_by_id(&self, id: &str) -> Option<&ImportItem> {
+        self.items.iter().find(|i| i.id == id)
+    }
+
+    fn exercise_by_id(&self, id: &str) -> Option<&Exercise> {
+        self.exercises.iter().find(|e| e.id == id)
+    }
+
+    fn item_to_lesson(&self, item: &ImportItem) -> CourseLesson {
+        let mut assets = Vec::new();
+        if item.body.is_some() {
+            assets.push(LessonAsset {
+                asset_type: "notes".to_string(),
+                file: "lesson.md".to_string(),
+                html_file: None,
+                source_platform: Some(self.source.platform.clone()),
+                external_url: None,
+                status: "archived".to_string(),
+            });
+        }
+        for mid in &item.media {
+            if let Some(m) = self.media.iter().find(|x| &x.id == mid) {
+                let file = m
+                    .asset
+                    .clone()
+                    .unwrap_or_else(|| format!("media/{}", safe_segment(&m.id)));
+                assets.push(LessonAsset {
+                    asset_type: m.kind.clone(),
+                    file,
+                    html_file: None,
+                    source_platform: None,
+                    external_url: Some(m.url.clone()),
+                    status: "pending".to_string(),
+                });
+            }
+        }
+        if !item.exercises.is_empty() {
+            assets.push(LessonAsset {
+                asset_type: "quiz".to_string(),
+                file: "quiz_01/quiz.json".to_string(),
+                html_file: None,
+                source_platform: Some(self.source.platform.clone()),
+                external_url: None,
+                status: "archived".to_string(),
+            });
+        }
+        CourseLesson {
+            id: safe_segment(&item.id),
+            title: item.title.clone().unwrap_or_else(|| item.id.clone()),
+            source_url: String::new(),
+            assets,
+        }
+    }
+}
+
+/// Convert a content-model `Exercise` into a SPEC `QuizQuestion` (best-effort, common kinds).
+fn exercise_to_quiz_question(ex: &Exercise) -> QuizQuestion {
+    let payload = ex.payload.clone().unwrap_or(serde_json::Value::Null);
+    let answer = ex.answer.clone().unwrap_or(serde_json::Value::Null);
+    let mut q = QuizQuestion {
+        id: ex.id.clone(),
+        question: ex.prompt.clone().unwrap_or_default(),
+        question_type: String::new(),
+        body: None,
+        options: Vec::new(),
+        correct: Vec::new(),
+        columns: Vec::new(),
+        rows: Vec::new(),
+        feedback: String::new(),
+        images: Vec::new(),
+        concepts: ex.concepts.clone(),
+    };
+    match normalize_kind(&ex.kind).as_str() {
+        "choice.single" => {
+            q.question_type = "radio".to_string();
+            q.options = str_array(&payload, "options");
+            q.correct = str_array(&answer, "correct");
+        }
+        "choice.multiple" => {
+            q.question_type = "checkbox".to_string();
+            q.options = str_array(&payload, "options");
+            q.correct = str_array(&answer, "correct");
+        }
+        "text.short" => {
+            q.question_type = "text".to_string();
+            q.correct = str_array(&answer, "correct");
+        }
+        "context" => {
+            q.question_type = "context".to_string();
+            q.body = ex.prompt.clone();
+        }
+        other => {
+            q.question_type = "context".to_string();
+            q.body = Some(format!("[{other} not yet converted]"));
+        }
+    }
+    q
+}
+
+fn str_array(value: &serde_json::Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| e.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn safe_segment(s: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in s.trim().to_lowercase().chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "item".to_string()
+    } else {
+        out
+    }
 }
 
 #[cfg(test)]
@@ -284,5 +536,30 @@ mod tests {
         let mut bundle = sample_bundle();
         bundle.normalize();
         assert_eq!(bundle.exercises[0].kind, "choice.single");
+    }
+
+    #[test]
+    fn write_archive_materializes_spec_files() {
+        let dir = std::env::temp_dir().join(format!("anamnesis-import-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let manifest_path = sample_bundle().write_archive(&dir).unwrap();
+        assert!(Path::new(&manifest_path).exists());
+
+        let course_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        assert_eq!(course_json["id"], "c1");
+        assert_eq!(course_json["modules"][0]["lessons"][0]["title"], "Noun gender");
+
+        let lesson_md = dir.join("courses/c1/Module_1/lesson-1/lesson.md");
+        assert_eq!(std::fs::read_to_string(&lesson_md).unwrap(), "Nouns have gender.");
+
+        let quiz_path = dir.join("courses/c1/Module_1/lesson-1/quiz_01/quiz.json");
+        let quiz: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&quiz_path).unwrap()).unwrap();
+        // `radio` alias normalises to choice.single -> SPEC `radio` question type
+        assert_eq!(quiz["questions"][0]["type"], "radio");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
