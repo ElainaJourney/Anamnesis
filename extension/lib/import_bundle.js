@@ -207,6 +207,71 @@
     return S ? S.buildCourseManifest(options) : options;
   }
 
+  /** Map a SPEC quiz question back onto a content-model Exercise (common kinds). */
+  function specQuestionToExercise(q, index) {
+    const ex = {
+      id: (q && q.id) || ('q_' + (index + 1)),
+      kind: 'context',
+      version: 1,
+      prompt: (q && (q.question || '')) || '',
+      concepts: (q && Array.isArray(q.concepts)) ? q.concepts.slice() : []
+    };
+    const correct = (q && Array.isArray(q.correct)) ? q.correct.slice() : [];
+    switch (q && q.type) {
+      case 'radio':
+        ex.kind = 'choice.single';
+        ex.payload = { options: (q && Array.isArray(q.options)) ? q.options.slice() : [] };
+        ex.answer = { correct: correct };
+        break;
+      case 'checkbox':
+        ex.kind = 'choice.multiple';
+        ex.payload = { options: (q && Array.isArray(q.options)) ? q.options.slice() : [] };
+        ex.answer = { correct: correct };
+        break;
+      case 'text':
+        ex.kind = 'text.short';
+        ex.answer = { correct: correct };
+        break;
+      case 'context':
+        ex.kind = 'context';
+        ex.prompt = (q && (q.body || q.question || '')) || '';
+        break;
+      default:
+        ex.kind = 'context';
+        ex.prompt = (q && (q.body || q.question || '')) || ('[' + (q && q.type) + ' not yet converted]');
+    }
+    return ex;
+  }
+
+  /** Convert a SPEC quiz payload's questions into content-model exercises. */
+  function specQuizToExercises(payload) {
+    const qs = (payload && Array.isArray(payload.questions)) ? payload.questions : [];
+    return qs.map((q, i) => specQuestionToExercise(q, i));
+  }
+
+  /** Map a video/audio/caption stream onto an ImportMedia entry (resolver hint, no download). */
+  function streamToMedia(stream, index) {
+    const s = stream || {};
+    const kind = String(s.kind || '').toLowerCase();
+    const isCaptions = kind === 'captions';
+    const mediaKind = isCaptions ? 'captions' : (/audio/.test(kind) ? 'audio' : 'video');
+    let resolver = 'direct';
+    if (s.wistiaId) resolver = 'wistia';
+    else if (kind === 'hls' || kind === 'dash') resolver = 'hls';
+
+    let asset = mediaKind === 'video' ? 'video.mp4' : (mediaKind === 'audio' ? 'audio.mp3' : 'video.vtt');
+    if (isCaptions && index > 0) asset = 'video_' + (index + 1) + '.vtt';
+
+    return {
+      id: 'media_' + (index + 1),
+      kind: mediaKind,
+      asset: asset,
+      resolver: resolver,
+      url: s.url || '',
+      clip: null
+    };
+  }
+
   const api = {
     SCHEMA_VERSION,
     normalizeKind,
@@ -214,7 +279,10 @@
     normalizeImportBundle,
     validateImportBundle,
     exerciseToQuizQuestion,
-    importBundleToCourse
+    importBundleToCourse,
+    specQuestionToExercise,
+    specQuizToExercises,
+    streamToMedia
   };
 
   root.AnamnesisImportBundle = api;

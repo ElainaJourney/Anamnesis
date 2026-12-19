@@ -611,6 +611,23 @@ def test_import_bundle_in_jsc():
     assertOk(q.type === 'radio', 'exercise maps to radio question');
     assertOk(JSON.stringify(q.correct) === JSON.stringify(['das']), 'correct answer preserved');
 
+    const exercises = IB.specQuizToExercises({{
+      questions: [
+        {{ type: 'radio', question: 'Which?', options: ['a', 'b'], correct: ['a'] }},
+        {{ type: 'text', question: 'Type it', correct: ['hello'] }}
+      ]
+    }});
+    assertOk(exercises[0].kind === 'choice.single', 'radio -> choice.single');
+    assertOk(JSON.stringify(exercises[0].answer.correct) === JSON.stringify(['a']), 'quiz correct preserved');
+    assertOk(exercises[1].kind === 'text.short', 'text -> text.short');
+
+    const mediaDirect = IB.streamToMedia({{ kind: 'mp4', url: 'https://x/v.mp4' }}, 0);
+    assertOk(mediaDirect.resolver === 'direct', 'mp4 -> direct');
+    const mediaWistia = IB.streamToMedia({{ kind: 'wistia', wistiaId: 'abc', url: 'u' }}, 0);
+    assertOk(mediaWistia.resolver === 'wistia', 'wistia -> wistia');
+    const mediaHls = IB.streamToMedia({{ kind: 'hls', url: 'u' }}, 0);
+    assertOk(mediaHls.resolver === 'hls', 'hls -> hls');
+
     print('import bundle ok');
     """
     out = run_jsc(js_harness)
