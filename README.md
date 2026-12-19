@@ -82,6 +82,9 @@ If you want schemas, architecture, or build instructions, jump straight to the t
 | [**`CONTRIBUTING.md`**](./CONTRIBUTING.md) | Zero-Git creative intake forms + developer & PR guidelines |
 | [**`CONTRIBUTORS.md`**](./CONTRIBUTORS.md) | Equal-status Hall of Cartographers across art, lore, audio, courses & code |
 | [**`AGENTS.md`**](./AGENTS.md) | Entry point & guardrails for AI coding assistants working in the repo |
+| [**`docs/LOCAL_ANALYSIS.md`**](./docs/LOCAL_ANALYSIS.md) | Tier 1 local course analysis: deterministic overlap candidates, series, book→lesson page mapping, topic index |
+| [**`docs/ANALYSIS_TIERS.md`**](./docs/ANALYSIS_TIERS.md) | Normative analysis-tier precedence: `native` = `user` > `tier3` > `tier2` > `tier1` |
+| [**`docs/TIER2_HANDOFF.md`**](./docs/TIER2_HANDOFF.md) | Tier 2 (embeddings) handoff: what Tier 1 provides + pending decisions |
 | [**`loci-godot/README.md`**](./loci-godot/README.md) | Controls, setup, and live-sync instructions for the Godot 4.8 3D client |
 | [**`world/loci/00_Vault_Home.md`**](./world/loci/00_Vault_Home.md) | Home note for the Obsidian lore & worldbuilding vault |
 

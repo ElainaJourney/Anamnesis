@@ -25,6 +25,7 @@ pub mod plugins;
 pub mod profiles;
 pub mod social;
 pub mod spec;
+pub mod worksheet;
 
 use std::path::{Path, PathBuf};
 

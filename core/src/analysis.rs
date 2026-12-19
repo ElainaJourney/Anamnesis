@@ -1579,7 +1579,11 @@ fn build_topic_index(lessons: &[LessonCatalogEntry], keywords: &[Vec<String>]) -
             let list = map.entry(term.clone()).or_default();
             if list
                 .iter()
-                .any(|e| e.course_id == l.course_id && e.lesson_id == l.lesson_id)
+                .any(|e| {
+                    e.course_id == l.course_id
+                        && e.module_id == l.module_id
+                        && e.lesson_id == l.lesson_id
+                })
             {
                 continue;
             }
@@ -2245,6 +2249,12 @@ pub fn render_library_map(a: &LibraryAnalysis) -> String {
         s.push('\n');
     }
 
+    s.push_str("---\n\n");
+    s.push_str(&format!(
+        "Source data: `state/library-analysis.json` (schema v{}) · `state/analysis-text-cache.json` · tier rules: `docs/ANALYSIS_TIERS.md`\n",
+        a.schema_version
+    ));
+
     s
 }
 
@@ -2882,6 +2892,23 @@ mod tests {
         assert_eq!(idx[0].term, "gender");
         assert_eq!(idx[0].lessons.len(), 2);
         assert_eq!(idx[0].lessons[0].lesson_title, "Noun gender");
+    }
+
+    #[test]
+    fn topic_index_keeps_same_lesson_id_in_different_modules() {
+        // a1 repeats a lesson id across two modules; both must stay in the index.
+        let mut a = lesson("c1", "l1", "Lesson", &["noun", "gender"]);
+        a.module_id = "m1".to_string();
+        let mut b = lesson("c1", "l1", "Lesson", &["noun", "gender"]);
+        b.module_id = "m2".to_string();
+        let kws = vec![
+            vec!["noun".to_string(), "gender".to_string()],
+            vec!["noun".to_string(), "gender".to_string()],
+        ];
+        let idx = build_topic_index(&[a, b], &kws);
+        let noun = idx.iter().find(|t| t.term == "noun").unwrap();
+        assert_eq!(noun.lessons.len(), 2);
+        assert_ne!(noun.lessons[0].module_id, noun.lessons[1].module_id);
     }
 
     #[test]
