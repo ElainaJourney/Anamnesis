@@ -7,8 +7,9 @@
 //! A single file prints the parsed worksheet JSON. `--scan` walks every PDF under the
 //! archive and prints coverage statistics (how many parsed into exercises/items/blanks).
 
+use anamnesis_core::content::ContentSource;
 use anamnesis_core::pdf::extract_pages;
-use anamnesis_core::worksheet::parse_worksheet_pages;
+use anamnesis_core::worksheet::{parse_worksheet_pages, worksheet_to_exercises};
 use std::path::{Path, PathBuf};
 
 fn collect_pdfs(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -51,6 +52,9 @@ fn main() {
         let mut exercises_with_solution = 0usize;
         let mut exercises_fully_solved = 0usize;
         let mut instruction_only = 0usize;
+        let mut converted_cloze = 0usize;
+        let mut converted_choice = 0usize;
+        let mut converted_short = 0usize;
         let mut no_exercises: Vec<String> = Vec::new();
         let mut mismatch_samples: Vec<String> = Vec::new();
         let mut mismatch_by_file: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -65,6 +69,20 @@ fn main() {
             if ws.exercises.is_empty() {
                 no_exercises.push(pdf.display().to_string());
                 continue;
+            }
+            let converted = worksheet_to_exercises(
+                &ws,
+                "scan",
+                &ContentSource::default(),
+                &[],
+                None,
+            );
+            for c in &converted {
+                match c.kind.as_str() {
+                    "cloze" => converted_cloze += 1,
+                    "choice.single" => converted_choice += 1,
+                    _ => converted_short += 1,
+                }
             }
             with_exercises += 1;
             exercises += ws.exercises.len();
@@ -108,6 +126,13 @@ fn main() {
         println!("  items with choices: {choice_items}");
         println!("exercises with a solution block: {exercises_with_solution}");
         println!("  ...of which solution count == item count: {exercises_fully_solved}");
+        println!(
+            "playable content::Exercise items emitted (high-confidence): {} (cloze: {}, choice.single: {}, text.short: {})",
+            converted_cloze + converted_choice + converted_short,
+            converted_cloze,
+            converted_choice,
+            converted_short
+        );
         println!("exercises with no numbered items (instruction-only): {instruction_only}");
         println!("pdfs with a text layer but no exercises ({}):", no_exercises.len());
         for p in no_exercises.iter().take(12) {

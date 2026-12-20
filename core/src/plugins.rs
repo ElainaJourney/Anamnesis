@@ -58,7 +58,7 @@ pub struct ToolPluginManifest {
     pub fallback_plugin_id: String,
     #[serde(default)]
     pub upstream_url: String,
-    /// UI category slug (`"3d-creative"`, `"engineering"`, `"architecture"`, `"sewing"`, `"music"`, `"cartography"`, `"science"`, `"code-media"`).
+    /// UI category slug (`"3d-creative"`, `"engineering"`, `"architecture"`, `"sewing"`, `"music"`, `"cartography"`, `"science"`, `"code-media"`, `"indexing-voice"`).
     #[serde(default)]
     pub category: String,
     /// `"native-vr-workbench"` (target full VR implementation) or `"spatial-window-fallback"` (2D fallback only when native VR is not yet built/possible).
@@ -703,6 +703,71 @@ pub fn builtin_tool_catalog() -> Vec<ToolPluginManifest> {
             category: s("code-media"),
             vr_strategy: s("spatial-window-fallback"),
             handoff_formats: vec_s(&[".wav", ".TextGrid"]),
+            ..ToolPluginManifest::default()
+        },
+        // --- Indexing & Voice (Strictly On-Demand Runtimes) ---
+        ToolPluginManifest {
+            id: s("org.anamnesis.runtime.onnx"),
+            name: s("ONNX Local Indexing, OCR & Voice Runtime"),
+            tool_app: s("ONNX Runtime + Piper / RapidOCR / Whisper"),
+            udc_code: s("004.8"),
+            license: s("MIT / Apache-2.0"),
+            description: s("One lightweight on-demand local runtime for multilingual embeddings, quiet PDF & video slide/whiteboard OCR, background .vtt transcripts, Silero VAD, Piper TTS read-aloud & consented character voices, and phoneme pronunciation scoring."),
+            modes: vec_s(&["companion-bridge"]),
+            capabilities: vec_s(&[
+                "multilingual-embeddings",
+                "background-pdf-video-ocr",
+                "stt-vtt-transcripts",
+                "piper-tts-read-aloud",
+                "pronunciation-phonemes",
+                "silero-vad",
+            ]),
+            upstream_url: s("https://onnxruntime.ai/"),
+            category: s("indexing-voice"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".onnx", ".vtt", ".opus"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.runtime.llm"),
+            name: s("Local Practice & Dialogue Sidecar"),
+            tool_app: s("llama.cpp (llama-server) / Local Endpoint"),
+            udc_code: s("004.8"),
+            license: s("MIT"),
+            description: s("Optional, disabled-by-default local sidecar (or pointer to your existing Ollama / homelab /v1/chat/completions endpoint) for quest dialogue bridging, lore-bounded open practice, diagnostic feedback, and Tier 3 library suggestions."),
+            modes: vec_s(&["companion-bridge"]),
+            capabilities: vec_s(&[
+                "quest-dialogue-bridge",
+                "open-practice",
+                "diagnostic-feedback",
+                "tier3-structure-suggestions",
+            ]),
+            upstream_url: s("https://github.com/ggml-org/llama.cpp"),
+            category: s("indexing-voice"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".gguf", ".json"]),
+            ..ToolPluginManifest::default()
+        },
+        ToolPluginManifest {
+            id: s("org.anamnesis.network.freenet"),
+            name: s("Freenet Community Backbone"),
+            tool_app: s("freenet-core"),
+            udc_code: s("004.7"),
+            license: s("MIT / Apache-2.0"),
+            description: s("Managed local Freenet node for decentralized feeds, Language & Bridge Packs, Loci World Packs, session rendezvous, and the Dynamic Smart Seed Bank. Falls back gracefully to a local contract mirror & direct P2P when offline."),
+            modes: vec_s(&["companion-bridge"]),
+            capabilities: vec_s(&[
+                "freenet-node",
+                "pack-sync",
+                "feed-contracts",
+                "session-rendezvous",
+                "smart-seed-bank",
+            ]),
+            upstream_url: s("https://freenet.org/"),
+            category: s("indexing-voice"),
+            vr_strategy: s("native-vr-workbench"),
+            handoff_formats: vec_s(&[".json", ".wasm"]),
+            preferred: true,
             ..ToolPluginManifest::default()
         },
     ]

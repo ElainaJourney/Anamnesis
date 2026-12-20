@@ -2803,25 +2803,70 @@
   // 4. Wistia Media Resolution & Direct MP4 / ZIP Downloads
   // ===========================================================================
 
+  async function blobToDataUrl(blob) {
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const chunkSize = 0x8000;
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    const mime = (blob && blob.type) || 'application/octet-stream';
+    return 'data:' + mime + ';base64,' + btoa(chunks.join(''));
+  }
+
+  function downloadWithOptions(ext, opts) {
+    if (Spec && Spec.isBrowserPromiseApi) {
+      return ext.downloads.download(opts);
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        const maybePromise = ext.downloads.download(opts, (downloadId) => {
+          if (ext.runtime && ext.runtime.lastError) {
+            reject(new Error(ext.runtime.lastError.message));
+          } else {
+            resolve(downloadId);
+          }
+        });
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(resolve, reject);
+        }
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
   async function triggerBrowserDownload(blob, filename) {
     const ext = Spec.extApi;
     if (!ext || !ext.downloads || !ext.downloads.download) {
       throw new Error('Downloads API unavailable');
     }
-    const url = URL.createObjectURL(blob);
-    try {
-      const downloadId = await ext.downloads.download({
-        url: url,
-        filename: filename,
-        conflictAction: 'overwrite',
-        saveAs: false
-      });
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      return downloadId;
-    } catch (err) {
-      URL.revokeObjectURL(url);
-      throw err;
+    const hasObjectUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
+    if (hasObjectUrl) {
+      const url = URL.createObjectURL(blob);
+      try {
+        const downloadId = await downloadWithOptions(ext, {
+          url: url,
+          filename: filename,
+          conflictAction: 'overwrite',
+          saveAs: false
+        });
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        return downloadId;
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        throw err;
+      }
     }
+    // Chromium MV3 Service Workers do not expose URL.createObjectURL(); use a base64 data URL.
+    const dataUrl = await blobToDataUrl(blob);
+    return downloadWithOptions(ext, {
+      url: dataUrl,
+      filename: filename,
+      conflictAction: 'overwrite',
+      saveAs: false
+    });
   }
 
   /**
@@ -2918,7 +2963,7 @@
     const cleanFilename = String(filename || 'video.mp4')
       .replace(/^\/+/, '')
       .replace(/[<>:"|?*\x00-\x1f]/g, '_');
-    return ext.downloads.download({
+    return downloadWithOptions(ext, {
       url: url,
       filename: cleanFilename,
       conflictAction: 'overwrite',
@@ -3445,18 +3490,29 @@
    * events. Writing a distinct, extension-owned file is safe — only this extension writes it —
    * and the Desktop App later folds it into the canonical log via `append_events` and deletes it.
    */
-  async function writeEventsJsonlToArchiveDisk() {
+  async function writeEventsJsonlToArchiveDisk(opts) {
+    const options = opts || {};
+    const pendingOnly = Boolean(options.pendingOnly);
     const settings = await Spec.getSettings();
     const archiveFolder = Spec.sanitizeArchiveFolder(settings.archiveFolder);
-    const allEvents = await idbGetAll(STORE_EVENTS);
-    const jsonl = Events.serializeEventsJsonl(allEvents);
+    const sourceEvents = pendingOnly
+      ? await idbGetPendingEvents()
+      : await idbGetAll(STORE_EVENTS);
+    if (pendingOnly && sourceEvents.length === 0) {
+      return { ok: true, skipped: true, filename: '', count: 0 };
+    }
+    const jsonl = Events.serializeEventsJsonl(sourceEvents);
     const filename = archiveFolder + '/state/events.extension.jsonl';
     const blob = new Blob([jsonl], { type: 'application/x-ndjson;charset=utf-8' });
     await triggerBrowserDownload(blob, filename);
-    return { ok: true, filename: filename, count: allEvents.length };
+    return { ok: true, filename: filename, count: sourceEvents.length };
   }
 
-  /** Debounce writing the extension's `events.extension.jsonl` outbox so rapid bursts only write once. */
+  /**
+   * Debounce writing the extension's `events.extension.jsonl` outbox so rapid bursts only write once.
+   * When the live Desktop bridge already ACKed all queued events (`pending === 0`), we skip the
+   * browser download completely to avoid unnecessary file churn and Downloads-history clutter.
+   */
   function scheduleDiskEventsMirror() {
     if (diskEventsWriteTimer) clearTimeout(diskEventsWriteTimer);
     diskEventsWriteTimer = setTimeout(async () => {
@@ -3464,8 +3520,10 @@
       try {
         const settings = await Spec.getSettings();
         if (settings.syncEventsToDiskFile) {
-          await writeEventsJsonlToArchiveDisk();
-          scheduleDesktopInboxRelay();
+          const res = await writeEventsJsonlToArchiveDisk({ pendingOnly: true });
+          if (res && !res.skipped) {
+            scheduleDesktopInboxRelay();
+          }
         }
       } catch (_) {
         // Non-fatal: IndexedDB event log remains source of truth

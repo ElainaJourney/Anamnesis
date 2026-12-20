@@ -13,12 +13,17 @@
    */
   import { onMount } from 'svelte';
   import {
+    addCustomFlashcard,
+    extractPdfWorksheetExercises,
     getCourse,
     getCourseProgress,
     getLessonMarkdown,
     getLessonQuizzes,
+    getLibraryAnalysis,
     getUdcWings,
     recordEvent,
+    recordWatchedVideoSeed,
+    refreshLibraryAnalysis,
     resolveAssetPath,
     searchUdc,
     setCourseUdc,
@@ -29,6 +34,7 @@
     extractRelativeImagePaths,
     renderLessonMarkdown
   } from './markdown.js';
+  import LibraryInsightsView from './LibraryInsightsView.svelte';
   import LociAtlas2D from './LociAtlas2D.svelte';
   import QuizPlayer from './QuizPlayer.svelte';
 
@@ -49,6 +55,7 @@
   let activeLesson = $state(null);
 
   let videoUrl = $state('');
+  let activeVideoRelPath = $state('');
   let captionUrl = $state('');
   let videoEl = $state(null);
   let playbackRate = $state(1.0);
@@ -68,7 +75,18 @@
   let quizSectionEl = $state(null);
 
   // Open UDC (Universal Decimal Classification) Library Shelf filtering & picker state
-  let libraryViewMode = $state('atlas'); // 'atlas' | 'list'
+  let libraryViewMode = $state('atlas'); // 'atlas' | 'list' | 'insights'
+  let libraryAnalysis = $state(null);
+  let analysisRefreshing = $state(false);
+  let analysisError = $state('');
+
+  // Inline PDF Worksheet Drill state
+  let worksheetDrill = $state(null); // { title, relativePath, totalExercises, solvedExercises, exercises }
+  let worksheetLoading = $state(false);
+  let worksheetError = $state('');
+  let worksheetAnswers = $state({}); // { [exId]: string }
+  let worksheetChecked = $state(false);
+  let worksheetFlashcardNotice = $state('');
   let udcWings = $state([]);
   let activeWingCode = $state(''); // '' = All Wings, or '0'..'9'
   let editingUdcCourse = $state(null);
@@ -78,14 +96,231 @@
   let udcCustomLabel = $state('');
   let udcError = $state('');
 
+  const CEFR_ORDER = { A1: 0, A2: 1, B1: 2, B2: 3, C1: 4, C2: 5 };
+
+  function cefrOrderOf(levelStr) {
+    if (!levelStr) return 99;
+    const key = String(levelStr).trim().toUpperCase();
+    return Object.prototype.hasOwnProperty.call(CEFR_ORDER, key) ? CEFR_ORDER[key] : 99;
+  }
+
+  const analysisByCourseId = $derived.by(() => {
+    const map = new Map();
+    for (const ac of (libraryAnalysis && libraryAnalysis.courses) || []) {
+      map.set(ac.courseId, ac);
+    }
+    return map;
+  });
+
+  const orderedCourses = $derived.by(() => {
+    if (analysisByCourseId.size === 0) return courses;
+    // Build a stable anchor title per series (non-primer member at lowest series position)
+    // so multi-part series stay contiguous while primers always sort first in their level band.
+    const seriesAnchor = new Map();
+    for (const c of courses) {
+      const ac = analysisByCourseId.get(c.id);
+      if (!ac || !ac.seriesKey || ac.isPrimer) continue;
+      const cur = seriesAnchor.get(ac.seriesKey);
+      const pos = ac.seriesPosition ?? 99;
+      if (!cur || pos < cur.pos) {
+        seriesAnchor.set(ac.seriesKey, { pos, title: String(c.title || '').toLowerCase() });
+      }
+    }
+    return [...courses].sort((a, b) => {
+      const aa = analysisByCourseId.get(a.id);
+      const ab = analysisByCourseId.get(b.id);
+      const lvlA = cefrOrderOf((aa && (aa.cefrLevel || aa.inferredLevel)) || '');
+      const lvlB = cefrOrderOf((ab && (ab.cefrLevel || ab.inferredLevel)) || '');
+      if (lvlA !== lvlB) return lvlA - lvlB;
+      const pA = aa && aa.isPrimer ? 0 : 1;
+      const pB = ab && ab.isPrimer ? 0 : 1;
+      if (pA !== pB) return pA - pB;
+      const anchorA =
+        (aa && aa.seriesKey && seriesAnchor.get(aa.seriesKey)?.title) ||
+        String(a.title || '').toLowerCase();
+      const anchorB =
+        (ab && ab.seriesKey && seriesAnchor.get(ab.seriesKey)?.title) ||
+        String(b.title || '').toLowerCase();
+      if (anchorA !== anchorB) return anchorA.localeCompare(anchorB);
+      const posA = (aa && aa.seriesPosition) ?? 999;
+      const posB = (ab && ab.seriesPosition) ?? 999;
+      if (posA !== posB) return posA - posB;
+      return String(a.title || '').toLowerCase().localeCompare(String(b.title || '').toLowerCase());
+    });
+  });
+
   const filteredCourses = $derived.by(() => {
-    if (!activeWingCode) return courses;
-    return courses.filter((c) => c.classification && String(c.classification.code || '').startsWith(activeWingCode));
+    if (!activeWingCode) return orderedCourses;
+    return orderedCourses.filter(
+      (c) => c.classification && String(c.classification.code || '').startsWith(activeWingCode)
+    );
+  });
+
+  const activeLessonBookPages = $derived.by(() => {
+    if (!libraryAnalysis || !selectedCourse || !activeMod || !activeLesson) return [];
+    return (libraryAnalysis.lessonBookPages || []).filter(
+      (bp) =>
+        bp.courseId === selectedCourse.id &&
+        bp.moduleId === activeMod.id &&
+        bp.lessonId === activeLesson.id
+    );
+  });
+
+  const activeLessonRelated = $derived.by(() => {
+    if (!libraryAnalysis || !selectedCourse || !activeMod || !activeLesson) return [];
+    const matches = [];
+    for (const o of libraryAnalysis.lessonOverlaps || []) {
+      if (
+        o.courseAId === selectedCourse.id &&
+        o.moduleAId === activeMod.id &&
+        o.lessonAId === activeLesson.id
+      ) {
+        matches.push({
+          score: o.score,
+          courseId: o.courseBId,
+          courseTitle: o.courseBTitle,
+          moduleId: o.moduleBId,
+          lessonId: o.lessonBId,
+          lessonTitle: o.lessonBTitle
+        });
+      } else if (
+        o.courseBId === selectedCourse.id &&
+        o.moduleBId === activeMod.id &&
+        o.lessonBId === activeLesson.id
+      ) {
+        matches.push({
+          score: o.score,
+          courseId: o.courseAId,
+          courseTitle: o.courseATitle,
+          moduleId: o.moduleAId,
+          lessonId: o.lessonAId,
+          lessonTitle: o.lessonATitle
+        });
+      }
+      if (matches.length >= 4) break;
+    }
+    return matches;
   });
 
   onMount(async () => {
-    udcWings = await getUdcWings().catch(() => []);
+    const [wings, analysis] = await Promise.all([
+      getUdcWings().catch(() => []),
+      getLibraryAnalysis().catch(() => null)
+    ]);
+    udcWings = wings;
+    libraryAnalysis = analysis;
   });
+
+  async function handleRefreshAnalysis() {
+    analysisRefreshing = true;
+    analysisError = '';
+    try {
+      libraryAnalysis = await refreshLibraryAnalysis();
+    } catch (err) {
+      analysisError = String(err || 'Could not refresh library analysis.');
+    } finally {
+      analysisRefreshing = false;
+    }
+  }
+
+  function formatPageRanges(ranges) {
+    if (!ranges || ranges.length === 0) return '';
+    return ranges
+      .map((r) => (r.start === r.end ? `p. ${r.start}` : `pp. ${r.start}–${r.end}`))
+      .join(', ');
+  }
+
+  async function openBookAtRange(entry) {
+    if (!selectedCourse || !entry || !entry.bookFile) return;
+    const abs = await resolveAssetPath(selectedCourse.id, entry.bookFile).catch(() => '');
+    if (!abs) return;
+    const firstStart = (entry.pages && entry.pages[0] && entry.pages[0].start) || 1;
+    openPdfUrl = `${toMediaUrl(abs)}#page=${firstStart}`;
+  }
+
+  async function openWorksheetDrill(pdf) {
+    if (!selectedCourse || !pdf || !pdf.relativePath) return;
+    if (worksheetDrill && worksheetDrill.relativePath === pdf.relativePath) {
+      worksheetDrill = null;
+      return;
+    }
+    worksheetLoading = true;
+    worksheetError = '';
+    worksheetAnswers = {};
+    worksheetChecked = false;
+    worksheetFlashcardNotice = '';
+    try {
+      const res = await extractPdfWorksheetExercises(selectedCourse.id, pdf.relativePath);
+      worksheetDrill = {
+        title: pdf.title,
+        relativePath: pdf.relativePath,
+        totalExercises: res.totalExercises || 0,
+        solvedExercises: res.solvedExercises || 0,
+        exercises: res.exercises || []
+      };
+    } catch (err) {
+      worksheetError = String(err || 'Could not extract exercises from this PDF.');
+      worksheetDrill = null;
+    } finally {
+      worksheetLoading = false;
+    }
+  }
+
+  function normalizeWsAnswer(val) {
+    return String(val || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[.,!?;:"'()]/g, '')
+      .replace(/\s+/g, ' ');
+  }
+
+  function expectedAnswersOf(ex) {
+    if (!ex || !ex.answer) return [];
+    const out = [];
+    if (Array.isArray(ex.answer.correct)) out.push(...ex.answer.correct);
+    if (Array.isArray(ex.answer.blanks) && ex.answer.blanks.length > 0) {
+      out.push(ex.answer.blanks.join(' '));
+    }
+    if (Array.isArray(ex.answer.accept)) out.push(...ex.answer.accept);
+    if (typeof ex.answer.fullSolution === 'string' && ex.answer.fullSolution.trim()) {
+      out.push(ex.answer.fullSolution);
+    }
+    return [...new Set(out.map((s) => String(s || '').trim()).filter(Boolean))];
+  }
+
+  function isWorksheetItemCorrect(ex) {
+    const user = normalizeWsAnswer(worksheetAnswers[ex.id]);
+    if (!user) return false;
+    return expectedAnswersOf(ex).some((cand) => normalizeWsAnswer(cand) === user);
+  }
+
+  async function checkWorksheetAnswers() {
+    if (!worksheetDrill || !selectedCourse || !activeMod || !activeLesson) return;
+    worksheetChecked = true;
+    const total = worksheetDrill.exercises.length;
+    if (total === 0) return;
+    const correctCount = worksheetDrill.exercises.filter((ex) => isWorksheetItemCorrect(ex)).length;
+    const pct = Math.round((correctCount / total) * 100);
+    await recordEvent({
+      id: '',
+      timestamp: '',
+      client: 'anamnesis-desktop',
+      verb: 'attempted',
+      modality: 'reading',
+      target: {
+        courseId: selectedCourse.id,
+        lessonId: `${activeMod.id}/${activeLesson.id}`,
+        itemId: worksheetDrill.relativePath,
+        platform: 'pdf-worksheet',
+        title: `Worksheet: ${worksheetDrill.title}`
+      },
+      evaluations: [],
+      result: { score: pct, correct: correctCount, total },
+      dedupeKey: `ws_drill:${selectedCourse.id}/${worksheetDrill.relativePath}:${new Date().toISOString().slice(0, 16)}`
+    }).catch(() => {});
+    statusBanner = `Checked worksheet "${worksheetDrill.title}": ${correctCount}/${total} (${pct}%)`;
+    onRefresh();
+  }
 
   async function openUdcPicker(course, event) {
     if (event) event.stopPropagation();
@@ -130,12 +365,22 @@
 
   const completedTokenSet = $derived(new Set(courseProgress.completedLessons || []));
 
-  // Flattened lesson list for Previous / Next navigation
-  const flatLessons = $derived.by(() => {
+  function activeLessonsOf(mod) {
+    return ((mod && mod.lessons) || []).filter((l) => l && l.status !== 'removed');
+  }
+
+  const visibleModules = $derived.by(() => {
     if (!selectedCourse || !selectedCourse.modules) return [];
+    return selectedCourse.modules.filter(
+      (mod) => activeLessonsOf(mod).length > 0 || (mod.lessons || []).length === 0
+    );
+  });
+
+  // Flattened lesson list for Previous / Next navigation (excludes tombstoned lessons)
+  const flatLessons = $derived.by(() => {
     const list = [];
-    for (const mod of selectedCourse.modules) {
-      for (const lesson of mod.lessons || []) {
+    for (const mod of visibleModules) {
+      for (const lesson of activeLessonsOf(mod)) {
         list.push({ mod, lesson });
       }
     }
@@ -192,13 +437,21 @@
     selectedCourse = manifest;
     courseProgress = prog;
 
-    // Jump straight to target lesson (from "Continue Learning") or first lesson
-    let chosenMod = manifest.modules && manifest.modules[0];
-    let chosenLesson = chosenMod && chosenMod.lessons && chosenMod.lessons[0];
+    // Jump straight to target lesson (from "Continue Learning") or first active lesson
+    let chosenMod = null;
+    let chosenLesson = null;
+    for (const mod of manifest.modules || []) {
+      const firstActive = activeLessonsOf(mod)[0];
+      if (firstActive) {
+        chosenMod = mod;
+        chosenLesson = firstActive;
+        break;
+      }
+    }
 
     if (targetModuleId && targetLessonId && manifest.modules) {
       const m = manifest.modules.find((mod) => mod.id === targetModuleId);
-      const l = m && (m.lessons || []).find((les) => les.id === targetLessonId);
+      const l = m && activeLessonsOf(m).find((les) => les.id === targetLessonId);
       if (m && l) {
         chosenMod = m;
         chosenLesson = l;
@@ -237,6 +490,7 @@
     activeMod = mod;
     activeLesson = lesson;
     videoUrl = '';
+    activeVideoRelPath = '';
     captionUrl = '';
     resumeHint = '';
     lastSavedSecond = 0;
@@ -249,6 +503,11 @@
     activeQuizIndex = 0;
     quizExpanded = true;
     statusBanner = '';
+    worksheetDrill = null;
+    worksheetError = '';
+    worksheetAnswers = {};
+    worksheetChecked = false;
+    worksheetFlashcardNotice = '';
 
     const courseId = selectedCourse.id;
     const base = `${mod.id}/${lesson.id}`;
@@ -271,7 +530,7 @@
 
     // Helper: resolve a manifest file hint (whether lesson-relative OR course-relative)
     // AND fall back to direct disk-first Filesystem-as-Database discovery!
-    async function resolveLessonFile(fileHint, fallbackNames = []) {
+    async function resolveLessonFileWithRel(fileHint, fallbackNames = []) {
       const candidates = [];
       if (fileHint) {
         const cleanHint = String(fileHint).replace(/^\/+/, '');
@@ -286,23 +545,28 @@
       for (const rel of candidates) {
         if (!rel) continue;
         const abs = await resolveAssetPath(courseId, rel).catch(() => '');
-        if (abs) return abs;
+        if (abs) return { abs, rel };
       }
-      return '';
+      return { abs: '', rel: '' };
+    }
+
+    async function resolveLessonFile(fileHint, fallbackNames = []) {
+      return (await resolveLessonFileWithRel(fileHint, fallbackNames)).abs;
     }
 
     // 1. Video & captions (disk-first fallback so videos ALWAYS play even if course.json is stale!)
     const vid =
       assets.find((a) => a.type === 'video' && a.status === 'archived' && a.file) ||
       assets.find((a) => a.type === 'video' && a.file);
-    const vidAbs = await resolveLessonFile(vid ? vid.file : '', [
+    const vidRes = await resolveLessonFileWithRel(vid ? vid.file : '', [
       'video.mp4',
       'video.webm',
       'video.m4v',
       'lesson.mp4'
     ]);
-    if (vidAbs) {
-      videoUrl = toMediaUrl(vidAbs);
+    if (vidRes.abs) {
+      videoUrl = toMediaUrl(vidRes.abs);
+      activeVideoRelPath = vidRes.rel;
     }
 
     const cap =
@@ -327,9 +591,14 @@
     for (const p of pdfAssets) {
       const abs = p.file ? await resolveLessonFile(p.file, []) : '';
       if (abs) {
+        const cleanHint = String(p.file).replace(/^\/+/, '');
+        const relPath = cleanHint.includes('/')
+          ? cleanHint
+          : normalizeRelativeFromLesson(base, cleanHint);
         resolvedPdfs.push({
           title: p.file.split('/').pop() || 'Worksheet.pdf',
           url: toMediaUrl(abs),
+          relativePath: relPath,
           externalUrl: p.externalUrl || ''
         });
       } else if (p.externalUrl) {
@@ -460,6 +729,14 @@
     if (duration > 0) {
       await saveVideoPosition(duration, true);
     }
+    if (activeVideoRelPath) {
+      recordWatchedVideoSeed({
+        courseId: selectedCourse.id,
+        courseTitle: selectedCourse.title,
+        relativeVideoPath: activeVideoRelPath,
+        lessonTitle: activeLesson.title
+      }).catch(() => {});
+    }
     if (!isLessonCompleted(activeMod, activeLesson)) {
       await markLessonComplete(true);
     }
@@ -492,6 +769,16 @@
       const maxT = Number.isFinite(videoEl.duration) ? videoEl.duration : Infinity;
       videoEl.currentTime = Math.min(maxT, (videoEl.currentTime || 0) + 10);
     }
+  }
+
+  /** Svelte action attaching delegated link click handling without triggering a11y warnings on static containers. */
+  function delegateNotesClicks(node) {
+    node.addEventListener('click', handleNotesClick);
+    return {
+      destroy() {
+        node.removeEventListener('click', handleNotesClick);
+      }
+    };
   }
 
   /**
@@ -631,6 +918,13 @@
       >
         ☰ Shelf List
       </button>
+      <button
+        type="button"
+        class={libraryViewMode === 'insights' ? 'small' : 'secondary small'}
+        onclick={() => (libraryViewMode = 'insights')}
+      >
+        ◈ Library Insights
+      </button>
       <button class="secondary small" onclick={onRefresh}>Refresh Shelves</button>
     </div>
   </div>
@@ -748,9 +1042,17 @@
       </div>
     {/if}
 
-    {#if libraryViewMode === 'atlas'}
+    {#if libraryViewMode === 'insights'}
+      <LibraryInsightsView
+        analysis={libraryAnalysis}
+        refreshing={analysisRefreshing}
+        error={analysisError}
+        onRefreshAnalysis={handleRefreshAnalysis}
+        onOpenLesson={(cId, mId, lId) => openCourse(cId, mId, lId)}
+      />
+    {:else if libraryViewMode === 'atlas'}
       <LociAtlas2D
-        {courses}
+        courses={orderedCourses}
         {filteredCourses}
         {udcWings}
         {activeWingCode}
@@ -765,6 +1067,7 @@
         {#each filteredCourses as c}
           {@const done = Math.min(c.lessonsCount, courseCompletedCount(c.id))}
           {@const pct = c.lessonsCount > 0 ? Math.round((done / c.lessonsCount) * 100) : 0}
+          {@const ac = analysisByCourseId.get(c.id)}
           <div class="course-card-wrap">
             <button class="course-card" onclick={() => openCourse(c.id)}>
               {#if c.logoPath}
@@ -772,6 +1075,21 @@
               {/if}
               <div class="course-title">{c.title}</div>
               <div class="muted">{c.modulesCount} modules · {c.lessonsCount} lessons</div>
+              {#if ac && (ac.isPrimer || ac.cefrLevel || ac.inferredLevel || (ac.seriesPosition && ac.seriesSize))}
+                <div class="udc-badge-row">
+                  {#if ac.isPrimer}
+                    <span class="badge ok">Primer · Start Here</span>
+                  {/if}
+                  {#if ac.cefrLevel}
+                    <span class="badge">{ac.cefrLevel}</span>
+                  {:else if ac.inferredLevel}
+                    <span class="badge">~{ac.inferredLevel}</span>
+                  {/if}
+                  {#if ac.seriesPosition && ac.seriesSize}
+                    <span class="badge">Step {ac.seriesPosition} of {ac.seriesSize}</span>
+                  {/if}
+                </div>
+              {/if}
               {#if c.classification}
                 <div class="udc-badge-row">
                   <span class="udc-badge">
@@ -838,14 +1156,15 @@
 
   <div class="player-layout">
     <aside class="sidebar">
-      {#each selectedCourse.modules || [] as mod}
-        {@const modDone = (mod.lessons || []).filter((l) => isLessonCompleted(mod, l)).length}
+      {#each visibleModules as mod}
+        {@const modLessons = activeLessonsOf(mod)}
+        {@const modDone = modLessons.filter((l) => isLessonCompleted(mod, l)).length}
         <details class="mod-box" open>
           <summary>
             <span>{mod.title}</span>
-            <span class="mod-count">{modDone}/{(mod.lessons || []).length}</span>
+            <span class="mod-count">{modDone}/{modLessons.length}</span>
           </summary>
-          {#each mod.lessons || [] as lesson}
+          {#each modLessons as lesson}
             {@const done = isLessonCompleted(mod, lesson)}
             <button
               class="lesson-row"
@@ -874,6 +1193,43 @@
             <span class="badge ok">{resumeHint}</span>
           {/if}
         </div>
+
+        {#if activeLessonBookPages.length > 0 || activeLessonRelated.length > 0}
+          <div class="card context-links-card">
+            {#if activeLessonBookPages.length > 0}
+              <div class="ctx-row">
+                <span class="ctx-label">Workbook Pages</span>
+                <div class="ctx-chips">
+                  {#each activeLessonBookPages as bp}
+                    <button
+                      type="button"
+                      class="secondary small"
+                      onclick={() => openBookAtRange(bp)}
+                    >
+                      📖 {bp.bookFile.split('/').pop()} · {formatPageRanges(bp.pages)}
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+            {#if activeLessonRelated.length > 0}
+              <div class="ctx-row">
+                <span class="ctx-label">Related Lessons</span>
+                <div class="ctx-chips">
+                  {#each activeLessonRelated as rel}
+                    <button
+                      type="button"
+                      class="secondary small"
+                      onclick={() => openCourse(rel.courseId, rel.moduleId, rel.lessonId)}
+                    >
+                      ↔ {rel.courseTitle}: {rel.lessonTitle} <span class="muted">({rel.score})</span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         {#if videoUrl}
           <div class="card">
@@ -928,17 +1284,35 @@
               <div class="pdf-pills">
                 {#each lessonPdfs as pdf}
                   {#if pdf.url}
-                    <button
-                      type="button"
-                      class="small"
-                      class:secondary={openPdfUrl !== pdf.url}
-                      onclick={() => (openPdfUrl = openPdfUrl === pdf.url ? '' : pdf.url)}
-                    >
-                      📄 {pdf.title}
-                    </button>
+                    <div class="pdf-pill-group">
+                      <button
+                        type="button"
+                        class="small"
+                        class:secondary={openPdfUrl !== pdf.url && !openPdfUrl.startsWith(pdf.url + '#')}
+                        onclick={() => (openPdfUrl = openPdfUrl === pdf.url || openPdfUrl.startsWith(pdf.url + '#') ? '' : pdf.url)}
+                      >
+                        📄 {pdf.title}
+                      </button>
+                      {#if pdf.relativePath}
+                        <button
+                          type="button"
+                          class="small"
+                          class:secondary={!(worksheetDrill && worksheetDrill.relativePath === pdf.relativePath)}
+                          onclick={() => openWorksheetDrill(pdf)}
+                          title="Extract and practice solved exercises from this PDF"
+                        >
+                          ✎ Practice
+                        </button>
+                      {/if}
+                    </div>
                   {:else if pdf.externalUrl}
-                    <a href={pdf.externalUrl} target="_blank" rel="noopener noreferrer">
-                      <button type="button" class="secondary small">🔗 {pdf.title} ↗</button>
+                    <a
+                      class="pdf-ext-pill"
+                      href={pdf.externalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      🔗 {pdf.title} ↗
                     </a>
                   {/if}
                 {/each}
@@ -952,19 +1326,131 @@
             {#if openPdfUrl}
               <iframe class="pdf-frame" src={openPdfUrl} title="Lesson PDF Worksheet"></iframe>
             {/if}
+            {#if worksheetLoading}
+              <p class="muted ws-status">Extracting solvable exercises from PDF…</p>
+            {/if}
+            {#if worksheetError}
+              <p class="ws-error">{worksheetError}</p>
+            {/if}
+            {#if worksheetDrill}
+              <div class="ws-drill-card">
+                <div class="ws-drill-head">
+                  <div>
+                    <strong>Interactive Worksheet Drill: {worksheetDrill.title}</strong>
+                    <div class="muted ws-sub">
+                      {worksheetDrill.exercises.length} playable items from {worksheetDrill.solvedExercises}/{worksheetDrill.totalExercises} matched exercises (origin: tier1)
+                    </div>
+                  </div>
+                  <button type="button" class="secondary small" onclick={() => (worksheetDrill = null)}>
+                    Close Drill
+                  </button>
+                </div>
+
+                {#if worksheetDrill.exercises.length === 0}
+                  <p class="muted ws-status">
+                    No 1-to-1 solved exercises were detected in this PDF (it may be a vocab list, handout, or scanned image PDF).
+                  </p>
+                {:else}
+                  <div class="ws-items">
+                    {#each worksheetDrill.exercises.slice(0, 30) as ex, idx}
+                      {@const expected = expectedAnswersOf(ex)}
+                      {@const ok = worksheetChecked && isWorksheetItemCorrect(ex)}
+                      {@const bad = worksheetChecked && !ok}
+                      <div class="ws-item" class:ws-ok={ok} class:ws-bad={bad}>
+                        <div class="ws-prompt">
+                          <span class="badge">{idx + 1} · {ex.kind}</span>
+                          <span>{ex.prompt}</span>
+                        </div>
+                        {#if ex.kind === 'choice.single' && ex.payload && Array.isArray(ex.payload.options)}
+                          <div class="ws-choices">
+                            {#each ex.payload.options as opt}
+                              <button
+                                type="button"
+                                class="small"
+                                class:secondary={worksheetAnswers[ex.id] !== opt}
+                                onclick={() => {
+                                  worksheetAnswers = { ...worksheetAnswers, [ex.id]: opt };
+                                }}
+                              >
+                                {opt}
+                              </button>
+                            {/each}
+                          </div>
+                        {:else}
+                          <input
+                            type="text"
+                            class="ws-input"
+                            placeholder={ex.kind === 'cloze' ? 'Fill in the blank(s)…' : 'Type your answer…'}
+                            value={worksheetAnswers[ex.id] || ''}
+                            oninput={(e) => {
+                              worksheetAnswers = { ...worksheetAnswers, [ex.id]: e.currentTarget.value };
+                            }}
+                          />
+                        {/if}
+                        {#if worksheetChecked}
+                          <div class="ws-feedback">
+                            {#if ok}
+                              <span class="ws-ok-text">✓ Correct</span>
+                            {:else}
+                              <span class="ws-bad-text">✗ Answer: {expected[0] || '—'}</span>
+                            {/if}
+                          </div>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                  <div class="ws-actions">
+                    <button type="button" onclick={checkWorksheetAnswers}>Check Answers</button>
+                    {#if worksheetChecked}
+                      {@const missedWs = worksheetDrill.exercises
+                        .slice(0, 30)
+                        .filter((ex) => !isWorksheetItemCorrect(ex) && expectedAnswersOf(ex).length > 0)}
+                      {#if missedWs.length > 0}
+                        <button
+                          type="button"
+                          class="secondary small"
+                          onclick={async () => {
+                            const deck = `${selectedCourse.title || selectedCourse.id} — Review`;
+                            for (const ex of missedWs) {
+                              await addCustomFlashcard(
+                                deck,
+                                ex.prompt,
+                                expectedAnswersOf(ex)[0],
+                                worksheetDrill.title || ''
+                              ).catch(() => {});
+                            }
+                            worksheetFlashcardNotice = `Saved ${missedWs.length} missed item(s) to "${deck}"!`;
+                          }}
+                        >
+                          + Save {missedWs.length} Missed to Flashcards
+                        </button>
+                      {/if}
+                    {/if}
+                    <button
+                      type="button"
+                      class="secondary small"
+                      onclick={() => {
+                        worksheetAnswers = {};
+                        worksheetChecked = false;
+                        worksheetFlashcardNotice = '';
+                      }}
+                    >
+                      Reset
+                    </button>
+                  </div>
+                  {#if worksheetFlashcardNotice}
+                    <p class="muted ws-status" style="color: var(--ok, #22c55e);">{worksheetFlashcardNotice}</p>
+                  {/if}
+                {/if}
+              </div>
+            {/if}
           </div>
         {/if}
 
         {#if renderedNotesHtml}
           <div class="card">
             <h3>Lesson Notes</h3>
-            <div
-              class="notes-md"
-              role="region"
-              aria-label="Lesson Notes"
-              onclick={handleNotesClick}
-              onkeydown={() => {}}
-            >
+            <div class="notes-md" use:delegateNotesClicks>
               {@html renderedNotesHtml}
             </div>
           </div>
@@ -1003,6 +1489,7 @@
               <QuizPlayer
                 quiz={activeQuizEntry.quiz}
                 courseId={selectedCourse.id}
+                courseTitle={selectedCourse.title}
                 lessonId={`${activeMod.id}/${activeLesson.id}`}
                 platform={selectedCourse.sourcePlatform || 'local'}
                 onCompleted={handleQuizCompleted}
@@ -1084,6 +1571,136 @@
 
   .companion-strip {
     border-left: 3px solid var(--pink);
+  }
+
+  .context-links-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    border-left: 3px solid var(--cyan);
+  }
+
+  .ctx-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .ctx-label {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    font-weight: 800;
+    color: var(--cyan);
+  }
+
+  .ctx-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+
+  .pdf-pill-group {
+    display: inline-flex;
+    gap: 0.25rem;
+    align-items: center;
+  }
+
+  .ws-status,
+  .ws-sub {
+    font-size: 0.84rem;
+    margin: 0.5rem 0 0 0;
+  }
+
+  .ws-error {
+    color: var(--err);
+    margin: 0.5rem 0 0 0;
+  }
+
+  .ws-drill-card {
+    margin-top: 0.9rem;
+    padding: 0.9rem;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .ws-drill-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .ws-items {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .ws-item {
+    padding: 0.65rem 0.75rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .ws-item.ws-ok {
+    border-color: rgba(46, 224, 152, 0.55);
+  }
+
+  .ws-item.ws-bad {
+    border-color: rgba(255, 107, 157, 0.55);
+  }
+
+  .ws-prompt {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: center;
+    white-space: pre-wrap;
+    font-size: 0.92rem;
+  }
+
+  .ws-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+
+  .ws-input {
+    width: 100%;
+    max-width: 460px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.42rem 0.65rem;
+    font-size: 0.9rem;
+  }
+
+  .ws-feedback {
+    font-size: 0.84rem;
+    font-weight: 700;
+  }
+
+  .ws-ok-text {
+    color: var(--ok);
+  }
+
+  .ws-bad-text {
+    color: var(--err);
+  }
+
+  .ws-actions {
+    margin-top: 0.85rem;
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
   }
 
   .course-grid {
@@ -1345,6 +1962,28 @@
     display: flex;
     gap: 0.45rem;
     flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .pdf-ext-pill {
+    display: inline-flex;
+    align-items: center;
+    background: var(--hover);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 0.36rem 0.76rem;
+    font-size: 0.8rem;
+    font-weight: 650;
+    border-radius: 7px;
+    text-decoration: none;
+    transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .pdf-ext-pill:hover {
+    border-color: var(--border-glow);
+    background: rgba(23, 232, 226, 0.1);
+    box-shadow: 0 0 12px rgba(23, 232, 226, 0.14);
+    text-decoration: none;
   }
 
   .pdf-frame {

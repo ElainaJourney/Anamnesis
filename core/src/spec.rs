@@ -70,6 +70,13 @@ pub struct CourseLesson {
     pub assets: Vec<LessonAsset>,
 }
 
+impl CourseLesson {
+    /// True when this lesson was tombstoned (`status == "removed"`).
+    pub fn is_removed(&self) -> bool {
+        self.status.eq_ignore_ascii_case("removed")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LessonAsset {
@@ -278,7 +285,16 @@ pub fn list_course_summaries(archive_root: &Path) -> Result<Vec<CourseSummary>, 
         .into_iter()
         .map(|m| {
             let folder = archive_root.join("courses").join(&m.id);
-            let lessons_count = m.modules.iter().map(|mo| mo.lessons.len()).sum();
+            let lessons_count = m
+                .modules
+                .iter()
+                .map(|mo| mo.lessons.iter().filter(|l| !l.is_removed()).count())
+                .sum();
+            let modules_count = m
+                .modules
+                .iter()
+                .filter(|mo| mo.lessons.is_empty() || mo.lessons.iter().any(|l| !l.is_removed()))
+                .count();
             let logo_path = m
                 .assets
                 .iter()
@@ -314,7 +330,7 @@ pub fn list_course_summaries(archive_root: &Path) -> Result<Vec<CourseSummary>, 
                 subject: m.subject,
                 classification,
                 classification_auto_suggested,
-                modules_count: m.modules.len(),
+                modules_count,
                 lessons_count,
                 logo_path,
                 cover_path,
@@ -653,5 +669,47 @@ mod tests {
         let parsed = quizzes[0].quiz.as_ref().unwrap();
         assert_eq!(parsed.meta.title, "Noun Gender Check");
         assert_eq!(parsed.questions.len(), 1);
+    }
+
+    #[test]
+    fn list_course_summaries_excludes_removed_tombstone_lessons() {
+        let tmp = std::env::temp_dir().join(format!(
+            "anamnesis_tombstone_summary_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("courses/demo")).unwrap();
+        fs::write(
+            tmp.join("courses/demo/course.json"),
+            r#"{
+              "schemaVersion": 1,
+              "id": "demo",
+              "title": "Demo",
+              "modules": [
+                {
+                  "id": "m1",
+                  "title": "Active Module",
+                  "lessons": [
+                    { "id": "l1", "title": "Kept" },
+                    { "id": "l2", "title": "Dropped", "status": "removed" }
+                  ]
+                },
+                {
+                  "id": "m2",
+                  "title": "Tombstone-Only Module",
+                  "lessons": [
+                    { "id": "l3", "title": "Old", "status": "removed" }
+                  ]
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let summaries = list_course_summaries(&tmp).unwrap();
+        let _ = fs::remove_dir_all(&tmp);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].modules_count, 1);
+        assert_eq!(summaries[0].lessons_count, 1);
     }
 }

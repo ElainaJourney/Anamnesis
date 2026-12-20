@@ -22,14 +22,24 @@
 //!
 //! These are *candidates*, not facts: the score is a heuristic for ranking only.
 
+use crate::content::MediaClip;
+use crate::lang_pack::{load_language_pack_for_udc, VocabLevelEstimate};
 use crate::pdf::{extract_pages, extract_text};
 use crate::spec::{
     list_lesson_quizzes, load_classification_overrides, read_lesson_markdown, resolve_course_file,
     scan_courses,
 };
+use crate::vtt::{cues_to_media_clips, cues_to_transcript, parse_vtt_cues};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+
+/// Field weight multiplier for terms/bigrams appearing in lesson/module titles and headings.
+const HEADLINE_FIELD_WEIGHT: u32 = 12;
+/// Field weight multiplier for terms appearing in quiz prompts/options/titles.
+const QUIZ_FIELD_WEIGHT: u32 = 3;
+/// Maximum character length of a single unigram token (filters glued PDF table runs).
+const MAX_TOKEN_CHARS: usize = 28;
 
 /// A single archived course reduced to the metadata needed for overlap detection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,11 +57,27 @@ pub struct CourseCatalogEntry {
     pub udc_code: String,
     /// Label that belongs to `course.json`'s classification (empty when it has none).
     pub udc_label: String,
-    /// Normalized concept tags gathered from the course and its quizzes.
+    /// Normalized concept tags gathered from the course, quizzes, and language pack.
     pub concepts: Vec<String>,
     pub lesson_titles: Vec<String>,
-    /// Pre-tokenized meaningful words from every text source above.
+    /// Pre-tokenized meaningful words (and title bigrams) from every text source above.
     pub terms: Vec<String>,
+    /// Weighted term frequencies across the course (titles/headings boosted over body text).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub term_weights: HashMap<String, u32>,
+    /// Optional CEFR vocabulary + sentence-complexity estimate (for language courses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocab_estimate: Option<VocabLevelEstimate>,
+    /// Number of non-removed substantive (`"core"`) lessons in this course.
+    #[serde(default)]
+    pub core_lesson_count: usize,
+    /// Lowercase text (including raw markdown URLs) gathered from closing/handoff lessons.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outro_text: String,
+    /// True when a language course (`811.*`) has substantial prose (`>= 1000` chars) yet no
+    /// detectable target-language vocabulary density (e.g. an English-language grammar primer).
+    #[serde(default)]
+    pub base_language_primer_signal: bool,
 }
 
 /// Why two courses were linked. `detail` carries the shared prefix / tag / word.
@@ -94,11 +120,13 @@ const STOPWORDS: &[&str] = &[
     "dort", "dann", "wenn", "dass", "weil", "sich", "man", "jetzt", "immer", "wieder", "etwas",
     // generic file/format words
     "assets", "pdf", "page", "pages", "http", "https", "www", "com", "html", "file", "files",
+    "json", "vtt",
     // boilerplate lesson words (welcome / bonus / exam / practice template lessons)
-    "practice", "practise", "welcome", "speaking", "speak", "exercise", "exam", "exams",
-    "preparation", "dictation", "mock", "listening", "comprehension", "recap", "review",
+    "practice", "practise", "welcome", "speaking", "speak", "exercise", "exercises", "exam",
+    "exams", "preparation", "dictation", "mock", "listening", "comprehension", "recap", "review",
     "bonus", "drill", "drills", "solutions", "strategies", "worksheet", "worksheets",
     "audio", "video", "transcript", "transcripts", "captions", "content", "complete",
+    "quiz", "quizzes", "short", "note", "notes", "check", "checklist",
     // media-stream boilerplate from lesson.md headings / embeds
     "captured", "stream", "streams", "media", "wistia", "vimeo", "youtube", "embed",
     "player", "playlist", "watch", "duration", "external",
@@ -127,16 +155,26 @@ fn tokens_from(text: &str) -> HashSet<String> {
     tokens_impl(text, false)
 }
 
-/// Like `tokens_from`, but also applies the light plural stemmer. Used **only for title
-/// text** (course/lesson titles are English and need `genders` → `gender`), never for
-/// lesson/transcript/PDF body text, where `-s` is often a real German singular ending
-/// (e.g. `Haus`, `Glas`) and stripping it would corrupt the token.
+/// Like `tokens_from`, but also applies the light plural stemmer and emits adjacent 2-word
+/// phrase bigrams (e.g. `"noun gender"`, `"separable verb"`, `"word order"`). Used for title
+/// and heading text, never for arbitrary German body prose where `-s` is often singular.
 fn title_tokens(text: &str) -> HashSet<String> {
-    tokens_impl(text, true)
+    let mut out = tokens_impl(text, true);
+    out.extend(extract_bigrams(text));
+    out
 }
 
 fn tokens_impl(text: &str, stem: bool) -> HashSet<String> {
     let mut out = HashSet::new();
+    for tok in ordered_tokens(text, stem) {
+        out.insert(tok);
+    }
+    out
+}
+
+/// Ordered token stream preserving word occurrences (for TF counting and bigram windows).
+fn ordered_tokens(text: &str, stem: bool) -> Vec<String> {
+    let mut out = Vec::new();
     for raw in text.split(|c: char| !c.is_alphanumeric()) {
         if raw.is_empty() {
             continue;
@@ -150,15 +188,17 @@ fn tokens_impl(text: &str, stem: bool) -> HashSet<String> {
                 let piece: String = chars[start..i].iter().collect();
                 start = i;
                 let t = piece.to_lowercase();
-                if t.chars().count() >= 3
+                let len = t.chars().count();
+                if (3..=MAX_TOKEN_CHARS).contains(&len)
                     && t.chars().any(|c| c.is_alphabetic())
                     && !STOPWORDS.contains(&t.as_str())
                 {
-                    let final_tok = if stem { stem_token(&t) } else { t.clone() };
-                    if final_tok.chars().count() >= 3
+                    let final_tok = if stem { stem_token(&t) } else { t };
+                    let flen = final_tok.chars().count();
+                    if (3..=MAX_TOKEN_CHARS).contains(&flen)
                         && !STOPWORDS.contains(&final_tok.as_str())
                     {
-                        out.insert(final_tok);
+                        out.push(final_tok);
                     }
                 }
             }
@@ -167,15 +207,116 @@ fn tokens_impl(text: &str, stem: bool) -> HashSet<String> {
     out
 }
 
+/// Extract adjacent 2-word topic bigrams within punctuation-bounded clauses (e.g.
+/// `"What is Noun Gender?"` -> `"noun gender"`, `"Noun Genders and Articles"` -> `"noun gender"`).
+fn extract_bigrams(text: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for clause in text.split(['.', ',', ';', ':', '?', '!', '(', ')', '[', ']', '/', '\n', '–', '—'])
+    {
+        // Split further around coordinating conjunctions/stopwords so `"genders and articles"`
+        // does NOT glue across `"and"` into `"gender article"`, while `"noun genders"` DOES
+        // form `"noun gender"`.
+        let mut run: Vec<String> = Vec::new();
+        for raw in clause.split(|c: char| !c.is_alphanumeric()) {
+            if raw.is_empty() {
+                continue;
+            }
+            let low = raw.to_lowercase();
+            let len = low.chars().count();
+            if !(3..=22).contains(&len)
+                || !low.chars().any(|c| c.is_alphabetic())
+                || low.chars().any(|c| c.is_ascii_digit())
+                || STOPWORDS.contains(&low.as_str())
+                || cefr_rank(&low).is_some()
+            {
+                run.clear();
+                continue;
+            }
+            let stemmed = stem_token(&low);
+            if stemmed.chars().count() < 3 || STOPWORDS.contains(&stemmed.as_str()) {
+                run.clear();
+                continue;
+            }
+            if let Some(prev) = run.last() {
+                if prev != &stemmed {
+                    out.insert(format!("{prev} {stemmed}"));
+                }
+            }
+            run.push(stemmed);
+        }
+    }
+    out
+}
+
+/// Strip archiver-generated boilerplate sections/links from `lesson.md` (e.g. `## Captured Media Streams`,
+/// `quiz_01/quiz.json` link rows) and return `(cleaned_markdown, extracted_headings)`.
+fn clean_lesson_markdown_and_headings(md: &str) -> (String, String) {
+    let no_urls = strip_urls(md);
+    let mut body_lines = Vec::new();
+    let mut headings = Vec::new();
+    let mut skip_section = false;
+
+    for line in no_urls.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let heading = rest.trim_start_matches('#').trim();
+            let h_low = heading.to_lowercase();
+            skip_section = h_low.contains("captured media")
+                || h_low.contains("linked quiz")
+                || h_low.contains("archived quiz");
+            if !skip_section && !heading.is_empty() {
+                headings.push(heading.to_string());
+            }
+            if skip_section {
+                continue;
+            }
+        }
+        if skip_section {
+            continue;
+        }
+        let low = trimmed.to_lowercase();
+        if low.contains("quiz_0") && (low.contains("quiz.json") || low.contains("quiz.html")) {
+            continue;
+        }
+        body_lines.push(line);
+    }
+    (body_lines.join("\n"), headings.join("\n"))
+}
+
+/// Classify whether a lesson is a structural/administrative wrapper (`"meta"`) or a substantive
+/// teaching lesson (`"core"`), so welcome/recap/exam-note wrappers don't drown out topic matches.
+fn classify_lesson_role(title: &str) -> &'static str {
+    let low = title.to_lowercase();
+    let is_meta = low.starts_with("welcome")
+        || low.contains("you made it")
+        || low.starts_with("congrats")
+        || low.contains("short note on")
+        || low.contains("readiness checklist")
+        || low.contains("survival kit")
+        || low.contains("how to use")
+        || low.contains("recap")
+        || low.contains("wrap-up")
+        || low.contains("wrap up")
+        || low.ends_with("quizzes")
+        || low.ends_with("quizzes text")
+        || looks_like_book_title(&low);
+    if is_meta {
+        "meta"
+    } else {
+        "core"
+    }
+}
+
 /// Light English plural stemmer: `genders` -> `gender`, `classes` -> `class`.
 ///
 /// Deliberately tiny (no full stemmer) — just enough that singular/plural lesson titles
 /// ("Noun Genders and Articles" vs "What is noun gender?") share a term.
 fn stem_token(t: &str) -> String {
-    if t.chars().count() > 4 && t.ends_with("ies") {
+    let char_len = t.chars().count();
+    if char_len > 4 && t.ends_with("ies") {
         return format!("{}y", &t[..t.len() - 3]);
     }
-    if t.len() > 4 && t.ends_with("es") {
+    if char_len > 4 && t.ends_with("es") {
         let stem = &t[..t.len() - 2];
         // classes -> class, boxes -> box; but articles -> article (just drop the s).
         if stem.ends_with('s')
@@ -187,7 +328,7 @@ fn stem_token(t: &str) -> String {
             return stem.to_string();
         }
     }
-    if t.len() > 3 && t.ends_with('s') && !t.ends_with("ss") {
+    if char_len > 3 && t.ends_with('s') && !t.ends_with("ss") {
         return t[..t.len() - 1].to_string();
     }
     t.to_string()
@@ -251,8 +392,7 @@ fn lesson_source_fingerprint(
     archive_root: &Path,
     course_id: &str,
     module_id: &str,
-    lesson_id: &str,
-    title: &str,
+    lesson: &crate::spec::CourseLesson,
 ) -> String {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -287,7 +427,7 @@ fn lesson_source_fingerprint(
         }
     }
 
-    let rel = format!("{}/{}", module_id, lesson_id);
+    let rel = format!("{}/{}", module_id, lesson.id);
     let mut rows: Vec<String> = Vec::new();
     if let Ok(dir) = resolve_course_file(archive_root, course_id, &rel) {
         if dir.is_dir() {
@@ -295,12 +435,18 @@ fn lesson_source_fingerprint(
         }
     }
     rows.sort();
-    // The lesson title lives in `course.json` (outside the lesson folder), so it must be
-    // folded into the fingerprint explicitly — otherwise a retitled lesson would keep the
-    // stale cached terms.
+    // Both the lesson title and its manifest asset list live in `course.json` (outside the
+    // lesson folder), so fold both into the fingerprint explicitly — otherwise a retitled
+    // lesson or newly attached pending/course-level PDF would keep stale cached terms.
     let mut sig = rows.join("\n");
     sig.push_str("\nTITLE:");
-    sig.push_str(title);
+    sig.push_str(&lesson.title);
+    for a in &lesson.assets {
+        sig.push_str("\nASSET:");
+        sig.push_str(&a.asset_type);
+        sig.push('|');
+        sig.push_str(&a.file);
+    }
     crate::social::sha256_hex(sig.as_bytes())
 }
 
@@ -386,6 +532,14 @@ pub fn build_catalogs(archive_root: &Path) -> Result<CatalogSet, String> {
             .unwrap_or_default();
 
         let source_host = source_host_from_url(&m.source_url);
+        let effective_udc_for_pack = if !udc_code.trim().is_empty() {
+            udc_code.trim().to_string()
+        } else {
+            crate::classification::suggest_udc_for_course(&m.title, &m.subject)
+                .map(|c| c.code)
+                .unwrap_or_default()
+        };
+        let mut lang_pack = load_language_pack_for_udc(archive_root, &effective_udc_for_pack);
 
         let mut concepts: Vec<String> = Vec::new();
         for c in &m.concepts {
@@ -393,18 +547,30 @@ pub fn build_catalogs(archive_root: &Path) -> Result<CatalogSet, String> {
         }
 
         let mut terms: HashSet<String> = title_tokens(&m.title);
+        let mut course_term_weights: HashMap<String, u32> = HashMap::new();
+        for t in &terms {
+            *course_term_weights.entry(t.clone()).or_default() += HEADLINE_FIELD_WEIGHT;
+        }
+        let mut course_body_sample = String::new();
         let mut lesson_titles: Vec<String> = Vec::new();
-        for mo in &m.modules {
+        let mut core_lesson_count: usize = 0;
+        let mut outro_parts: Vec<String> = Vec::new();
+        let last_non_empty_mod_idx = m
+            .modules
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, mo)| mo.lessons.iter().any(|l| !l.is_removed()))
+            .map(|(idx, _)| idx);
+
+        for (mod_idx, mo) in m.modules.iter().enumerate() {
             for lesson in &mo.lessons {
+                if lesson.is_removed() {
+                    continue;
+                }
                 let fingerprint =
-                    lesson_source_fingerprint(
-                        archive_root,
-                        &m.id,
-                        &mo.id,
-                        &lesson.id,
-                        &lesson.title,
-                    );
-                let sig = match cache_by_key
+                    lesson_source_fingerprint(archive_root, &m.id, &mo.id, lesson);
+                let mut sig = match cache_by_key
                     .get(&(m.id.as_str(), mo.id.as_str(), lesson.id.as_str()))
                 {
                     Some(e)
@@ -413,10 +579,14 @@ pub fn build_catalogs(archive_root: &Path) -> Result<CatalogSet, String> {
                     {
                         LessonSignals {
                             terms: e.terms.iter().cloned().collect(),
+                            headline_terms: e.headline_terms.iter().cloned().collect(),
+                            term_weights: e.term_weights.clone(),
+                            headline_text: e.headline_text.clone(),
                             concepts: e.concepts.clone(),
                             text: e.text.clone(),
                             content_hash: e.content_hash.clone(),
-                            book_sources: if looks_like_book_title(&lesson.title) {
+                            clips: e.clips.clone(),
+                            book_sources: if lesson_has_book_pdf(lesson) {
                                 match &cache {
                                     Some(c) => cached_book_sources(
                                         c,
@@ -432,14 +602,53 @@ pub fn build_catalogs(archive_root: &Path) -> Result<CatalogSet, String> {
                             },
                         }
                     }
-                    _ => collect_lesson_signals(archive_root, &m.id, &mo.id, lesson),
+                    _ => collect_lesson_signals(archive_root, &m.id, &mo.id, &mo.title, lesson),
                 };
+
+                let role = classify_lesson_role(&lesson.title).to_string();
+                if role == "core" {
+                    core_lesson_count += 1;
+                }
+                if Some(mod_idx) == last_non_empty_mod_idx
+                    || is_closing_or_handoff_lesson(&mo.title, &lesson.title)
+                {
+                    if !sig.text.trim().is_empty() {
+                        outro_parts.push(sig.text.to_lowercase());
+                    }
+                    // Also keep raw markdown so outbound URL slugs (e.g. `t2-german-foundations`)
+                    // remain visible even on a `TextCache` hit where `sig.text` stripped URLs.
+                    if let Ok(raw_md) =
+                        read_lesson_markdown(archive_root, &m.id, &mo.id, &lesson.id)
+                    {
+                        if !raw_md.trim().is_empty() {
+                            outro_parts.push(raw_md.to_lowercase());
+                        }
+                    }
+                }
+                if let Some(pack) = &mut lang_pack {
+                    pack.harvest_archive_vocab_lesson(&lesson.title, &sig.text);
+                    if role == "core" {
+                        for c in pack.match_concepts(&sig.headline_text, &sig.text) {
+                            push_unique(&mut sig.concepts, normalize_tag(&c));
+                        }
+                    }
+                }
+
                 lesson_titles.push(lesson.title.clone());
                 terms.extend(sig.terms.iter().cloned());
+                for (tok, w) in &sig.term_weights {
+                    *course_term_weights.entry(tok.clone()).or_default() += *w;
+                }
+                if role == "core" && course_body_sample.len() < 250_000 {
+                    course_body_sample.push_str(&sig.text);
+                    course_body_sample.push('\n');
+                }
                 for c in &sig.concepts {
                     push_unique(&mut concepts, c.clone());
                 }
                 book_sources.extend(sig.book_sources);
+                let mut headline_vec: Vec<String> = sig.headline_terms.into_iter().collect();
+                headline_vec.sort();
                 lesson_entries.push(LessonCatalogEntry {
                     course_id: m.id.clone(),
                     course_title: m.title.clone(),
@@ -448,14 +657,26 @@ pub fn build_catalogs(archive_root: &Path) -> Result<CatalogSet, String> {
                     module_title: mo.title.clone(),
                     lesson_id: lesson.id.clone(),
                     lesson_title: lesson.title.clone(),
+                    role,
                     concepts: sig.concepts,
                     terms: sig.terms.into_iter().collect(),
+                    headline_terms: headline_vec,
+                    term_weights: sig.term_weights,
+                    clips: sig.clips,
+                    headline_text: sig.headline_text,
                     content_hash: sig.content_hash,
                     text: sig.text,
                     source_fingerprint: fingerprint,
                 });
             }
         }
+
+        let vocab_estimate = lang_pack
+            .as_ref()
+            .and_then(|pack| pack.estimate_vocab_level(&course_body_sample));
+        let base_language_primer_signal = effective_udc_for_pack.starts_with("811")
+            && course_body_sample.len() >= 1000
+            && vocab_estimate.is_none();
 
         courses.push(CourseCatalogEntry {
             course_id: m.id,
@@ -468,6 +689,11 @@ pub fn build_catalogs(archive_root: &Path) -> Result<CatalogSet, String> {
             concepts,
             lesson_titles,
             terms: terms.into_iter().collect(),
+            term_weights: course_term_weights,
+            vocab_estimate,
+            core_lesson_count,
+            outro_text: outro_parts.join("\n"),
+            base_language_primer_signal,
         });
     }
     Ok((courses, lesson_entries, book_sources))
@@ -481,34 +707,62 @@ pub fn build_catalog(archive_root: &Path) -> Result<Vec<CourseCatalogEntry>, Str
 /// Text + concept signals gathered for a single lesson.
 struct LessonSignals {
     terms: HashSet<String>,
+    headline_terms: HashSet<String>,
+    term_weights: HashMap<String, u32>,
+    headline_text: String,
     concepts: Vec<String>,
-    /// Cleaned text for the Tier 2 text cache (title + notes + quiz + PDF text).
+    /// Cleaned text for the Tier 2 text cache (title + notes + quiz + PDF + VTT text).
     text: String,
     /// SHA-256 (hex) of `text`: a cache key so later tiers can skip unchanged lessons.
     content_hash: String,
+    /// Timestamped playable sentence clips parsed from `.vtt` caption tracks.
+    clips: Vec<MediaClip>,
     /// Page texts of book-like PDFs read during this same pass (for book page mapping).
     book_sources: Vec<BookSource>,
 }
 
-/// Gather the deterministic signals for one lesson: its title, lesson notes/transcript
-/// (`lesson.md`), quiz text + quiz concepts, and PDF filenames + PDF text layers.
+/// Gather the deterministic signals for one lesson: its title, module title, lesson notes
+/// (`lesson.md`), `.vtt` captions, quiz text + quiz concepts, and PDF filenames + PDF text layers.
 fn collect_lesson_signals(
     archive_root: &Path,
     course_id: &str,
     module_id: &str,
+    module_title: &str,
     lesson: &crate::spec::CourseLesson,
 ) -> LessonSignals {
     let mut terms: HashSet<String> = title_tokens(&lesson.title);
+    let mut headline_terms: HashSet<String> = terms.clone();
+    headline_terms.extend(title_tokens(module_title));
+
+    let mut term_weights: HashMap<String, u32> = HashMap::new();
+    for t in &headline_terms {
+        *term_weights.entry(t.clone()).or_default() += HEADLINE_FIELD_WEIGHT;
+    }
+
+    let mut headline_parts: Vec<String> = vec![lesson.title.clone(), module_title.to_string()];
     let mut concepts: Vec<String> = Vec::new();
     let mut text = String::new();
+    let mut clips: Vec<MediaClip> = Vec::new();
     let mut book_sources: Vec<BookSource> = Vec::new();
-    let book_like = looks_like_book_title(&lesson.title);
+    let title_is_book = looks_like_book_title(&lesson.title);
     text.push_str(&lesson.title);
     text.push_str("\n\n");
 
+    let mut md_had_transcript = false;
     if let Ok(md) = read_lesson_markdown(archive_root, course_id, module_id, &lesson.id) {
-        let cleaned = strip_urls(&md);
-        terms.extend(tokens_from(&cleaned));
+        md_had_transcript = md.to_lowercase().contains("## video transcript");
+        let (cleaned, md_headings) = clean_lesson_markdown_and_headings(&md);
+        if !md_headings.is_empty() {
+            headline_parts.push(md_headings.clone());
+            for ht in title_tokens(&md_headings) {
+                headline_terms.insert(ht.clone());
+                *term_weights.entry(ht).or_default() += HEADLINE_FIELD_WEIGHT / 2;
+            }
+        }
+        for tok in ordered_tokens(&cleaned, false) {
+            terms.insert(tok.clone());
+            *term_weights.entry(tok).or_default() += 1;
+        }
         text.push_str(&cleaned);
         text.push_str("\n\n");
     }
@@ -516,23 +770,86 @@ fn collect_lesson_signals(
     if let Ok(quiz_entries) = list_lesson_quizzes(archive_root, course_id, module_id, &lesson.id) {
         for entry in quiz_entries {
             if let Some(quiz) = entry.quiz {
+                if !quiz.meta.title.trim().is_empty() {
+                    headline_parts.push(quiz.meta.title.clone());
+                    for ht in title_tokens(&quiz.meta.title) {
+                        headline_terms.insert(ht.clone());
+                        *term_weights.entry(ht).or_default() += QUIZ_FIELD_WEIGHT;
+                    }
+                }
                 for q in quiz.questions {
                     let qtext = strip_urls(&q.question);
-                    terms.extend(tokens_from(&qtext));
+                    for tok in ordered_tokens(&qtext, false) {
+                        terms.insert(tok.clone());
+                        *term_weights.entry(tok).or_default() += QUIZ_FIELD_WEIGHT;
+                    }
                     text.push_str(&qtext);
                     text.push('\n');
                     for opt in &q.options {
                         let otext = strip_urls(opt);
-                        terms.extend(tokens_from(&otext));
+                        for tok in ordered_tokens(&otext, false) {
+                            terms.insert(tok.clone());
+                            *term_weights.entry(tok).or_default() += 1;
+                        }
                         text.push_str(&otext);
                         text.push('\n');
                     }
                     let ftext = strip_urls(&q.feedback);
-                    terms.extend(tokens_from(&ftext));
+                    for tok in ordered_tokens(&ftext, false) {
+                        terms.insert(tok.clone());
+                        *term_weights.entry(tok).or_default() += 1;
+                    }
                     text.push_str(&ftext);
                     text.push('\n');
                     for c in q.concepts {
                         push_unique(&mut concepts, normalize_tag(&c));
+                    }
+                }
+            }
+        }
+    }
+
+    // Parse `.vtt` caption files (from manifest assets or `video.vtt` on disk) into playable
+    // timestamped `MediaClip`s, and index their text when `lesson.md` lacked an inline transcript.
+    let primary_media = lesson
+        .assets
+        .iter()
+        .find(|a| (a.asset_type == "video" || a.asset_type == "audio") && !a.file.is_empty())
+        .map(|a| a.file.trim().trim_start_matches("./").to_string())
+        .unwrap_or_else(|| "video.mp4".to_string());
+    let mut vtt_candidates: Vec<String> = lesson
+        .assets
+        .iter()
+        .filter(|a| {
+            !a.file.is_empty()
+                && (a.asset_type == "captions" || a.file.to_ascii_lowercase().ends_with(".vtt"))
+        })
+        .map(|a| a.file.trim().trim_start_matches("./").to_string())
+        .collect();
+    if vtt_candidates.is_empty() {
+        vtt_candidates.push("video.vtt".to_string());
+    }
+    let mut seen_vtt: HashSet<String> = HashSet::new();
+    for vtt_rel_in_lesson in vtt_candidates {
+        if vtt_rel_in_lesson.starts_with("._") || !seen_vtt.insert(vtt_rel_in_lesson.clone()) {
+            continue;
+        }
+        let rel = format!("{}/{}/{}", module_id, lesson.id, vtt_rel_in_lesson);
+        if let Ok(abs) = resolve_course_file(archive_root, course_id, &rel) {
+            if let Ok(raw_vtt) = std::fs::read_to_string(&abs) {
+                let cues = parse_vtt_cues(&raw_vtt);
+                if !cues.is_empty() {
+                    clips.extend(cues_to_media_clips(&cues, &primary_media));
+                    if !md_had_transcript {
+                        let vtt_text = strip_urls(&cues_to_transcript(&cues));
+                        if !vtt_text.is_empty() {
+                            for tok in ordered_tokens(&vtt_text, false) {
+                                terms.insert(tok.clone());
+                                *term_weights.entry(tok).or_default() += 1;
+                            }
+                            text.push_str(&vtt_text);
+                            text.push_str("\n\n");
+                        }
                     }
                 }
             }
@@ -547,13 +864,22 @@ fn collect_lesson_signals(
                 continue;
             }
             // Filename is always a cheap signal; also try to read the text layer.
-            terms.extend(tokens_from(clean));
+            for tok in ordered_tokens(clean, false) {
+                terms.insert(tok.clone());
+                *term_weights.entry(tok).or_default() += QUIZ_FIELD_WEIGHT;
+            }
+            headline_parts.push(clean.to_string());
+            for ht in title_tokens(clean) {
+                headline_terms.insert(ht.clone());
+                *term_weights.entry(ht).or_default() += QUIZ_FIELD_WEIGHT;
+            }
             // Always keep the filename in the text: it is a term source even when the PDF is
             // missing/pending or has no text layer, so `tokens_from(text)` must equal the terms.
             text.push_str(&format!("\n\n[PDF: {}]\n", clean));
             let rel = format!("{}/{}/{}", module_id, lesson.id, clean);
             if let Ok(abs) = resolve_course_file(archive_root, course_id, &rel) {
                 if abs.is_file() {
+                    let book_like = title_is_book || looks_like_book_title(clean);
                     let (pdf_text, page_texts) = if book_like {
                         let pages: Vec<String> =
                             extract_pages(&abs).iter().map(|p| strip_urls(p)).collect();
@@ -566,7 +892,10 @@ fn collect_lesson_signals(
                         (extract_text(&abs), Vec::new())
                     };
                     if !pdf_text.is_empty() {
-                        terms.extend(tokens_from(&pdf_text));
+                        for tok in ordered_tokens(&pdf_text, false) {
+                            terms.insert(tok.clone());
+                            *term_weights.entry(tok).or_default() += 1;
+                        }
                         text.push_str(&pdf_text);
                     }
                     if !page_texts.is_empty() {
@@ -587,9 +916,13 @@ fn collect_lesson_signals(
     let content_hash = crate::social::sha256_hex(text.as_bytes());
     LessonSignals {
         terms,
+        headline_terms,
+        term_weights,
+        headline_text: headline_parts.join("\n"),
         concepts,
         text,
         content_hash,
+        clips,
         book_sources,
     }
 }
@@ -606,14 +939,32 @@ pub struct LessonCatalogEntry {
     pub module_title: String,
     pub lesson_id: String,
     pub lesson_title: String,
+    /// `"core"` (substantive teaching lesson) or `"meta"` (welcome/recap/checklist wrapper).
+    #[serde(default = "default_lesson_role")]
+    pub role: String,
     pub concepts: Vec<String>,
     pub terms: Vec<String>,
+    /// High-signal title/module/heading tokens + 2-word bigrams.
+    #[serde(default)]
+    pub headline_terms: Vec<String>,
+    /// Within-lesson field-weighted token occurrences (for TF-IDF keywords & Ruzicka overlap).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub term_weights: HashMap<String, u32>,
+    /// Playable sentence clips extracted from `.vtt` caption tracks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<MediaClip>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub headline_text: String,
     /// SHA-256 (hex) of the cleaned lesson text (see `text_cache_path`).
     pub content_hash: String,
     /// Cleaned text used for tokenising; persisted in the text cache, not in this struct's JSON.
     pub text: String,
     /// Hash of the lesson folder's file metadata (relative path, size, mtime) — the cache key.
     pub source_fingerprint: String,
+}
+
+fn default_lesson_role() -> String {
+    "core".to_string()
 }
 
 /// A candidate match between two lessons of different courses.
@@ -645,19 +996,52 @@ pub fn build_lesson_catalog(archive_root: &Path) -> Result<Vec<LessonCatalogEntr
     Ok(build_catalogs(archive_root)?.1)
 }
 
-/// Compute candidate lesson-level matches between different courses (IDF-weighted
-/// Jaccard over lesson terms). Returns the top `MAX_LESSON_OVERLAPS`, best first.
+/// Effective field multiplier of a term inside a lesson (title/heading terms boosted,
+/// body terms log-saturated so one repeated filler word doesn't dominate).
+fn lesson_term_multiplier(lesson: &LessonCatalogEntry, term: &str, headline_set: &HashSet<&str>) -> f64 {
+    let in_head = headline_set.contains(term);
+    let raw_tf = lesson.term_weights.get(term).copied().unwrap_or(1);
+    let base = if in_head {
+        HEADLINE_FIELD_WEIGHT as f64
+    } else {
+        1.0 + (raw_tf as f64).ln().min(2.5)
+    };
+    // Bigrams carry two words of specificity.
+    if term.contains(' ') {
+        base * 1.5
+    } else {
+        base
+    }
+}
+
+/// Compute candidate lesson-level matches between different courses using field-weighted
+/// Generalized Jaccard (Ruzicka similarity) over lesson + headline terms and bigrams, plus
+/// concept overlap. Meta/wrapper lessons are dampened so core teaching lessons rank first.
 pub fn compute_lesson_overlaps(lessons: &[LessonCatalogEntry]) -> Vec<LessonOverlap> {
     let total = lessons.len();
     if total < 2 {
         return Vec::new();
     }
 
-    // Lesson-level document frequency: rarer shared terms count more.
+    // Lesson-level document frequency across `terms ∪ headline_terms`: rarer shared terms count more.
+    let all_term_sets: Vec<HashSet<&str>> = lessons
+        .iter()
+        .map(|e| {
+            e.terms
+                .iter()
+                .chain(e.headline_terms.iter())
+                .map(|s| s.as_str())
+                .collect()
+        })
+        .collect();
+    let headline_sets: Vec<HashSet<&str>> = lessons
+        .iter()
+        .map(|e| e.headline_terms.iter().map(|s| s.as_str()).collect())
+        .collect();
+
     let mut df: HashMap<String, usize> = HashMap::new();
-    for e in lessons {
-        let unique: HashSet<&str> = e.terms.iter().map(|s| s.as_str()).collect();
-        for t in unique {
+    for unique in &all_term_sets {
+        for &t in unique {
             *df.entry(t.to_string()).or_insert(0) += 1;
         }
     }
@@ -676,43 +1060,80 @@ pub fn compute_lesson_overlaps(lessons: &[LessonCatalogEntry]) -> Vec<LessonOver
 
     let mut out = Vec::new();
     for (i, a) in lessons.iter().enumerate() {
-        for b in &lessons[i + 1..] {
+        for (offset, b) in lessons[i + 1..].iter().enumerate() {
+            let j = i + 1 + offset;
             if a.course_id == b.course_id {
                 continue; // lesson matches only make sense across different courses
             }
-            if !a.source_host.is_empty() && a.source_host == b.source_host {
-                continue; // same series: overlaps are expected and drown out cross-series matches
+            if !a.source_host.is_empty()
+                && a.source_host == b.source_host
+                && !is_multi_creator_host(&a.source_host)
+            {
+                continue; // same single-school series: overlaps are expected and drown out cross-series matches
             }
 
             let mut reasons = Vec::new();
             let mut score = 0u32;
 
             let a_concepts: HashSet<&str> = a.concepts.iter().map(|s| s.as_str()).collect();
+            let b_concepts: HashSet<&str> = b.concepts.iter().map(|s| s.as_str()).collect();
+            let mut shared_concept_count = 0usize;
             for c in &b.concepts {
                 if a_concepts.contains(c.as_str()) {
-                    score += 30;
+                    shared_concept_count += 1;
                     reasons.push(OverlapReason::SharedConcept(c.clone()));
                 }
             }
+            if shared_concept_count > 0 {
+                let concept_union = a_concepts.union(&b_concepts).count().max(1);
+                let concept_jaccard = shared_concept_count as f64 / concept_union as f64;
+                score += ((concept_jaccard * 35.0).round() as u32).max(12);
+            }
 
-            let a_terms: HashSet<&str> = a.terms.iter().map(|s| s.as_str()).collect();
-            let b_terms: HashSet<&str> = b.terms.iter().map(|s| s.as_str()).collect();
-            let mut scored_terms: Vec<(u32, String)> = b_terms
-                .intersection(&a_terms)
-                .filter_map(|t| {
-                    let w = weight_of(t);
-                    (w > 0).then(|| (w, (*t).to_string()))
-                })
-                .collect();
+            let a_terms = &all_term_sets[i];
+            let b_terms = &all_term_sets[j];
+            let a_head = &headline_sets[i];
+            let b_head = &headline_sets[j];
+
+            let mut scored_terms: Vec<(u32, String)> = Vec::new();
+            let mut shared_weight = 0.0f64;
+            let mut union_weight = 0.0f64;
+
+            for &t in a_terms.union(b_terms) {
+                let idf = weight_of(t) as f64;
+                if idf <= 0.0 {
+                    continue;
+                }
+                let wa = if a_terms.contains(t) {
+                    idf * lesson_term_multiplier(a, t, a_head)
+                } else {
+                    0.0
+                };
+                let wb = if b_terms.contains(t) {
+                    idf * lesson_term_multiplier(b, t, b_head)
+                } else {
+                    0.0
+                };
+                let min_w = wa.min(wb);
+                let max_w = wa.max(wb);
+                shared_weight += min_w;
+                union_weight += max_w;
+                if min_w > 0.0 {
+                    scored_terms.push((min_w.round() as u32, t.to_string()));
+                }
+            }
             scored_terms.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| x.1.cmp(&y.1)));
 
-            let shared_weight: u32 = scored_terms.iter().map(|(w, _)| *w).sum();
-            let union_weight: u32 = a_terms.union(&b_terms).map(|t| weight_of(t)).sum();
-            if union_weight > 0 {
-                score += ((shared_weight as f64 / union_weight as f64) * 100.0).round() as u32;
+            if union_weight > 0.0 {
+                score += ((shared_weight / union_weight) * 100.0).round() as u32;
             }
             for (_, t) in scored_terms.into_iter().take(MAX_EMITTED_TERM_REASONS) {
                 reasons.push(OverlapReason::SharedTerm(t));
+            }
+
+            // Dampen administrative/recap wrapper lessons so substantive topic pairs lead.
+            if a.role == "meta" || b.role == "meta" {
+                score /= 5;
             }
 
             if !reasons.is_empty() && score > 0 {
@@ -755,7 +1176,7 @@ pub struct CourseSeries {
     pub key: String,
     /// Human-friendly label (common title stem when there is one, else the key).
     pub label: String,
-    /// How members were ordered: "cefr" | "number" | "unknown" | "user" | "native".
+    /// How members were ordered: "cefr" | "number" | "handoff" | "primer" | "unknown" | "user" | "native".
     pub ordered_by: String,
     /// Ordered course ids (only groups with 2+ courses are returned).
     pub course_ids: Vec<String>,
@@ -775,7 +1196,7 @@ fn default_series_origin() -> String {
 /// Precedence rank of an `origin` string. Human-sourced values share the top rank:
 /// `native` (the course's own hand-authored value) and `user` (a learner edit).
 /// Precedence: `native` = `user` > tier3 > tier2 > tier1 > unknown.
-fn origin_rank(origin: &str) -> u8 {
+pub(crate) fn origin_rank(origin: &str) -> u8 {
     match origin.to_ascii_lowercase().as_str() {
         "user" | "human" | "native" => 4,
         "tier3" => 3,
@@ -810,6 +1231,20 @@ fn source_host_from_url(url: &str) -> String {
     host.strip_prefix("www.").unwrap_or(&host).to_string()
 }
 
+/// Public multi-creator platforms where sharing a hostname does not imply a single author's series.
+fn is_multi_creator_host(host: &str) -> bool {
+    matches!(
+        host,
+        "youtube.com"
+            | "youtu.be"
+            | "udemy.com"
+            | "coursera.org"
+            | "edx.org"
+            | "skillshare.com"
+            | "khanacademy.org"
+    )
+}
+
 /// CEFR rank of a standalone level token in a title ("A1" -> 0 ... "C2" -> 5).
 fn cefr_rank(title: &str) -> Option<u8> {
     for raw in title.split(|c: char| !c.is_alphanumeric()) {
@@ -828,12 +1263,12 @@ fn cefr_rank(title: &str) -> Option<u8> {
     None
 }
 
-/// Last number token in a title ("German Foundations 2" -> 2).
+/// Last sequence number token in a title ("German Foundations 2" -> 2), ignoring 4-digit years.
 fn number_rank(title: &str) -> Option<u32> {
     title
         .split(|c: char| !c.is_alphanumeric())
         .filter_map(|t| t.parse::<u32>().ok())
-        .next_back()
+        .rfind(|&n| !(1900..=2100).contains(&n))
 }
 
 /// Fallback title-based series key: meaningful title words with level tokens/numbers removed.
@@ -867,8 +1302,125 @@ fn series_subject_code(e: &CourseCatalogEntry) -> String {
     }
 }
 
+/// True when a module or lesson title indicates a closing / next-step handoff section.
+fn is_closing_or_handoff_lesson(module_title: &str, lesson_title: &str) -> bool {
+    let m = module_title.to_lowercase();
+    let l = lesson_title.to_lowercase();
+    const CUES: &[&str] = &[
+        "next step",
+        "now what",
+        "continued learning",
+        "what's next",
+        "whats next",
+        "where to go",
+        "course completed",
+        "wrap-up",
+        "wrap up",
+        "outro",
+        "congrats",
+    ];
+    CUES.iter().any(|cue| m.contains(cue) || l.contains(cue))
+}
+
+/// Normalize text to lowercase alphanumeric tokens joined by single spaces.
+fn normalize_alnum_phrase(s: &str) -> String {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Check whether `needle` appears in `haystack` on non-alphanumeric boundaries.
+/// When `!allow_trailing_number`, rejects matches immediately followed by a sequel token
+/// (`"2"`, `"3"`, `"ii"`, `"iii"`) so `"german-foundations-2"` does not match `"german-foundations"`.
+fn contains_bounded_phrase(haystack: &str, needle: &str, allow_trailing_number: bool) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let mut search_from = 0usize;
+    while let Some(rel) = haystack[search_from..].find(needle) {
+        let start = search_from + rel;
+        let end = start + needle.len();
+        let before_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            if allow_trailing_number {
+                return true;
+            }
+            let after_slice = haystack[end..].trim_start_matches(|c: char| c.is_whitespace() || c == '-' || c == '_' || c == '®' || c == '™');
+            let next_tok: String = after_slice
+                .chars()
+                .take_while(|c| c.is_alphanumeric())
+                .collect();
+            let next_low = next_tok.to_ascii_lowercase();
+            let is_sequel_num = matches!(next_low.as_str(), "2" | "3" | "4" | "5" | "ii" | "iii" | "iv" | "v");
+            if !is_sequel_num {
+                return true;
+            }
+        }
+        search_from = start + needle.len().max(1);
+    }
+    false
+}
+
+/// True when course A's closing/handoff lessons explicitly mention or link to course B.
+fn course_mentions_handoff_to(a: &CourseCatalogEntry, b: &CourseCatalogEntry) -> bool {
+    if a.course_id == b.course_id || a.outro_text.trim().is_empty() {
+        return false;
+    }
+    let raw_outro = a.outro_text.to_lowercase();
+    let slug = b.course_id.trim().to_lowercase();
+    if slug.len() >= 5 {
+        let allow_num = slug.chars().last().is_some_and(|c| c.is_ascii_digit());
+        if contains_bounded_phrase(&raw_outro, &slug, allow_num) {
+            return true;
+        }
+    }
+    let norm_title = normalize_alnum_phrase(&b.title);
+    if norm_title.split_whitespace().count() >= 2 || norm_title.len() >= 10 {
+        let phrase_outro = normalize_alnum_phrase(&a.outro_text);
+        let allow_num = norm_title.chars().last().is_some_and(|c| c.is_ascii_digit());
+        if contains_bounded_phrase(&phrase_outro, &norm_title, allow_num) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a course title carries a beginner primer/starter cue.
+fn has_primer_title_cue(title: &str) -> bool {
+    let norm = normalize_alnum_phrase(title);
+    const PHRASES: &[&str] = &[
+        "primer",
+        "unlocking",
+        "intro",
+        "introduction",
+        "starter",
+        "kickstart",
+        "crash course",
+        "getting started",
+        "first steps",
+    ];
+    PHRASES.iter().any(|p| contains_bounded_phrase(&norm, p, true))
+}
+
+/// True when a course looks like a compact foundational primer preceding a fuller course.
+fn looks_like_primer_course(e: &CourseCatalogEntry) -> bool {
+    e.core_lesson_count > 0
+        && e.core_lesson_count <= 12
+        && cefr_rank(&e.title).is_none()
+        && (has_primer_title_cue(&e.title) || e.base_language_primer_signal)
+}
+
 /// Group courses into series by **source host AND subject UDC**, then order each series by
-/// CEFR level token, then trailing number, else alphabetically.
+/// CEFR level token, trailing number, explicit next-step handoff, primer scope, else alphabetically.
 ///
 /// Using the full UDC code (not just the top wing) keeps two same-source courses apart when
 /// they are different subjects — e.g. a piano course (`786.2`) and a guitar course
@@ -891,23 +1443,108 @@ pub fn detect_series(entries: &[CourseCatalogEntry]) -> Vec<CourseSeries> {
         if idxs.len() < 2 {
             continue;
         }
-        
-        let ordered_by = if idxs.iter().all(|&i| cefr_rank(&entries[i].title).is_some()) {
-            idxs.sort_by_key(|&i| cefr_rank(&entries[i].title).unwrap_or(u8::MAX));
-            "cefr"
-        } else if idxs.iter().any(|&i| number_rank(&entries[i].title).is_some()) {
-            idxs.sort_by_key(|&i| number_rank(&entries[i].title).unwrap_or(1));
-            "number"
-        } else {
-            idxs.sort_by(|&a, &b| entries[a].title.cmp(&entries[b].title));
-            "unknown"
-        };
+
         let stems: Vec<String> = idxs
             .iter()
             .map(|&i| series_stem(&entries[i].title))
             .collect();
-        let label = if !stems.is_empty() && stems.iter().all(|s| s == &stems[0]) && !stems[0].is_empty()
-        {
+        let common_stem =
+            !stems.is_empty() && !stems[0].is_empty() && stems.iter().all(|s| s == &stems[0]);
+        let numbered_count = idxs
+            .iter()
+            .filter(|&&i| number_rank(&entries[i].title).is_some())
+            .count();
+
+        let ordered_by = if idxs.iter().all(|&i| cefr_rank(&entries[i].title).is_some()) {
+            idxs.sort_by_key(|&i| cefr_rank(&entries[i].title).unwrap_or(u8::MAX));
+            "cefr"
+        } else if numbered_count >= 2 || (numbered_count == 1 && common_stem) {
+            idxs.sort_by_key(|&i| number_rank(&entries[i].title).unwrap_or(1));
+            "number"
+        } else {
+            // Check explicit next-step / outro handoff edges (`A -> B`).
+            let m = idxs.len();
+            let mut adj: Vec<Vec<usize>> = vec![Vec::new(); m];
+            let mut indeg: Vec<usize> = vec![0; m];
+            let mut edge_count = 0usize;
+            for a_pos in 0..m {
+                for b_pos in 0..m {
+                    if a_pos == b_pos {
+                        continue;
+                    }
+                    let a = &entries[idxs[a_pos]];
+                    let b = &entries[idxs[b_pos]];
+                    if course_mentions_handoff_to(a, b) && !course_mentions_handoff_to(b, a) {
+                        adj[a_pos].push(b_pos);
+                        indeg[b_pos] += 1;
+                        edge_count += 1;
+                    }
+                }
+            }
+
+            let topo_order = if edge_count > 0 {
+                let mut remaining: Vec<usize> = (0..m).filter(|&p| indeg[p] == 0).collect();
+                let mut sorted_pos: Vec<usize> = Vec::with_capacity(m);
+                while !remaining.is_empty() {
+                    remaining.sort_by(|&pa, &pb| {
+                        let ea = &entries[idxs[pa]];
+                        let eb = &entries[idxs[pb]];
+                        (!looks_like_primer_course(ea))
+                            .cmp(&(!looks_like_primer_course(eb)))
+                            .then_with(|| {
+                                number_rank(&ea.title)
+                                    .unwrap_or(1)
+                                    .cmp(&number_rank(&eb.title).unwrap_or(1))
+                            })
+                            .then_with(|| {
+                                cefr_rank(&ea.title)
+                                    .unwrap_or(u8::MAX)
+                                    .cmp(&cefr_rank(&eb.title).unwrap_or(u8::MAX))
+                            })
+                            .then_with(|| ea.core_lesson_count.cmp(&eb.core_lesson_count))
+                            .then_with(|| ea.title.cmp(&eb.title))
+                    });
+                    let cur = remaining.remove(0);
+                    sorted_pos.push(cur);
+                    for &next in &adj[cur] {
+                        indeg[next] -= 1;
+                        if indeg[next] == 0 {
+                            remaining.push(next);
+                        }
+                    }
+                }
+                (sorted_pos.len() == m).then_some(sorted_pos)
+            } else {
+                None
+            };
+
+            if let Some(order) = topo_order {
+                idxs = order.into_iter().map(|p| idxs[p]).collect();
+                "handoff"
+            } else if idxs.iter().any(|&i| {
+                looks_like_primer_course(&entries[i])
+                    && idxs.iter().any(|&j| {
+                        j != i
+                            && !looks_like_primer_course(&entries[j])
+                            && entries[j].core_lesson_count
+                                >= entries[i].core_lesson_count.max(1).saturating_mul(3)
+                    })
+            }) {
+                idxs.sort_by(|&a, &b| {
+                    let ea = &entries[a];
+                    let eb = &entries[b];
+                    (!looks_like_primer_course(ea))
+                        .cmp(&(!looks_like_primer_course(eb)))
+                        .then_with(|| ea.core_lesson_count.cmp(&eb.core_lesson_count))
+                        .then_with(|| ea.title.cmp(&eb.title))
+                });
+                "primer"
+            } else {
+                idxs.sort_by(|&a, &b| entries[a].title.cmp(&entries[b].title));
+                "unknown"
+            }
+        };
+        let label = if common_stem {
             stems[0].clone()
         } else {
             key.clone()
@@ -925,7 +1562,47 @@ pub fn detect_series(entries: &[CourseCatalogEntry]) -> Vec<CourseSeries> {
 }
 
 /// Schema version for the persisted `state/library-analysis.json`.
-pub const LIBRARY_ANALYSIS_SCHEMA_VERSION: u32 = 3;
+pub const LIBRARY_ANALYSIS_SCHEMA_VERSION: u32 = 4;
+
+/// Transparent breakdown of the three signals combined to estimate a course's CEFR level:
+/// (1) explicit title/lesson badges, (2) cross-course topic/concept neighbour similarity,
+/// and (3) target-language vocabulary + sentence complexity.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelSignals {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neighbor_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neighbor_score: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocab_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocab_score: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_sentence_words: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_primer: bool,
+}
+
+/// A proposed directed edge between two concepts (e.g. `de:grammar:noun-gender` ->
+/// `de:grammar:accusative`), seeded deterministically from consistent syllabus ordering
+/// and asymmetric vocabulary dependency across shelved courses.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConceptEdge {
+    pub from: String,
+    pub to: String,
+    /// `"prerequisite"` | `"related"`.
+    pub kind: String,
+    /// Course IDs whose lesson order supports `from` before `to`.
+    #[serde(default)]
+    pub supporting_courses: Vec<String>,
+    pub evidence: String,
+    #[serde(default = "default_series_origin")]
+    pub origin: String,
+}
 
 /// Lightweight derived facts for one course (stored in `library-analysis.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -947,7 +1624,7 @@ pub struct CourseAnalysisEntry {
     /// Number of courses in its series.
     #[serde(default)]
     pub series_size: Option<usize>,
-    /// Distinctive terms for this course (rarity-weighted).
+    /// Distinctive terms for this course (TF-IDF + headline-weighted).
     #[serde(default)]
     pub keywords: Vec<String>,
     /// Resolved UDC assignment with its origin
@@ -957,12 +1634,19 @@ pub struct CourseAnalysisEntry {
     /// CEFR tokens found in lesson titles (content-level level hints).
     #[serde(default)]
     pub level_hints: Vec<String>,
-    /// Best-guess CEFR level inferred from similarity to courses whose level is known.
+    /// Best-guess CEFR level inferred by the ensemble (neighbor similarity + vocab + hints)
+    /// when the course title itself has no CEFR badge.
     #[serde(default)]
     pub inferred_level: Option<String>,
-    /// Confidence (average similarity to the known-level courses, 0-100).
+    /// Confidence (0-100) of `inferred_level`.
     #[serde(default)]
     pub inferred_level_score: Option<u32>,
+    /// Sub-signal breakdown (title badge, neighbor similarity, vocabulary profile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_signals: Option<LevelSignals>,
+    /// True when this course is a compact beginner primer preceding fuller courses.
+    #[serde(default)]
+    pub is_primer: bool,
     /// First lesson of the course.
     #[serde(default)]
     pub start_lesson: Option<LessonRef>,
@@ -1022,9 +1706,12 @@ pub struct LibraryAnalysis {
     /// Document frequency per term across courses and lessons (Tier 2 sparse baseline).
     #[serde(default)]
     pub term_df: TermDf,
-    /// Tier 1 lexical shortlist of lesson pairs for Tier 2 to embed/rerank.
+    /// Tier 1 lexical shortlist of lesson pairs for Tier 2 hybrid fusion.
     #[serde(default)]
     pub candidate_pairs: Vec<CandidatePair>,
+    /// Proposed concept prerequisite edges derived from consistent syllabus order (`origin: "tier1"`).
+    #[serde(default)]
+    pub concept_edges: Vec<ConceptEdge>,
 }
 
 /// Document frequency of every term across the course and lesson catalogues.
@@ -1072,7 +1759,7 @@ pub struct CandidatePair {
 
 /// Schema version of the Tier 2 text cache (`state/analysis-text-cache.json`).
 /// Bump it whenever the extracted text or the fingerprint rules change (cache invalidates).
-pub const TEXT_CACHE_SCHEMA_VERSION: u32 = 5;
+pub const TEXT_CACHE_SCHEMA_VERSION: u32 = 7;
 
 /// Path of the cleaned-text cache handed to later analysis tiers.
 pub fn text_cache_path(archive_root: &Path) -> std::path::PathBuf {
@@ -1098,6 +1785,18 @@ pub struct LessonTextEntry {
     /// restored verbatim on a cache hit so re-tokenisation is unnecessary.
     #[serde(default)]
     pub terms: Vec<String>,
+    /// High-signal title/module/heading tokens + 2-word bigrams.
+    #[serde(default)]
+    pub headline_terms: Vec<String>,
+    /// Field-weighted term occurrence counts for TF-IDF keywords and Ruzicka overlap.
+    #[serde(default)]
+    pub term_weights: HashMap<String, u32>,
+    /// Combined title/module/heading text for deterministic language-pack concept matching.
+    #[serde(default)]
+    pub headline_text: String,
+    /// Timestamped playable sentence clips parsed from `.vtt` caption tracks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<MediaClip>,
 }
 
 /// One book page's cleaned text + content hash (Tier 2 cache entry).
@@ -1232,21 +1931,39 @@ pub struct BookSource {
     pub page_texts: Vec<String>,
 }
 
-/// Does a lesson title look like an overarching book/workbook?
+/// Does a lesson title or PDF filename look like an overarching book/workbook?
 fn looks_like_book_title(title: &str) -> bool {
     let t = title.to_lowercase();
     [
         "exercise book",
         "workbook",
         "work book",
+        "work_book",
         "textbook",
         "text book",
+        "text_book",
         "course book",
         "coursebook",
+        "course_book",
         "handbook",
+        "übungsbuch",
+        "uebungsbuch",
+        "arbeitsbuch",
+        "lehrbuch",
+        "kursbuch",
     ]
     .iter()
     .any(|k| t.contains(k))
+}
+
+fn lesson_has_book_pdf(lesson: &crate::spec::CourseLesson) -> bool {
+    if looks_like_book_title(&lesson.title) {
+        return true;
+    }
+    lesson
+        .assets
+        .iter()
+        .any(|a| a.asset_type == "pdf" && looks_like_book_title(&a.file))
 }
 
 /// Match pages of course book/workbook PDFs to the course's lessons.
@@ -1339,8 +2056,9 @@ pub fn compute_book_mappings_from_sources(
             "{}/{}/{}",
             book.candidate.module_id, book.candidate.lesson_id, book.candidate.book_file
         );
-        // Target lessons: same course, excluding the lesson that owns the book.
-        let targets: Vec<usize> = lessons
+        // Target lessons: same course, excluding the lesson that owns the book and purely
+        // administrative welcome/outro wrappers when substantive core lessons exist.
+        let all_same_course: Vec<usize> = lessons
             .iter()
             .enumerate()
             .filter(|(_, l)| l.course_id == book.candidate.course_id)
@@ -1350,37 +2068,137 @@ pub fn compute_book_mappings_from_sources(
             })
             .map(|(i, _)| i)
             .collect();
+        let core_targets: Vec<usize> = all_same_course
+            .iter()
+            .copied()
+            .filter(|&i| lessons[i].role != "meta")
+            .collect();
+        let targets = if core_targets.is_empty() {
+            all_same_course
+        } else {
+            core_targets
+        };
         if targets.is_empty() {
             continue;
         }
 
-        // Best lesson for each page (None = below threshold).
+        // Precompute each target lesson's term set + headline set for fast page scoring.
+        let target_sets: Vec<(usize, HashSet<&str>, HashSet<&str>)> = targets
+            .iter()
+            .map(|&ti| {
+                let l = &lessons[ti];
+                let terms: HashSet<&str> = l.terms.iter().map(|s| s.as_str()).collect();
+                let head: HashSet<&str> = l.headline_terms.iter().map(|s| s.as_str()).collect();
+                (ti, terms, head)
+            })
+            .collect();
+
+        // Raw score matrix (page -> Vec<score per target>) + monotonic syllabus-order prior:
+        // workbooks progress in roughly the same sequence as syllabus lessons, so continuing
+        // the current lesson or advancing forward slightly (`last_pos..=last_pos+2`) gets a
+        // small continuity tie-breaker (+4 pts) instead of jumping 30 lessons backward on noise.
+        const CONTINUITY_BONUS: u32 = 4;
+        const BRIDGE_MIN_RAW_SCORE: u32 = 8;
+
+        let mut page_raw_scores: Vec<Vec<u32>> = Vec::with_capacity(book.pages.len());
         let mut assignment: Vec<Option<(usize, u32)>> = Vec::with_capacity(book.pages.len());
+        let mut last_target_pos: Option<usize> = None;
+
         for page in &book.pages {
             if page.is_empty() {
+                page_raw_scores.push(Vec::new());
                 assignment.push(None);
                 continue;
             }
             let p_terms: HashSet<&str> = page.iter().map(|s| s.as_str()).collect();
-            let mut best: Option<(u32, usize)> = None;
-            for &ti in &targets {
-                let l = &lessons[ti];
-                let a_terms: HashSet<&str> = l.terms.iter().map(|s| s.as_str()).collect();
+            let mut raw_row = Vec::with_capacity(target_sets.len());
+            let mut best: Option<(u32, u32, usize, usize)> = None; // (eff_score, raw_score, ti, pos)
+
+            for (pos, (ti, a_terms, a_head)) in target_sets.iter().enumerate() {
                 let shared: u32 = p_terms
-                    .intersection(&a_terms)
-                    .map(|t| weight_of(t))
+                    .intersection(a_terms)
+                    .map(|t| {
+                        let w = weight_of(t);
+                        if a_head.contains(t) {
+                            w.saturating_mul(2)
+                        } else {
+                            w
+                        }
+                    })
                     .sum();
-                let union: u32 = a_terms.union(&p_terms).map(|t| weight_of(t)).sum();
-                let score = if union > 0 {
+                let union: u32 = a_terms
+                    .union(&p_terms)
+                    .map(|t| {
+                        let w = weight_of(t);
+                        if a_head.contains(t) {
+                            w.saturating_mul(2)
+                        } else {
+                            w
+                        }
+                    })
+                    .sum();
+                let raw_score = if union > 0 {
                     ((shared as f64 / union as f64) * 100.0).round() as u32
                 } else {
                     0
                 };
-                if score >= MIN_PAGE_SCORE && best.is_none_or(|(bs, _)| score > bs) {
-                    best = Some((score, ti));
+                raw_row.push(raw_score);
+
+                let bonus = match last_target_pos {
+                    Some(lp) if raw_score >= BRIDGE_MIN_RAW_SCORE && (lp..=lp + 2).contains(&pos) => {
+                        CONTINUITY_BONUS
+                    }
+                    _ => 0,
+                };
+                let eff_score = raw_score + bonus;
+                if eff_score >= MIN_PAGE_SCORE
+                    && raw_score >= MIN_PAGE_SCORE.saturating_sub(CONTINUITY_BONUS)
+                    && best.is_none_or(|(bs, _, _, _)| eff_score > bs)
+                {
+                    best = Some((eff_score, raw_score, *ti, pos));
                 }
             }
-            assignment.push(best.map(|(score, i)| (i, score)));
+            page_raw_scores.push(raw_row);
+            if let Some((_, raw_score, ti, pos)) = best {
+                last_target_pos = Some(pos);
+                assignment.push(Some((ti, raw_score)));
+            } else {
+                assignment.push(None);
+            }
+        }
+
+        // 1-page sandwich smoothing: if pages `p-1` and `p+1` both map to the same lesson `ti`,
+        // bridge a low-text middle page `p` (e.g. a diagram/solution page) when it is either
+        // unassigned (with non-empty text) or a weak single-page detour.
+        if assignment.len() >= 3 {
+            for p in 1..assignment.len() - 1 {
+                if book.pages[p].is_empty() {
+                    continue;
+                }
+                let (Some((left_ti, left_s)), Some((right_ti, right_s))) =
+                    (assignment[p - 1], assignment[p + 1])
+                else {
+                    continue;
+                };
+                if left_ti != right_ti {
+                    continue;
+                }
+                let Some(pos) = targets.iter().position(|&t| t == left_ti) else {
+                    continue;
+                };
+                let mid_raw_for_ti = page_raw_scores[p].get(pos).copied().unwrap_or(0);
+                let should_bridge = match assignment[p] {
+                    None => mid_raw_for_ti >= BRIDGE_MIN_RAW_SCORE / 2,
+                    Some((mid_ti, mid_s)) => {
+                        mid_ti != left_ti
+                            && mid_s < left_s.min(right_s)
+                            && mid_raw_for_ti + CONTINUITY_BONUS >= mid_s
+                    }
+                };
+                if should_bridge {
+                    assignment[p] = Some((left_ti, mid_raw_for_ti.max(MIN_PAGE_SCORE)));
+                }
+            }
         }
 
         // Merge consecutive pages assigned to the same lesson into ranges.
@@ -1478,25 +2296,47 @@ fn merge_series(
     producer_rank: u8,
 ) -> Vec<CourseSeries> {
     // Keep everything the existing file says with a higher precedence than this producer
-    // (user > tier3 > tier2 > tier1). Same-or-lower-precedence records are refreshed.
+    // (native = user > tier3 > tier2 > tier1) verbatim. Same-or-lower-precedence records
+    // are refreshed, and any machine series whose members are already owned by a protected
+    // higher-ranked series (for example, after a course's UDC code changed `site::` ->
+    // `site::811.112.2`) is trimmed/skipped so courses never land in duplicate series.
     let mut out: Vec<CourseSeries> = Vec::new();
-    let mut protected: HashSet<&str> = HashSet::new();
+    let mut protected_keys: HashSet<&str> = HashSet::new();
+    let mut protected_courses: HashSet<&str> = HashSet::new();
     for e in existing {
         if origin_rank(&e.origin) > producer_rank {
-            protected.insert(e.key.as_str());
+            protected_keys.insert(e.key.as_str());
+            for cid in &e.course_ids {
+                protected_courses.insert(cid.as_str());
+            }
             out.push(e.clone());
         }
     }
     for m in machine {
-        if !protected.contains(m.key.as_str()) {
-            out.push(m.clone());
+        if protected_keys.contains(m.key.as_str()) {
+            continue;
+        }
+        let remaining: Vec<String> = m
+            .course_ids
+            .iter()
+            .filter(|cid| !protected_courses.contains(cid.as_str()))
+            .cloned()
+            .collect();
+        if remaining.len() >= 2 {
+            let mut trimmed = m.clone();
+            trimmed.course_ids = remaining;
+            out.push(trimmed);
         }
     }
     out.sort_by(|a, b| a.key.cmp(&b.key));
     out
 }
 
-/// Distinctive terms per course (highest IDF weight first, up to `limit`).
+/// Distinctive terms per course (highest TF-IDF + headline weight first, up to `limit`).
+///
+/// Using log-TF * IDF (rather than binary IDF alone) prevents 1-off hapax/typos that all
+/// tie at `df == 1` from sorting alphabetically (`"aalborg"`, `"abfliegen"`, …) ahead of
+/// real recurring course topics.
 fn course_keywords(entries: &[CourseCatalogEntry], limit: usize) -> Vec<Vec<String>> {
     let n = entries.len();
     let mut df: HashMap<&str, usize> = HashMap::new();
@@ -1509,15 +2349,28 @@ fn course_keywords(entries: &[CourseCatalogEntry], limit: usize) -> Vec<Vec<Stri
     entries
         .iter()
         .map(|e| {
+            let require_repeat = e.terms.len() >= 30 && !e.term_weights.is_empty();
             let mut scored: Vec<(f64, &str)> = e
                 .terms
                 .iter()
-                .map(|t| {
+                .filter_map(|t| {
+                    let tf_w = e.term_weights.get(t.as_str()).copied().unwrap_or(1);
+                    if require_repeat && tf_w < 2 {
+                        return None;
+                    }
                     let freq = df.get(t.as_str()).copied().unwrap_or(n).max(1) as f64;
-                    let weight = if n > 0 { (n as f64 / freq).ln() } else { 0.0 };
-                    (weight, t.as_str())
+                    let idf = if n > 1 {
+                        ((n as f64 + 0.5) / (freq + 0.5)).ln().max(0.0)
+                    } else {
+                        1.0
+                    };
+                    if n > 1 && freq as usize >= n {
+                        return None;
+                    }
+                    let bigram_boost = if t.contains(' ') { 1.35 } else { 1.0 };
+                    let weight = (1.0 + (tf_w as f64).ln()) * idf * bigram_boost;
+                    (weight > 0.0).then_some((weight, t.as_str()))
                 })
-                .filter(|(w, _)| *w > 0.0)
                 .collect();
             scored.sort_by(|a, b| {
                 b.0.partial_cmp(&a.0)
@@ -1533,28 +2386,42 @@ fn course_keywords(entries: &[CourseCatalogEntry], limit: usize) -> Vec<Vec<Stri
         .collect()
 }
 
-/// Distinctive terms per lesson (highest IDF weight first, up to `limit`).
+/// Distinctive terms per lesson (highest TF-IDF + headline weight first, up to `limit`).
 fn lesson_keywords(lessons: &[LessonCatalogEntry], limit: usize) -> Vec<Vec<String>> {
     let n = lessons.len();
+    let all_sets: Vec<HashSet<&str>> = lessons
+        .iter()
+        .map(|l| {
+            l.terms
+                .iter()
+                .chain(l.headline_terms.iter())
+                .map(|s| s.as_str())
+                .collect()
+        })
+        .collect();
     let mut df: HashMap<&str, usize> = HashMap::new();
-    for l in lessons {
-        let unique: HashSet<&str> = l.terms.iter().map(|s| s.as_str()).collect();
-        for t in unique {
+    for unique in &all_sets {
+        for &t in unique {
             *df.entry(t).or_insert(0) += 1;
         }
     }
     lessons
         .iter()
-        .map(|l| {
-            let mut scored: Vec<(f64, &str)> = l
-                .terms
+        .enumerate()
+        .map(|(idx, l)| {
+            let mut scored: Vec<(f64, &str)> = all_sets[idx]
                 .iter()
-                .map(|t| {
-                    let freq = df.get(t.as_str()).copied().unwrap_or(n).max(1) as f64;
-                    let weight = if n > 0 { (n as f64 / freq).ln() } else { 0.0 };
-                    (weight, t.as_str())
+                .filter_map(|&t| {
+                    let freq = df.get(t).copied().unwrap_or(n).max(1) as f64;
+                    if n > 1 && freq as usize >= n {
+                        return None;
+                    }
+                    let idf = if n > 1 { (n as f64 / freq).ln() } else { 1.0 };
+                    let tf_w = l.term_weights.get(t).copied().unwrap_or(1);
+                    let bigram_boost = if t.contains(' ') { 1.35 } else { 1.0 };
+                    let weight = (1.0 + (tf_w as f64).ln()) * idf * bigram_boost;
+                    (weight > 0.0).then_some((weight, t))
                 })
-                .filter(|(w, _)| *w > 0.0)
                 .collect();
             scored.sort_by(|a, b| {
                 b.0.partial_cmp(&a.0)
@@ -1644,19 +2511,33 @@ const CANDIDATE_NEIGHBOURS_PER_LESSON: usize = 5;
 /// effectively keeps every lesson's top-5 neighbours rather than dropping whole lessons).
 const MAX_CANDIDATE_PAIRS: usize = 5000;
 
-/// Tier 1 lexical shortlist for Tier 2: each lesson's top-5 most similar lessons (any
-/// course, including its own), deduplicated and capped. Tier 2 can embed/rerank these
-/// instead of comparing all ~N² lesson pairs itself.
+/// Tier 1 lexical shortlist for Tier 2 hybrid fusion: keeps both top cross-course AND top
+/// same-course field-weighted neighbours per lesson so intra-course siblings never starve
+/// cross-course candidates.
 fn compute_candidate_pairs(lessons: &[LessonCatalogEntry]) -> Vec<CandidatePair> {
     let n = lessons.len();
     if n < 2 {
         return Vec::new();
     }
 
+    let sets: Vec<HashSet<&str>> = lessons
+        .iter()
+        .map(|l| {
+            l.terms
+                .iter()
+                .chain(l.headline_terms.iter())
+                .map(|s| s.as_str())
+                .collect()
+        })
+        .collect();
+    let heads: Vec<HashSet<&str>> = lessons
+        .iter()
+        .map(|l| l.headline_terms.iter().map(|s| s.as_str()).collect())
+        .collect();
+
     let mut df: HashMap<String, usize> = HashMap::new();
-    for l in lessons {
-        let unique: HashSet<&str> = l.terms.iter().map(|s| s.as_str()).collect();
-        for t in unique {
+    for unique in &sets {
+        for &t in unique {
             *df.entry(t.to_string()).or_insert(0) += 1;
         }
     }
@@ -1671,39 +2552,59 @@ fn compute_candidate_pairs(lessons: &[LessonCatalogEntry]) -> Vec<CandidatePair>
             (((n as f64) / (freq as f64)).ln() * 10.0).round() as u32
         }
     };
-    let sets: Vec<HashSet<&str>> = lessons
-        .iter()
-        .map(|l| l.terms.iter().map(|s| s.as_str()).collect())
-        .collect();
 
-    let mut neighbours: Vec<Vec<(u32, usize)>> = vec![Vec::new(); n];
+    let mut cross_neighbours: Vec<Vec<(u32, usize)>> = vec![Vec::new(); n];
+    let mut same_neighbours: Vec<Vec<(u32, usize)>> = vec![Vec::new(); n];
     for i in 0..n {
         for j in (i + 1)..n {
             if sets[i].is_empty() || sets[j].is_empty() {
                 continue;
             }
-            let shared: u32 = sets[i].intersection(&sets[j]).map(|t| weight_of(t)).sum();
-            if shared == 0 {
+            let mut shared = 0.0f64;
+            let mut union = 0.0f64;
+            for &t in sets[i].union(&sets[j]) {
+                let idf = weight_of(t) as f64;
+                if idf <= 0.0 {
+                    continue;
+                }
+                let wa = if sets[i].contains(t) {
+                    idf * lesson_term_multiplier(&lessons[i], t, &heads[i])
+                } else {
+                    0.0
+                };
+                let wb = if sets[j].contains(t) {
+                    idf * lesson_term_multiplier(&lessons[j], t, &heads[j])
+                } else {
+                    0.0
+                };
+                shared += wa.min(wb);
+                union += wa.max(wb);
+            }
+            if shared <= 0.0 || union <= 0.0 {
                 continue;
             }
-            let union: u32 = sets[i].union(&sets[j]).map(|t| weight_of(t)).sum();
-            if union == 0 {
-                continue;
-            }
-            let score = ((shared as f64 / union as f64) * 100.0).round() as u32;
+            let score = ((shared / union) * 100.0).round() as u32;
             if score == 0 {
                 continue;
             }
-            neighbours[i].push((score, j));
-            neighbours[j].push((score, i));
+            if lessons[i].course_id == lessons[j].course_id {
+                same_neighbours[i].push((score, j));
+                same_neighbours[j].push((score, i));
+            } else {
+                cross_neighbours[i].push((score, j));
+                cross_neighbours[j].push((score, i));
+            }
         }
     }
 
     let mut selected: HashMap<(usize, usize), u32> = HashMap::new();
-    for (i, list) in neighbours.iter_mut().enumerate() {
-        list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        list.truncate(CANDIDATE_NEIGHBOURS_PER_LESSON);
-        for &(score, j) in list.iter() {
+    let per_bucket = CANDIDATE_NEIGHBOURS_PER_LESSON.div_ceil(2).max(3);
+    for i in 0..n {
+        cross_neighbours[i].sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        cross_neighbours[i].truncate(per_bucket);
+        same_neighbours[i].sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        same_neighbours[i].truncate(per_bucket);
+        for &(score, j) in cross_neighbours[i].iter().chain(same_neighbours[i].iter()) {
             let key = if i < j { (i, j) } else { (j, i) };
             let slot = selected.entry(key).or_insert(0);
             if score > *slot {
@@ -1786,9 +2687,18 @@ fn weighted_jaccard(
     }
 }
 
-/// Guess a level for courses without a CEFR token in their title, by comparing their
-/// terms with courses whose level is known. Returns `(level, confidence 0..100)`.
-fn infer_levels(entries: &[CourseCatalogEntry]) -> Vec<Option<(String, u32)>> {
+/// 3-vote ensemble CEFR level estimator: combines 1) explicit title/lesson badges,
+/// 2) cross-course topic/concept similarity to known-level courses, and 3) target-language
+/// vocabulary & sentence-length profiling.
+///
+/// Returns `(inferred_for_untitled, full_signals)` per course. When a course title already
+/// carries an explicit CEFR badge, `inferred_for_untitled` stays `None` (since `cefrLevel`
+/// is already known) while `full_signals` still records every sub-signal transparently.
+fn infer_levels_ensemble(
+    entries: &[CourseCatalogEntry],
+    lessons: &[LessonCatalogEntry],
+    series: &[CourseSeries],
+) -> Vec<(Option<(String, u32)>, LevelSignals)> {
     let n = entries.len();
     let mut df: HashMap<String, usize> = HashMap::new();
     for e in entries {
@@ -1798,34 +2708,395 @@ fn infer_levels(entries: &[CourseCatalogEntry]) -> Vec<Option<(String, u32)>> {
         }
     }
     let names = ["A1", "A2", "B1", "B2", "C1", "C2"];
+    let rank_of_name = |name: &str| -> Option<u8> { cefr_rank(name) };
+    let idx_by_id: HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.course_id.as_str(), i))
+        .collect();
 
-    entries
+    // Courses leading a handoff/primer series with a much larger sequel also count as primers.
+    let mut series_primer_ids: HashSet<&str> = HashSet::new();
+    for ser in series {
+        if matches!(ser.ordered_by.as_str(), "handoff" | "primer") && ser.course_ids.len() >= 2 {
+            if let (Some(&first_idx), Some(&next_idx)) = (
+                idx_by_id.get(ser.course_ids[0].as_str()),
+                idx_by_id.get(ser.course_ids[1].as_str()),
+            ) {
+                let first = &entries[first_idx];
+                let next = &entries[next_idx];
+                if first.core_lesson_count > 0
+                    && first.core_lesson_count <= 15
+                    && next.core_lesson_count >= first.core_lesson_count.saturating_mul(2)
+                {
+                    series_primer_ids.insert(first.course_id.as_str());
+                }
+            }
+        }
+    }
+
+    let mut results: Vec<(Option<(String, u32)>, LevelSignals)> = entries
         .iter()
         .map(|e| {
-            if cefr_rank(&e.title).is_some() {
-                return None; // already known from the title
-            }
+            let explicit_rank = cefr_rank(&e.title);
+            let hints = level_hints_for(lessons, &e.course_id);
+            let title_level = explicit_rank
+                .map(|r| names[r as usize].to_string())
+                .or_else(|| hints.first().cloned());
+
+            // Vote 2: Cross-course topic + concept similarity to known-level courses.
             let mut weighted_rank = 0.0f64;
             let mut sim_sum = 0.0f64;
             let mut known_count = 0usize;
+            let e_concepts: HashSet<&str> = e.concepts.iter().map(|s| s.as_str()).collect();
             for k in entries {
+                if k.course_id == e.course_id {
+                    continue;
+                }
                 if let Some(rank) = cefr_rank(&k.title) {
                     known_count += 1;
-                    let sim = weighted_jaccard(&e.terms, &k.terms, &df, n) as f64;
+                    let term_sim = weighted_jaccard(&e.terms, &k.terms, &df, n) as f64;
+                    let shared_concepts = k
+                        .concepts
+                        .iter()
+                        .filter(|c| e_concepts.contains(c.as_str()))
+                        .count() as f64;
+                    let sim = (term_sim + shared_concepts * 12.0).min(100.0);
                     if sim > 0.0 {
                         weighted_rank += sim * rank as f64;
                         sim_sum += sim;
                     }
                 }
             }
-            if sim_sum <= 0.0 || known_count == 0 {
-                return None;
+            let neighbor = if sim_sum > 0.0 && known_count > 0 {
+                let avg = ((weighted_rank / sim_sum).round() as usize).min(names.len() - 1);
+                let conf = ((sim_sum / known_count as f64).round() as u32).min(100);
+                Some((names[avg].to_string(), conf))
+            } else {
+                None
+            };
+
+            // Vote 3: Target-language vocabulary + sentence-complexity profile.
+            let vocab = e
+                .vocab_estimate
+                .as_ref()
+                .map(|v| (v.level.clone(), v.confidence, v.avg_sentence_words));
+
+            let is_primer = explicit_rank.is_none()
+                && hints.is_empty()
+                && (looks_like_primer_course(e)
+                    || series_primer_ids.contains(e.course_id.as_str()));
+
+            let signals = LevelSignals {
+                title_level: title_level.clone(),
+                neighbor_level: neighbor.as_ref().map(|(l, _)| l.clone()),
+                neighbor_score: neighbor.as_ref().map(|(_, s)| *s),
+                vocab_level: vocab.as_ref().map(|(l, _, _)| l.clone()),
+                vocab_score: vocab.as_ref().map(|(_, s, _)| *s),
+                avg_sentence_words: vocab.as_ref().map(|(_, _, w)| *w),
+                is_primer,
+            };
+
+            if explicit_rank.is_some() {
+                return (None, signals);
             }
-            let avg = ((weighted_rank / sim_sum).round() as usize).min(names.len() - 1);
-            let confidence = (sim_sum / known_count as f64).round() as u32;
-            Some((names[avg].to_string(), confidence))
+
+            // Combine available non-explicit votes (lesson-title hints + neighbor + vocab).
+            let mut vote_num = 0.0f64;
+            let mut vote_den = 0.0f64;
+            let mut conf_parts: Vec<u32> = Vec::new();
+            if let Some(hint_lvl) = hints.first() {
+                if let Some(r) = rank_of_name(hint_lvl) {
+                    vote_num += r as f64 * 1.4;
+                    vote_den += 1.4;
+                    conf_parts.push(70);
+                }
+            }
+            if let Some((nl, ns)) = &neighbor {
+                if let Some(r) = rank_of_name(nl) {
+                    let w = (*ns as f64 / 100.0).max(0.25);
+                    vote_num += r as f64 * w;
+                    vote_den += w;
+                    conf_parts.push(*ns);
+                }
+            }
+            if let Some((vl, vs, _)) = &vocab {
+                if let Some(r) = rank_of_name(vl) {
+                    let w = (*vs as f64 / 100.0).max(0.35) * 1.15;
+                    vote_num += r as f64 * w;
+                    vote_den += w;
+                    conf_parts.push(*vs);
+                }
+            }
+
+            let raw_conf = if conf_parts.is_empty() {
+                0
+            } else {
+                let sum: u32 = conf_parts.iter().sum();
+                (sum / conf_parts.len() as u32).min(100)
+            };
+
+            if is_primer {
+                // Beginner primers taught in English should not be pulled up to A2 by grammar
+                // metalanguage overlapping intermediate courses.
+                return (Some(("A1".to_string(), raw_conf.max(75))), signals);
+            }
+
+            if vote_den <= 0.0 {
+                (None, signals)
+            } else {
+                let final_idx = ((vote_num / vote_den).round() as usize).min(names.len() - 1);
+                (Some((names[final_idx].to_string(), raw_conf)), signals)
+            }
         })
+        .collect();
+
+    // Monotonic series-predecessor cap: if Course A precedes Course B inside an ordered series,
+    // A's inferred level must never exceed B's known or inferred level.
+    for ser in series {
+        if !matches!(
+            ser.ordered_by.as_str(),
+            "handoff" | "primer" | "number" | "user" | "native"
+        ) || ser.course_ids.len() < 2
+        {
+            continue;
+        }
+        for pair in ser.course_ids.windows(2).rev() {
+            let (Some(&ai), Some(&bi)) = (
+                idx_by_id.get(pair[0].as_str()),
+                idx_by_id.get(pair[1].as_str()),
+            ) else {
+                continue;
+            };
+            if cefr_rank(&entries[ai].title).is_some() {
+                continue;
+            }
+            let rank_b = cefr_rank(&entries[bi].title).or_else(|| {
+                results[bi]
+                    .0
+                    .as_ref()
+                    .and_then(|(lvl, _)| rank_of_name(lvl))
+            });
+            if let Some(rb) = rank_b {
+                let clamp = match &results[ai].0 {
+                    Some((la, _)) => rank_of_name(la).is_some_and(|ra| ra > rb),
+                    None => false,
+                };
+                if clamp {
+                    let conf = results[ai].0.as_ref().map(|(_, s)| *s).unwrap_or(60);
+                    results[ai].0 = Some((names[rb as usize].to_string(), conf));
+                }
+            }
+        }
+    }
+
+    results
+}
+
+/// Backward-compatible wrapper used by unit tests.
+#[cfg(test)]
+fn infer_levels(entries: &[CourseCatalogEntry]) -> Vec<Option<(String, u32)>> {
+    infer_levels_ensemble(entries, &[], &[])
+        .into_iter()
+        .map(|(inf, _)| inf)
         .collect()
+}
+
+/// Derive deterministic `origin: "tier1"` prerequisite edges from consistent syllabus
+/// ordering across courses/series: when concept `A` is introduced strictly before concept `B`
+/// across 2+ courses with zero contradictions (or within an ordered CEFR series where later
+/// lessons teaching `B` keep referencing `A`'s terms), propose `A -> B` and transitively
+/// reduce redundant shortcuts.
+fn compute_concept_edges(
+    lessons: &[LessonCatalogEntry],
+    series: &[CourseSeries],
+) -> Vec<ConceptEdge> {
+    // Map each course -> ordered list of lessons -> first index (0..1 normalized & raw) of each concept.
+    let mut first_pos_in_course: HashMap<(&str, &str), (usize, &str)> = HashMap::new();
+    let mut course_lesson_counts: HashMap<&str, usize> = HashMap::new();
+    let mut concept_terms: HashMap<&str, HashSet<&str>> = HashMap::new();
+
+    for l in lessons {
+        let idx = *course_lesson_counts.get(l.course_id.as_str()).unwrap_or(&0);
+        course_lesson_counts.insert(l.course_id.as_str(), idx + 1);
+        if l.role == "meta" {
+            continue;
+        }
+        for c in &l.concepts {
+            first_pos_in_course
+                .entry((l.course_id.as_str(), c.as_str()))
+                .or_insert((idx, l.lesson_title.as_str()));
+            let slot = concept_terms.entry(c.as_str()).or_default();
+            for ht in &l.headline_terms {
+                slot.insert(ht.as_str());
+            }
+        }
+    }
+
+    let mut all_concepts: Vec<&str> = concept_terms.keys().copied().collect();
+    all_concepts.sort();
+    if all_concepts.len() < 2 {
+        return Vec::new();
+    }
+
+    // Also build a global sequence position across ordered series (e.g. A1 -> A2 -> B1).
+    let mut first_pos_in_series: HashMap<(&str, &str), (usize, usize, &str, &str)> = HashMap::new();
+    for ser in series {
+        if matches!(
+            ser.ordered_by.as_str(),
+            "cefr" | "number" | "handoff" | "primer" | "user" | "native"
+        ) {
+            for (c_ord, cid) in ser.course_ids.iter().enumerate() {
+                for l in lessons.iter().filter(|l| &l.course_id == cid && l.role != "meta") {
+                    for c in &l.concepts {
+                        if let Some(&(pos, _)) = first_pos_in_course.get(&(cid.as_str(), c.as_str()))
+                        {
+                            first_pos_in_series
+                                .entry((ser.key.as_str(), c.as_str()))
+                                .or_insert((c_ord, pos, cid.as_str(), l.lesson_title.as_str()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let course_ids: Vec<&str> = course_lesson_counts.keys().copied().collect();
+    // Raw directed edges `(i -> j)` with `(supporting_courses, evidence)`.
+    let mut raw_edges: HashMap<(usize, usize), (Vec<String>, String)> = HashMap::new();
+
+    for (i, &ca) in all_concepts.iter().enumerate() {
+        let ns_a = ca.rsplit_once(':').map(|(p, _)| p).unwrap_or("");
+        for (j, &cb) in all_concepts.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let ns_b = cb.rsplit_once(':').map(|(p, _)| p).unwrap_or("");
+            if ns_a != ns_b {
+                continue; // only link concepts within the same domain namespace (e.g. `de:grammar`)
+            }
+
+            let mut a_before_b: Vec<(&str, &str, &str)> = Vec::new();
+            let mut b_before_a = 0usize;
+
+            for &cid in &course_ids {
+                if let (Some(&(pa, ta)), Some(&(pb, tb))) = (
+                    first_pos_in_course.get(&(cid, ca)),
+                    first_pos_in_course.get(&(cid, cb)),
+                ) {
+                    if pa < pb {
+                        a_before_b.push((cid, ta, tb));
+                    } else if pb < pa {
+                        b_before_a += 1;
+                    }
+                }
+            }
+
+            // Cross-course within an ordered series (e.g. taught in A1 before B1).
+            let mut series_support: Option<(&str, &str, &str, &str)> = None;
+            for ser in series {
+                if let (Some(&(ca_ord, ca_pos, ca_cid, ta)), Some(&(cb_ord, cb_pos, cb_cid, tb))) = (
+                    first_pos_in_series.get(&(ser.key.as_str(), ca)),
+                    first_pos_in_series.get(&(ser.key.as_str(), cb)),
+                ) {
+                    if (ca_ord, ca_pos) < (cb_ord, cb_pos) && ca_cid != cb_cid {
+                        series_support = Some((ca_cid, ta, cb_cid, tb));
+                    } else if (cb_ord, cb_pos) < (ca_ord, ca_pos) {
+                        b_before_a += 1;
+                    }
+                }
+            }
+
+            if b_before_a > 0 {
+                continue;
+            }
+
+            if a_before_b.len() >= 2 {
+                let mut courses: Vec<String> =
+                    a_before_b.iter().map(|(c, _, _)| (*c).to_string()).collect();
+                courses.sort();
+                courses.dedup();
+                let (c0, ta, tb) = a_before_b[0];
+                let evidence = format!(
+                    "Taught before `{cb}` across {} courses (e.g. `{c0}`: \"{ta}\" → \"{tb}\")",
+                    courses.len()
+                );
+                raw_edges.insert((i, j), (courses, evidence));
+            } else if a_before_b.len() == 1 {
+                if let Some((sc_a, _, sc_b, tb)) = series_support {
+                    let (c0, ta, _) = a_before_b[0];
+                    let mut courses = vec![c0.to_string(), sc_a.to_string(), sc_b.to_string()];
+                    courses.sort();
+                    courses.dedup();
+                    if courses.len() >= 2 {
+                        let evidence = format!(
+                            "Taught earlier in `{c0}` (\"{ta}\") and across ordered series `{sc_a}` → `{sc_b}` (\"{tb}\")"
+                        );
+                        raw_edges.insert((i, j), (courses, evidence));
+                    }
+                }
+            }
+        }
+    }
+
+    // Transitive reduction: drop `i -> k` whenever `i -> m` and a path `m ->* k` already exist,
+    // keeping clean step-by-step chains instead of N² clique arrows.
+    let n = all_concepts.len();
+    let mut reach = vec![vec![false; n]; n];
+    for &(u, v) in raw_edges.keys() {
+        reach[u][v] = true;
+    }
+    for mid in 0..n {
+        for u in 0..n {
+            if reach[u][mid] {
+                for v in 0..n {
+                    if reach[mid][v] {
+                        reach[u][v] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut edges: Vec<ConceptEdge> = raw_edges
+        .into_iter()
+        .filter(|&((u, v), _)| {
+            !(0..n).any(|mid| mid != u && mid != v && reach[u][mid] && reach[mid][v])
+        })
+        .map(|((u, v), (supporting_courses, evidence))| ConceptEdge {
+            from: all_concepts[u].to_string(),
+            to: all_concepts[v].to_string(),
+            kind: "prerequisite".to_string(),
+            supporting_courses,
+            evidence,
+            origin: "tier1".to_string(),
+        })
+        .collect();
+    edges.sort_by(|a, b| a.from.cmp(&b.from).then_with(|| a.to.cmp(&b.to)));
+    edges
+}
+
+/// Merge concept edges respecting `origin_rank` (`native = user > tier3 > tier2 > tier1`).
+fn merge_concept_edges(
+    machine: &[ConceptEdge],
+    existing: &[ConceptEdge],
+    producer_rank: u8,
+) -> Vec<ConceptEdge> {
+    let mut out: Vec<ConceptEdge> = Vec::new();
+    let mut protected: HashSet<(&str, &str)> = HashSet::new();
+    for e in existing {
+        if origin_rank(&e.origin) > producer_rank {
+            protected.insert((e.from.as_str(), e.to.as_str()));
+            out.push(e.clone());
+        }
+    }
+    for m in machine {
+        if !protected.contains(&(m.from.as_str(), m.to.as_str())) {
+            out.push(m.clone());
+        }
+    }
+    out.sort_by(|a, b| a.from.cmp(&b.from).then_with(|| a.to.cmp(&b.to)));
+    out
 }
 
 /// CEFR tokens found in a course's lesson titles (content-level level hints).
@@ -1925,6 +3196,10 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
     } else {
         None
     };
+    let existing_edges = existing_analysis
+        .as_ref()
+        .map(|a| a.concept_edges.clone())
+        .unwrap_or_default();
     let series = match existing_analysis {
         Some(existing) => merge_series(&machine_series, &existing.series, origin_rank("tier1")),
         None => machine_series,
@@ -1942,7 +3217,7 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
         }
     }
 
-    let inferred_levels = infer_levels(&entries);
+    let level_ensemble = infer_levels_ensemble(&entries, &lessons, &series);
     let mut first_lesson: HashMap<&str, &LessonCatalogEntry> = HashMap::new();
     let mut last_lesson: HashMap<&str, &LessonCatalogEntry> = HashMap::new();
     for l in &lessons {
@@ -1951,7 +3226,7 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
     }
     let overrides = load_classification_overrides(archive_root);
 
-    let courses: Vec<CourseAnalysisEntry> = entries
+    let mut courses: Vec<CourseAnalysisEntry> = entries
         .iter()
         .enumerate()
         .map(|(i, e)| CourseAnalysisEntry {
@@ -1966,8 +3241,10 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
             keywords: keywords[i].clone(),
             udc_assignment: resolve_udc_assignment(e, &overrides),
             level_hints: level_hints_for(&lessons, &e.course_id),
-            inferred_level: inferred_levels[i].as_ref().map(|(l, _)| l.clone()),
-            inferred_level_score: inferred_levels[i].as_ref().map(|(_, s)| *s),
+            inferred_level: level_ensemble[i].0.as_ref().map(|(l, _)| l.clone()),
+            inferred_level_score: level_ensemble[i].0.as_ref().map(|(_, s)| *s),
+            level_signals: Some(level_ensemble[i].1.clone()),
+            is_primer: level_ensemble[i].1.is_primer,
             start_lesson: first_lesson.get(e.course_id.as_str()).map(|l| LessonRef {
                 module_id: l.module_id.clone(),
                 lesson_id: l.lesson_id.clone(),
@@ -1981,6 +3258,82 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
             origin: "tier1".to_string(),
         })
         .collect();
+
+    // Order courses in curriculum sequence (subject -> level -> primer first -> series order -> title)
+    // so primers appear before full beginner courses instead of alphabetically at the end.
+    let mut series_anchor_title: HashMap<String, String> = HashMap::new();
+    for c in &courses {
+        if c.is_primer {
+            continue;
+        }
+        if let Some(sk) = &c.series_key {
+            let entry = series_anchor_title
+                .entry(sk.clone())
+                .or_insert_with(|| c.title.to_lowercase());
+            if c.series_position == Some(1) {
+                *entry = c.title.to_lowercase();
+            }
+        }
+    }
+    courses.sort_by(|a, b| {
+        let udc_a = a
+            .udc_assignment
+            .as_ref()
+            .map(|u| u.code.as_str())
+            .unwrap_or("");
+        let udc_b = b
+            .udc_assignment
+            .as_ref()
+            .map(|u| u.code.as_str())
+            .unwrap_or("");
+        let lvl_a = a
+            .cefr_level
+            .as_deref()
+            .or(a.inferred_level.as_deref())
+            .and_then(cefr_rank)
+            .unwrap_or(99);
+        let lvl_b = b
+            .cefr_level
+            .as_deref()
+            .or(b.inferred_level.as_deref())
+            .and_then(cefr_rank)
+            .unwrap_or(99);
+        let anchor_a = a
+            .series_key
+            .as_ref()
+            .and_then(|sk| series_anchor_title.get(sk))
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        let anchor_b = b
+            .series_key
+            .as_ref()
+            .and_then(|sk| series_anchor_title.get(sk))
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        udc_a
+            .cmp(udc_b)
+            .then_with(|| lvl_a.cmp(&lvl_b))
+            .then_with(|| (!a.is_primer).cmp(&(!b.is_primer)))
+            .then_with(|| {
+                let ta = if anchor_a.is_empty() {
+                    a.title.to_lowercase()
+                } else {
+                    anchor_a.to_string()
+                };
+                let tb = if anchor_b.is_empty() {
+                    b.title.to_lowercase()
+                } else {
+                    anchor_b.to_string()
+                };
+                ta.cmp(&tb)
+            })
+            .then_with(|| {
+                a.series_position
+                    .unwrap_or(usize::MAX)
+                    .cmp(&b.series_position.unwrap_or(usize::MAX))
+            })
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
 
     let lkw = lesson_keywords(&lessons, 8);
     let topic_index = build_topic_index(&lessons, &lkw);
@@ -1998,6 +3351,8 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
 
     let term_df = compute_term_df(&entries, &lessons);
     let candidate_pairs = compute_candidate_pairs(&lessons);
+    let machine_edges = compute_concept_edges(&lessons, &series);
+    let concept_edges = merge_concept_edges(&machine_edges, &existing_edges, origin_rank("tier1"));
 
     let (book_mappings, book_page_texts) =
         compute_book_mappings_from_sources(&lessons, &book_sources);
@@ -2016,20 +3371,13 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
         topic_index,
         term_df,
         candidate_pairs,
+        concept_edges,
     };
 
     let path = library_analysis_path(archive_root);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create {}: {}", parent.display(), e))?;
-    }
     let json = serde_json::to_string_pretty(&analysis)
         .map_err(|e| format!("Failed to serialize analysis: {}", e))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)
-        .map_err(|e| format!("Failed to write {}: {}", tmp.display(), e))?;
-    std::fs::rename(&tmp, &path)
-        .map_err(|e| format!("Failed to replace {}: {}", path.display(), e))?;
+    write_atomic(&path, &json)?;
 
     let text_cache = TextCache {
         schema_version: TEXT_CACHE_SCHEMA_VERSION,
@@ -2051,6 +3399,10 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
                     t.sort();
                     t
                 },
+                headline_terms: l.headline_terms.clone(),
+                term_weights: l.term_weights.clone(),
+                headline_text: l.headline_text.clone(),
+                clips: l.clips.clone(),
             })
             .collect(),
         book_pages: book_page_texts,
@@ -2058,15 +3410,32 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
     let cache_path = text_cache_path(archive_root);
     let cache_json = serde_json::to_string(&text_cache)
         .map_err(|e| format!("Failed to serialize text cache: {}", e))?;
-    std::fs::write(&cache_path, cache_json)
-        .map_err(|e| format!("Failed to write {}: {}", cache_path.display(), e))?;
+    write_atomic(&cache_path, &cache_json)?;
 
     let map_path = library_map_path(archive_root);
     let map = render_library_map(&analysis);
-    std::fs::write(&map_path, map)
-        .map_err(|e| format!("Failed to write {}: {}", map_path.display(), e))?;
+    write_atomic(&map_path, &map)?;
 
     Ok(analysis)
+}
+
+fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create {}: {}", parent.display(), e))?;
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "state".to_string());
+    let nonce = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+    let tmp = path.with_file_name(format!(".{}.{}.{}.tmp", name, std::process::id(), nonce));
+    std::fs::write(&tmp, contents)
+        .map_err(|e| format!("Failed to write {}: {}", tmp.display(), e))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Failed to replace {}: {}", path.display(), e)
+    })
 }
 
 /// Path of the generated human-readable summary: `<archive_root>/state/library-map.md`.
@@ -2121,8 +3490,24 @@ pub fn render_library_map(a: &LibraryAnalysis) -> String {
         for (i, id) in ser.course_ids.iter().enumerate() {
             let c = a.courses.iter().find(|c| &c.course_id == id);
             let title = c.map(|c| c.title.as_str()).unwrap_or(id.as_str());
-            let lvl = c.and_then(|c| c.cefr_level.as_deref()).unwrap_or("—");
-            s.push_str(&format!("{}. {} — level {} (`{}`)\n", i + 1, md_cell(title), lvl, id));
+            let lvl = c
+                .and_then(|c| c.cefr_level.as_deref())
+                .map(|l| l.to_string())
+                .or_else(|| c.and_then(|c| c.inferred_level.as_deref()).map(|l| format!("~{}", l)))
+                .unwrap_or_else(|| "—".to_string());
+            let primer_tag = if c.is_some_and(|c| c.is_primer) {
+                " (primer)"
+            } else {
+                ""
+            };
+            s.push_str(&format!(
+                "{}. {} — level {}{} (`{}`)\n",
+                i + 1,
+                md_cell(title),
+                lvl,
+                primer_tag,
+                id
+            ));
         }
         s.push('\n');
     }
@@ -2206,6 +3591,19 @@ pub fn render_library_map(a: &LibraryAnalysis) -> String {
         ));
     }
     s.push('\n');
+
+    if !a.concept_edges.is_empty() {
+        s.push_str("## Concept prerequisite path (origin tier1)\n\n");
+        for edge in &a.concept_edges {
+            s.push_str(&format!(
+                "- `{}` → `{}` — {}\n",
+                edge.from,
+                edge.to,
+                md_cell(&edge.evidence)
+            ));
+        }
+        s.push('\n');
+    }
 
     let guessed: Vec<_> = a
         .courses
@@ -2396,6 +3794,14 @@ mod tests {
             concepts: concepts.iter().map(|s| s.to_string()).collect(),
             lesson_titles: lessons.iter().map(|s| s.to_string()).collect(),
             terms: terms.into_iter().collect(),
+            term_weights: HashMap::new(),
+            vocab_estimate: None,
+            core_lesson_count: lessons
+                .iter()
+                .filter(|t| classify_lesson_role(t) == "core")
+                .count(),
+            outro_text: String::new(),
+            base_language_primer_signal: false,
         }
     }
 
@@ -2414,8 +3820,13 @@ mod tests {
             module_title: "Module".to_string(),
             lesson_id: lesson_id.to_string(),
             lesson_title: lesson_title.to_string(),
+            role: "core".to_string(),
             concepts: Vec::new(),
             terms: terms.iter().map(|s| s.to_string()).collect(),
+            headline_terms: Vec::new(),
+            term_weights: HashMap::new(),
+            clips: Vec::new(),
+            headline_text: String::new(),
             content_hash: String::new(),
             text: String::new(),
             source_fingerprint: String::new(),
@@ -2938,5 +4349,234 @@ mod tests {
         assert!(!pairs[0].same_course);
         assert!(pairs[0].shared_terms.iter().any(|t| t == "gender"));
         assert_eq!(pairs[0].origin, "tier1");
+    }
+
+    #[test]
+    fn higher_tier_series_prevents_duplicate_machine_series_when_udc_changes() {
+        // User hand-sorted g1/g2 when unclassified (`site.com::`). After UDC is assigned,
+        // Tier 1 emits `site.com::811.112.2` for the same courses — merge_series must keep
+        // the user's record verbatim and not emit a duplicate machine series for g1/g2.
+        let user_series = vec![CourseSeries {
+            key: "site.com::".to_string(),
+            label: "My German Path".to_string(),
+            ordered_by: "user".to_string(),
+            course_ids: vec!["g2".to_string(), "g1".to_string()],
+            origin: "user".to_string(),
+        }];
+        let machine_after_udc = vec![CourseSeries {
+            key: "site.com::811.112.2".to_string(),
+            label: "site.com::811.112.2".to_string(),
+            ordered_by: "unknown".to_string(),
+            course_ids: vec!["g1".to_string(), "g2".to_string()],
+            origin: "tier1".to_string(),
+        }];
+        let merged = merge_series(&machine_after_udc, &user_series, origin_rank("tier1"));
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].origin, "user");
+        assert_eq!(merged[0].course_ids, vec!["g2", "g1"]);
+    }
+
+    #[test]
+    fn multibyte_short_words_and_lone_version_numbers_do_not_misfire() {
+        // 3-character umlaut token ending in 's' ("öls" = 3 chars, 4 UTF-8 bytes) must not
+        // be stemmed down to 2 chars and dropped.
+        let toks = title_tokens("Öls und Gas");
+        assert!(toks.contains("öls"));
+
+        // A lone version number on an unmatching stem ("Blender 4 Intro" + "Blender Modeling")
+        // or a 4-digit year ("Tax Guide 2026" + "Tax Guide") must not force `"number"` order.
+        let mut b4 = entry("b4", "Blender 4 Intro", "004.9", &[], &[]);
+        b4.source_host = "school.example".to_string();
+        let mut bm = entry("bm", "Blender Modeling", "004.9", &[], &[]);
+        bm.source_host = "school.example".to_string();
+        let s = detect_series(&[b4, bm]);
+        assert_eq!(s[0].ordered_by, "unknown");
+
+        let mut t1 = entry("t1", "Tax Guide", "336.2", &[], &[]);
+        t1.source_host = "tax.example".to_string();
+        let mut t2 = entry("t2", "Tax Guide 2026", "336.2", &[], &[]);
+        t2.source_host = "tax.example".to_string();
+        let s_year = detect_series(&[t2, t1]);
+        assert_eq!(s_year[0].ordered_by, "unknown");
+    }
+
+    #[test]
+    fn bigrams_and_headline_boost_surface_topic_pair_over_long_transcript_noise() {
+        let toks = title_tokens("What is Noun Genders and Word Order?");
+        assert!(toks.contains("noun gender"));
+        assert!(toks.contains("word order"));
+
+        // Lesson A ("What is noun gender?") has a long noisy body; Lesson B ("Noun Genders and Articles")
+        // shares the headline bigram + concept; Lesson C is a short meta wrapper sharing one body word.
+        let mut a = lesson("gf", "l1", "What is noun gender?", &["noun", "gender", "noun gender", "apple", "banana", "carrot", "desk", "eagle", "forest", "guitar", "hotel", "island", "jacket"]);
+        a.headline_terms = vec!["noun".into(), "gender".into(), "noun gender".into()];
+        let mut b = lesson("a1", "l2", "Noun Genders and Articles", &["noun", "gender", "article", "noun gender"]);
+        b.headline_terms = vec!["noun".into(), "gender".into(), "article".into(), "noun gender".into()];
+        let mut meta = lesson("a1", "l0", "Welcome to A1", &["apple"]);
+        meta.role = "meta".into();
+
+        let overlaps = compute_lesson_overlaps(&[a, b, meta]);
+        assert!(!overlaps.is_empty());
+        assert_eq!(overlaps[0].lesson_a_id, "l1");
+        assert_eq!(overlaps[0].lesson_b_id, "l2");
+        assert!(overlaps[0].score > 30);
+    }
+
+    #[test]
+    fn concept_edges_reduce_transitively_and_never_overwrite_higher_tier_edges() {
+        // Two courses both teach noun-gender -> nominative -> accusative in that order.
+        let mut c1_l1 = lesson("c1", "1", "Noun Gender", &["gender"]);
+        c1_l1.concepts = vec!["de:grammar:noun-gender".into()];
+        let mut c1_l2 = lesson("c1", "2", "Nominative", &["nominative"]);
+        c1_l2.concepts = vec!["de:grammar:nominative".into()];
+        let mut c1_l3 = lesson("c1", "3", "Accusative", &["accusative"]);
+        c1_l3.concepts = vec!["de:grammar:accusative".into()];
+
+        let mut c2_l1 = lesson("c2", "1", "Gender", &["gender"]);
+        c2_l1.concepts = vec!["de:grammar:noun-gender".into()];
+        let mut c2_l2 = lesson("c2", "2", "Nominative", &["nominative"]);
+        c2_l2.concepts = vec!["de:grammar:nominative".into()];
+        let mut c2_l3 = lesson("c2", "3", "Accusative", &["accusative"]);
+        c2_l3.concepts = vec!["de:grammar:accusative".into()];
+
+        let edges = compute_concept_edges(
+            &[c1_l1, c1_l2, c1_l3, c2_l1, c2_l2, c2_l3],
+            &[],
+        );
+        // Transitively reduced: gender -> nominative and nominative -> accusative,
+        // without the redundant shortcut gender -> accusative.
+        assert_eq!(edges.len(), 2);
+        assert!(edges.iter().any(|e| e.from == "de:grammar:noun-gender" && e.to == "de:grammar:nominative"));
+        assert!(edges.iter().any(|e| e.from == "de:grammar:nominative" && e.to == "de:grammar:accusative"));
+
+        // Higher-ranked `user` or `tier3` edge must never be overwritten by `tier1`.
+        let user_edge = ConceptEdge {
+            from: "de:grammar:noun-gender".into(),
+            to: "de:grammar:nominative".into(),
+            kind: "prerequisite".into(),
+            supporting_courses: vec!["hand-curated".into()],
+            evidence: "Confirmed by learner".into(),
+            origin: "user".into(),
+        };
+        let merged = merge_concept_edges(&edges, &[user_edge], origin_rank("tier1"));
+        let kept = merged
+            .iter()
+            .find(|e| e.from == "de:grammar:noun-gender" && e.to == "de:grammar:nominative")
+            .unwrap();
+        assert_eq!(kept.origin, "user");
+        assert_eq!(kept.evidence, "Confirmed by learner");
+    }
+
+    #[test]
+    fn vtt_captions_extract_timestamped_media_clips_into_text_cache() {
+        let dir = temp_dir("vtt_clips");
+        let course_dir = dir.join("courses").join("german-a1");
+        let lesson_dir = course_dir.join("01_Module").join("01_Gender");
+        std::fs::create_dir_all(&lesson_dir).unwrap();
+        std::fs::write(
+            course_dir.join("course.json"),
+            r#"{"schemaVersion":1,"id":"german-a1","title":"German A1","modules":[{"id":"01_Module","title":"Noun Gender","lessons":[{"id":"01_Gender","title":"What is noun gender?","assets":[{"type":"video","file":"video.mp4","status":"archived"},{"type":"captions","file":"video.vtt","status":"archived"}]}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            lesson_dir.join("video.vtt"),
+            "WEBVTT\n\n1\n00:00:02.000 --> 00:00:09.500\nEvery German noun has grammatical gender: maskulin, feminin, or neutrum.\n",
+        )
+        .unwrap();
+
+        let analysis = refresh_library_analysis(&dir).unwrap();
+        let cache = load_text_cache(&dir).unwrap();
+        assert_eq!(cache.lessons[0].clips.len(), 1);
+        assert_eq!(cache.lessons[0].clips[0].asset, "video.mp4");
+        assert_eq!(cache.lessons[0].clips[0].start, 2.0);
+        // Language pack also tagged `de:grammar:noun-gender` on this German course!
+        assert!(cache.lessons[0]
+            .concepts
+            .contains(&"de:grammar:noun-gender".to_string()));
+        assert_eq!(analysis.schema_version, LIBRARY_ANALYSIS_SCHEMA_VERSION);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn primer_with_next_step_handoff_orders_first_and_infers_a1() {
+        let dir = temp_dir("primer_handoff");
+
+        // Course 1: Unlocking German Grammar (short beginner primer with explicit handoff link)
+        let ugg_dir = dir.join("courses").join("unlocking-german-grammar");
+        let ugg_intro = ugg_dir.join("01_Core_Concepts").join("01_Nouns");
+        let ugg_outro = ugg_dir.join("03_Next_Step").join("01_Next_Step");
+        std::fs::create_dir_all(&ugg_intro).unwrap();
+        std::fs::create_dir_all(&ugg_outro).unwrap();
+        std::fs::write(
+            ugg_dir.join("course.json"),
+            r#"{"schemaVersion":1,"id":"unlocking-german-grammar","title":"Unlocking German Grammar","sourceUrl":"https://learn.germanwithlaura.com/courses/unlocking-german-grammar","classification":{"system":"udc","code":"811.112.2","label":"German"},"modules":[{"id":"01_Core_Concepts","title":"Core Concepts","lessons":[{"id":"01_Nouns","title":"Determiners, Adjectives & Cases"}]},{"id":"03_Next_Step","title":"Next Step","lessons":[{"id":"01_Next_Step","title":"Next Step"}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ugg_intro.join("lesson.md"),
+            "# Determiners, Adjectives & Cases\nEnglish overview of noun slots, determiners, adjectives, and cases.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ugg_outro.join("lesson.md"),
+            "# Ready for the next step? [Click here to get started with German Foundations®](https://germanwithlaura.com/t2-german-foundations/)\n",
+        )
+        .unwrap();
+
+        // Course 2: German Foundations (main multi-lesson course from same school)
+        let gf_dir = dir.join("courses").join("german-foundations");
+        let gf_l1 = gf_dir.join("01_Basics").join("01_Gender");
+        let gf_l2 = gf_dir.join("10_Now_What").join("01_Continued");
+        std::fs::create_dir_all(&gf_l1).unwrap();
+        std::fs::create_dir_all(&gf_l2).unwrap();
+        std::fs::write(
+            gf_dir.join("course.json"),
+            r#"{"schemaVersion":1,"id":"german-foundations","title":"German Foundations®","sourceUrl":"https://learn.germanwithlaura.com/courses/german-foundations","classification":{"system":"udc","code":"811.112.2","label":"German"},"modules":[{"id":"01_Basics","title":"Basics","lessons":[{"id":"01_Gender","title":"Noun Gender"}]},{"id":"10_Now_What","title":"Now What","lessons":[{"id":"01_Continued","title":"Continued learning"}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            gf_l2.join("lesson.md"),
+            "# Ready for German Foundations 2!\n[Go to german-foundations-2](https://germanwithlaura.com/german-foundations-2/)\n",
+        )
+        .unwrap();
+
+        // Course 3: An A2 course sharing English grammar terms ("determiners", "adjectives", "cases")
+        let a2_dir = dir.join("courses").join("speedygerman-a2");
+        let a2_l1 = a2_dir.join("01_Declension").join("01_Adjectives");
+        std::fs::create_dir_all(&a2_l1).unwrap();
+        std::fs::write(
+            a2_dir.join("course.json"),
+            r#"{"schemaVersion":1,"id":"speedygerman-a2","title":"SpeedyGerman A2","sourceUrl":"https://germanyfastlane.com/a2","classification":{"system":"udc","code":"811.112.2","label":"German"},"modules":[{"id":"01_Declension","title":"Declension","lessons":[{"id":"01_Adjectives","title":"Determiners, Adjectives & Cases"}]}]}"#,
+        )
+        .unwrap();
+
+        let analysis = refresh_library_analysis(&dir).unwrap();
+        assert_eq!(analysis.series.len(), 1);
+        assert_eq!(analysis.series[0].ordered_by, "handoff");
+        assert_eq!(
+            analysis.series[0].course_ids,
+            vec!["unlocking-german-grammar", "german-foundations"]
+        );
+
+        let ugg = analysis
+            .courses
+            .iter()
+            .find(|c| c.course_id == "unlocking-german-grammar")
+            .unwrap();
+        assert!(ugg.is_primer);
+        assert_eq!(ugg.inferred_level.as_deref(), Some("A1"));
+        assert_eq!(ugg.series_position, Some(1));
+        assert_eq!(analysis.courses[0].course_id, "unlocking-german-grammar");
+
+        // Ensure sequel mention (`german-foundations-2`) did NOT create a reverse edge back to `german-foundations`.
+        let gf = analysis
+            .courses
+            .iter()
+            .find(|c| c.course_id == "german-foundations")
+            .unwrap();
+        assert_eq!(gf.series_position, Some(2));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

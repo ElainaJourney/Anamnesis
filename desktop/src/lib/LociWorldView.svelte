@@ -35,7 +35,8 @@
     { id: 'music', label: 'Music' },
     { id: 'cartography', label: 'OSM Cartography' },
     { id: 'science', label: 'Science & Anatomy' },
-    { id: 'code-media', label: 'Code, UI & Media' }
+    { id: 'code-media', label: 'Code, UI & Media' },
+    { id: 'indexing-voice', label: 'Indexing & Voice' }
   ];
 
   const filteredPlugins = $derived.by(() => {

@@ -503,7 +503,7 @@ pub fn sweep_downloads_inbox_for_user(
     // Fold the Firefox extension's outbox into the active user's canonical events log
     // (works both when the archive is the Downloads folder itself and when it was migrated
     // elsewhere and the Downloads folder acts as a staging relay).
-    let _ = fold_extension_events_outbox(&s, &u);
+    report.merged_events += fold_extension_events_outbox(&s, &u)?;
 
     Ok(report)
 }
@@ -514,30 +514,68 @@ pub fn sweep_downloads_inbox_for_user(
 /// (a browser can only write whole files, never append), so it is safe for the extension
 /// to replace it — no other process writes it.
 pub const EXTENSION_EVENTS_OUTBOX: &str = "events.extension.jsonl";
+const EXTENSION_EVENTS_FOLDING: &str = "events.extension.folding.jsonl";
+
+fn fold_single_outbox_file(path: &Path, user_state_root: &Path) -> Result<usize, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    if raw.trim().is_empty() {
+        let _ = fs::remove_file(path);
+        return Ok(0);
+    }
+    let events = parse_jsonl(&raw);
+    if events.is_empty() {
+        return Err(format!(
+            "Refusing to delete non-empty outbox {} that parsed 0 valid events.",
+            path.display()
+        ));
+    }
+    let accepted = append_events(user_state_root, &events)?;
+    let _ = fs::remove_file(path);
+    Ok(accepted.len())
+}
 
 /// Fold the Firefox extension's outbox into the active user's canonical `events.jsonl`.
 ///
-/// When the Desktop App is offline, the extension writes its events to
+/// When the Desktop App is offline, the extension writes its pending events to
 /// `<staging_root>/state/events.extension.jsonl` (its own file, never the canonical log).
-/// This reads those events, appends them idempotently (deduped by `id` and `dedupeKey`) into
-/// `<user_state_root>/state/events.jsonl`, then removes the outbox so it is neither mistaken
-/// for the canonical log nor re-merged on the next run.
+/// We atomically rename the outbox to a `.folding.jsonl` file *before* reading so a
+/// concurrent Firefox write right after `read_to_string` is never deleted unread, append
+/// idempotently (deduped by `id` and `dedupeKey`) into `<user_state_root>/state/events.jsonl`,
+/// and remove the `.folding.jsonl` file only after `append_events` succeeds.
 ///
 /// Returns the number of accepted IDs (0 when no outbox exists).
 pub fn fold_extension_events_outbox(
     staging_root: &Path,
     user_state_root: &Path,
 ) -> Result<usize, String> {
-    let outbox = staging_root.join("state").join(EXTENSION_EVENTS_OUTBOX);
-    if !outbox.is_file() {
-        return Ok(0);
+    let state_dir = staging_root.join("state");
+    let outbox = state_dir.join(EXTENSION_EVENTS_OUTBOX);
+    let folding = state_dir.join(EXTENSION_EVENTS_FOLDING);
+
+    let mut total_accepted = 0usize;
+
+    // Recover any interrupted `.folding.jsonl` left over from a prior crash first.
+    if folding.is_file() {
+        total_accepted += fold_single_outbox_file(&folding, user_state_root)?;
     }
-    let raw = fs::read_to_string(&outbox)
-        .map_err(|e| format!("Failed to read {}: {}", outbox.display(), e))?;
-    let events = parse_jsonl(&raw);
-    let accepted = append_events(user_state_root, &events)?;
-    let _ = fs::remove_file(&outbox);
-    Ok(accepted.len())
+
+    if outbox.is_file() {
+        let target = if fs::rename(&outbox, &folding).is_ok() {
+            folding.as_path()
+        } else {
+            outbox.as_path()
+        };
+        total_accepted += fold_single_outbox_file(target, user_state_root)?;
+    }
+
+    if total_accepted > 0
+        && normalized_or_canonical(staging_root) != normalized_or_canonical(user_state_root)
+    {
+        prune_empty_dirs(&state_dir, staging_root);
+    }
+
+    Ok(total_accepted)
 }
 
 /// Sweep completed files downloaded by Firefox into `staging_root` (`~/Downloads/Anamnesis`)
@@ -675,21 +713,39 @@ pub fn diagnose_archive_health(
                     .filter(|(rel, len)| !is_incomplete_download_file(rel, *len))
                     .count();
             }
-            if pending_inbox_files > 0 {
-                issues.push(HealthIssue {
-                    id: "pending_downloads_inbox".to_string(),
-                    code: "pending_downloads_inbox".to_string(),
-                    severity: "info".to_string(),
-                    title: format!("{} newly downloaded file(s) waiting in Firefox Downloads", pending_inbox_files),
-                    explanation: format!(
-                        "Firefox saved new course files into {}. Move them into your migrated library in one click.",
+        }
+        let has_pending_outbox = staging.join("state").join(EXTENSION_EVENTS_OUTBOX).is_file()
+            || staging.join("state").join(EXTENSION_EVENTS_FOLDING).is_file();
+        if has_pending_outbox {
+            pending_inbox_files += 1;
+        }
+        if pending_inbox_files > 0 {
+            let (title, explanation, label) = if !uses_relay && has_pending_outbox {
+                (
+                    "Offline Firefox learning events ready to merge".to_string(),
+                    "Firefox recorded new learning activity while the Desktop App was offline. Merge it into your profile in one click.".to_string(),
+                    "Merge Offline Learning Events".to_string(),
+                )
+            } else {
+                (
+                    format!("{} newly downloaded file(s) waiting in Firefox Downloads", pending_inbox_files),
+                    format!(
+                        "Firefox saved new course files or learning events into {}. Move them into your library in one click.",
                         staging.display()
                     ),
-                    auto_fix_id: Some("sweep_downloads_inbox".to_string()),
-                    auto_fix_label: Some("Move Downloaded Files Into Library".to_string()),
-                    technical_detail: format!("staging={} target={}", staging.display(), archive_root.display()),
-                });
-            }
+                    "Move Downloaded Files Into Library".to_string(),
+                )
+            };
+            issues.push(HealthIssue {
+                id: "pending_downloads_inbox".to_string(),
+                code: "pending_downloads_inbox".to_string(),
+                severity: "info".to_string(),
+                title,
+                explanation,
+                auto_fix_id: Some("sweep_downloads_inbox".to_string()),
+                auto_fix_label: Some(label),
+                technical_detail: format!("staging={} target={}", staging.display(), archive_root.display()),
+            });
         }
     }
 
@@ -709,6 +765,15 @@ pub fn repair_archive_issue(
     configured_staging: &str,
     fix_id: &str,
 ) -> Result<String, String> {
+    repair_archive_issue_for_user(archive_root, archive_root, configured_staging, fix_id)
+}
+
+pub fn repair_archive_issue_for_user(
+    archive_root: &Path,
+    user_state_root: &Path,
+    configured_staging: &str,
+    fix_id: &str,
+) -> Result<String, String> {
     match fix_id {
         "clean_part_files" => {
             let removed = remove_part_files_in_dir(&archive_root.join("courses"));
@@ -716,7 +781,7 @@ pub fn repair_archive_issue(
         }
         "sweep_downloads_inbox" => {
             let staging = resolve_downloads_staging_root(configured_staging);
-            let res = sweep_downloads_inbox(&staging, archive_root)?;
+            let res = sweep_downloads_inbox_for_user(&staging, archive_root, user_state_root)?;
             Ok(format!(
                 "Moved {} file(s) and merged {} learning event(s) into your library.",
                 res.moved_files, res.merged_events
@@ -848,6 +913,27 @@ mod tests {
 
         let events = load_events(&user).unwrap();
         assert_eq!(events.len(), 2); // desktop-1 + ext-1, duplicate deduped away
+
+        // Also verify 1-click `repair_archive_issue_for_user` routes outbox events to `user`
+        // (and never strand-writes them into `archive/state/events.jsonl`).
+        let archive = root.join("Documents").join("Anamnesis");
+        fs::create_dir_all(archive.join("courses")).unwrap();
+        fs::create_dir_all(staging.join("state")).unwrap();
+        fs::write(
+            staging.join("state").join(EXTENSION_EVENTS_OUTBOX),
+            "{\"id\":\"ext-2\",\"timestamp\":\"2026-12-18T12:00:00Z\",\"client\":\"firefox-extension\",\"verb\":\"completed\",\"modality\":\"reading\",\"target\":{},\"evaluations\":[],\"result\":{}}\n",
+        )
+        .unwrap();
+        let msg = repair_archive_issue_for_user(
+            &archive,
+            &user,
+            &staging.to_string_lossy(),
+            "sweep_downloads_inbox",
+        )
+        .unwrap();
+        assert!(msg.contains("merged 1 learning event(s)"), "msg was: {msg}");
+        assert!(!archive.join("state").join("events.jsonl").exists());
+        assert_eq!(load_events(&user).unwrap().len(), 3);
 
         let _ = fs::remove_dir_all(&root);
     }

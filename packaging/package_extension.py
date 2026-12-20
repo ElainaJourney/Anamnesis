@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-package_extension.py — Build an AMO-ready Firefox MV3 ZIP bundle from `extension/`.
+package_extension.py — Build release-ready Firefox AMO and Chromium MV3 ZIP bundles from `extension/`.
+
+Outputs:
+  - `dist-release/anamnesis-firefox-extension-v{version}.zip`  (AMO-ready; excludes `service-worker.js`)
+  - `dist-release/anamnesis-chromium-extension-v{version}.zip` (Chrome, Edge, Brave, Opera; transforms manifest)
 
 Verifies:
   - `extension/manifest.json` has `browser_specific_settings.gecko.id`
@@ -8,6 +12,7 @@ Verifies:
   - Excludes `.DS_Store`, `__MACOSX`, `*.bak`, and hidden dotfiles
 """
 
+import copy
 import json
 import sys
 import zipfile
@@ -20,6 +25,37 @@ OUT_DIR = ROOT / "dist-release"
 
 SKIP_NAMES = {".DS_Store", "Thumbs.db", "__MACOSX"}
 SKIP_SUFFIXES = {".bak", ".tmp", ".swp", ".swo", ".xpi", ".zip"}
+
+
+def iter_extension_files(exclude_rel=None):
+    exclude = set(exclude_rel or ())
+    for path in sorted(EXT_DIR.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(EXT_DIR)
+        rel_posix = rel.as_posix()
+        if any(part in SKIP_NAMES or part.startswith(".") for part in rel.parts):
+            continue
+        if path.suffix.lower() in SKIP_SUFFIXES:
+            continue
+        if rel_posix in exclude:
+            continue
+        yield path, rel_posix
+
+
+def build_chromium_manifest(base_manifest: dict) -> dict:
+    cm = copy.deepcopy(base_manifest)
+    cm["background"] = {"service_worker": "service-worker.js"}
+    if "sidebar_action" in cm:
+        sidebar = cm.pop("sidebar_action")
+        panel_path = (sidebar or {}).get("default_panel", "sidebar/sidebar.html")
+        cm["side_panel"] = {"default_path": panel_path}
+        perms = list(cm.get("permissions", []))
+        if "sidePanel" not in perms:
+            perms.append("sidePanel")
+        cm["permissions"] = perms
+    cm.pop("browser_specific_settings", None)
+    return cm
 
 
 def main() -> int:
@@ -44,24 +80,32 @@ def main() -> int:
         return 1
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    zip_path = OUT_DIR / f"anamnesis-firefox-extension-v{version}.zip"
 
-    count = 0
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(EXT_DIR.rglob("*")):
-            if not path.is_file():
-                continue
-            rel = path.relative_to(EXT_DIR)
-            if any(part in SKIP_NAMES or part.startswith(".") for part in rel.parts):
-                continue
-            if path.suffix.lower() in SKIP_SUFFIXES:
-                continue
-            zf.write(path, rel.as_posix())
-            count += 1
-
-    size_kb = zip_path.stat().st_size / 1024.0
-    print(f"Packaged {count} extension files -> {zip_path} ({size_kb:.1f} KB)")
+    # 1. Firefox AMO bundle (excludes Chromium-only service-worker.js)
+    fx_zip_path = OUT_DIR / f"anamnesis-firefox-extension-v{version}.zip"
+    fx_count = 0
+    with zipfile.ZipFile(fx_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for path, rel_posix in iter_extension_files(exclude_rel={"service-worker.js"}):
+            zf.write(path, rel_posix)
+            fx_count += 1
+    fx_size_kb = fx_zip_path.stat().st_size / 1024.0
+    print(f"Packaged {fx_count} Firefox files -> {fx_zip_path} ({fx_size_kb:.1f} KB)")
     print(f"  Gecko ID: {gecko_id} · Version: {version}")
+
+    # 2. Chromium MV3 bundle (Chrome, Edge, Brave, Opera)
+    cr_zip_path = OUT_DIR / f"anamnesis-chromium-extension-v{version}.zip"
+    cr_manifest = build_chromium_manifest(manifest)
+    cr_count = 0
+    with zipfile.ZipFile(cr_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for path, rel_posix in iter_extension_files(exclude_rel={"manifest.json"}):
+            zf.write(path, rel_posix)
+            cr_count += 1
+        zf.writestr("manifest.json", json.dumps(cr_manifest, indent=2) + "\n")
+        cr_count += 1
+    cr_size_kb = cr_zip_path.stat().st_size / 1024.0
+    print(f"Packaged {cr_count} Chromium files -> {cr_zip_path} ({cr_size_kb:.1f} KB)")
+    print(f"  Targets: Chrome, Edge, Brave, Opera · Version: {version}")
+
     return 0
 
 

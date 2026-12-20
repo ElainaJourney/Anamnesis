@@ -93,7 +93,9 @@ pub fn normalize_kind(raw: &str) -> String {
     let k = raw.trim().to_ascii_lowercase();
     let canonical = match k.as_str() {
         // selection
-        "radio" | "multiple_choice" | "mc" | "true_false" | "truefalse" => "choice.single",
+        "radio" | "multiple_choice" | "mc" | "true_false" | "truefalse" | "word_options" => {
+            "choice.single"
+        }
         "checkbox" | "multiple_select" | "multiselect" => "choice.multiple",
         "grid_radio" | "grid_checkbox" => "grid.select",
         // text
@@ -239,8 +241,9 @@ fn default_version() -> u32 {
 /// A single step inside a composite `activity.*`.
 ///
 /// Scenes form a directed story graph: `narration` (text + `next`), `choice` (learner picks a
-/// reply that points to the next scene), `exercise` (embeds any leaf `Exercise`), and `end`.
-/// Conditional routing (`condition`) is reserved but not evaluated yet.
+/// reply that points to the next scene), `beat` (free-typed/spoken dialogue turn with semantic
+/// `anchors` and optional `button` fallback hints), `exercise` (embeds any leaf `Exercise`),
+/// and `end`. Conditional routing (`condition`) is reserved but not evaluated yet.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Scene {
@@ -256,6 +259,19 @@ pub enum Scene {
         prompt: Option<String>,
         choices: Vec<SceneChoice>,
     },
+    Beat {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speaker: Option<String>,
+        line: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        anchors: Vec<BeatAnchor>,
+        /// Optional linear transition when a beat needs no learner reply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+    },
     Exercise {
         id: String,
         exercise: Box<Exercise>,
@@ -263,6 +279,24 @@ pub enum Scene {
         next: Option<String>,
     },
     End { id: String },
+}
+
+/// An intent-based transition out of a `Scene::Beat` for free-typed/spoken dialogue.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BeatAnchor {
+    pub next: String,
+    /// Author's description of the learner move that triggers this transition (used by Tier 2 embeddings & Tier 3 GM railroading).
+    #[serde(default)]
+    pub intent: String,
+    /// Example free-typed/spoken utterances matching this anchor.
+    #[serde(default)]
+    pub examples: Vec<String>,
+    /// Optional 1-click button / hint text for zero-model mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
 }
 
 /// One option in a `choice` scene.
@@ -395,11 +429,20 @@ impl Activity {
         if self.scenes.is_empty() {
             return Err(format!("activity {} has no scenes", self.id));
         }
+        if let Completion::MinPercent { min_percent } = self.completion {
+            if min_percent > 100 {
+                return Err(format!(
+                    "activity {} has minPercent {} > 100",
+                    self.id, min_percent
+                ));
+            }
+        }
 
         fn scene_id(s: &Scene) -> &str {
             match s {
                 Scene::Narration { id, .. }
                 | Scene::Choice { id, .. }
+                | Scene::Beat { id, .. }
                 | Scene::Exercise { id, .. }
                 | Scene::End { id } => id,
             }
@@ -419,11 +462,43 @@ impl Activity {
         }
 
         for s in &self.scenes {
+            if let Scene::Choice { id, choices, .. } = s {
+                if choices.is_empty() {
+                    return Err(format!(
+                        "activity {} choice scene {id} has no choices",
+                        self.id
+                    ));
+                }
+            }
+            if let Scene::Beat {
+                id, anchors, next, ..
+            } = s
+            {
+                if anchors.is_empty() && next.as_deref().unwrap_or("").trim().is_empty() {
+                    return Err(format!(
+                        "activity {} beat scene {id} has no anchors or next target",
+                        self.id
+                    ));
+                }
+                for a in anchors {
+                    if a.next.trim().is_empty() {
+                        return Err(format!(
+                            "activity {} beat scene {id} has an anchor with an empty next target",
+                            self.id
+                        ));
+                    }
+                }
+            }
             let targets: Vec<&str> = match s {
                 Scene::Narration { next, .. } => next.iter().map(String::as_str).collect(),
                 Scene::Choice { choices, .. } => {
                     choices.iter().filter_map(|c| c.next.as_deref()).collect()
                 }
+                Scene::Beat { anchors, next, .. } => anchors
+                    .iter()
+                    .map(|a| a.next.as_str())
+                    .chain(next.iter().map(String::as_str))
+                    .collect(),
                 Scene::Exercise { next, .. } => next.iter().map(String::as_str).collect(),
                 Scene::End { .. } => Vec::new(),
             };
@@ -466,6 +541,7 @@ mod tests {
     fn normalize_kind_maps_platform_and_standards_names() {
         assert_eq!(normalize_kind("radio"), "choice.single");
         assert_eq!(normalize_kind("TRUE_FALSE"), "choice.single");
+        assert_eq!(normalize_kind("word_options"), "choice.single");
         assert_eq!(normalize_kind("checkbox"), "choice.multiple");
         assert_eq!(normalize_kind("textEntry"), "text.short");
         assert_eq!(normalize_kind("word_enter"), "text.short");
@@ -597,5 +673,76 @@ mod tests {
         )
         .unwrap();
         assert!(dup.validate().unwrap_err().contains("duplicate scene id"));
+
+        let empty_choice: Activity = serde_json::from_str(
+            r#"{"id":"a","kind":"activity.dialogue","scenes":[
+                {"kind":"choice","id":"s1","choices":[]}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(empty_choice.validate().unwrap_err().contains("no choices"));
+
+        let bad_pct: Activity = serde_json::from_str(
+            r#"{"id":"a","kind":"activity.quest","scenes":[{"kind":"end","id":"s1"}],
+                "completion":{"mode":"minPercent","minPercent":120}}"#,
+        )
+        .unwrap();
+        assert!(bad_pct.validate().unwrap_err().contains("> 100"));
+    }
+
+    #[test]
+    fn beat_scene_round_trips_and_validates_anchors() {
+        let valid: Activity = serde_json::from_str(
+            r#"{
+                "id":"de:quest:bakery",
+                "kind":"activity.quest",
+                "scenes":[
+                    {
+                        "kind":"beat",
+                        "id":"opening",
+                        "speaker":"frau-weber",
+                        "line":"Guten Morgen!",
+                        "audio":"assets/audio/weber_opening.opus",
+                        "anchors":[
+                            {
+                                "next":"end",
+                                "intent":"Greet and ask for bread",
+                                "examples":["Zwei Brötchen, bitte."],
+                                "button":"Ich hätte gern Brötchen, bitte."
+                            }
+                        ]
+                    },
+                    {"kind":"end","id":"end"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        valid.validate().unwrap();
+        let json = serde_json::to_string(&valid).unwrap();
+        assert!(json.contains(r#""kind":"beat""#));
+        let back: Activity = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, valid);
+
+        let no_exit: Activity = serde_json::from_str(
+            r#"{"id":"a","kind":"activity.quest","scenes":[
+                {"kind":"beat","id":"b1","line":"Hi"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(no_exit
+            .validate()
+            .unwrap_err()
+            .contains("no anchors or next target"));
+
+        let dangling_anchor: Activity = serde_json::from_str(
+            r#"{"id":"a","kind":"activity.quest","scenes":[
+                {"kind":"beat","id":"b1","line":"Hi","anchors":[{"next":"missing","intent":"go"}]}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(dangling_anchor
+            .validate()
+            .unwrap_err()
+            .contains("unknown scene missing"));
     }
 }

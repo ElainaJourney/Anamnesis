@@ -17,9 +17,11 @@
     pickAndImportDeckFile,
     recordEvent
   } from './api.js';
+  import DialogueBeatSandbox from './DialogueBeatSandbox.svelte';
 
-  let { lociWorld = { characters: [] }, onStreakUpdated = () => {} } = $props();
+  let { lociWorld = { characters: [], storyBeats: [] }, onStreakUpdated = () => {} } = $props();
 
+  let practiceMode = $state('flashcards'); // 'flashcards' | 'beats'
   let allCards = $state([]);
   let selectedDeckFilter = $state('all');
   let dueOnly = $state(false);
@@ -174,7 +176,7 @@
 
   /** Keyboard shortcuts: Space/Enter reveals; 1-4 rates card when revealed. */
   function handleKeydown(event) {
-    if (showAddForm || !activeCard) return;
+    if (practiceMode !== 'flashcards' || showAddForm || !activeCard) return;
     const tag = (event.target && event.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -223,6 +225,27 @@
     {/if}
   </div>
 
+  <!-- Mode Toggle (Flashcards default | Dialogue Beats sandbox) -->
+  <div class="practice-mode-bar">
+    <button
+      type="button"
+      class={practiceMode === 'flashcards' ? 'small' : 'secondary small'}
+      onclick={() => (practiceMode = 'flashcards')}
+    >
+      🗂 Flashcards
+    </button>
+    <button
+      type="button"
+      class={practiceMode === 'beats' ? 'small' : 'secondary small'}
+      onclick={() => (practiceMode = 'beats')}
+    >
+      💬 Dialogue Beats
+    </button>
+  </div>
+
+  {#if practiceMode === 'beats'}
+    <DialogueBeatSandbox {lociWorld} {onStreakUpdated} />
+  {:else}
   <!-- FSRS Summary Stats + Deck Controls -->
   <div class="card controls-bar">
     <div class="fsrs-pills">
@@ -352,9 +375,16 @@
       {/if}
     </div>
   {/if}
+  {/if}
 </div>
 
 <style>
+  .practice-mode-bar {
+    display: flex;
+    gap: 0.45rem;
+    margin-bottom: 0.85rem;
+  }
+
   .practice-wrap {
     max-width: 780px;
     margin: 0 auto;

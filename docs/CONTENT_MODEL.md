@@ -149,6 +149,28 @@ activity:
 }
 ```
 
+### Free-Input Dialogue Beats (`Scene::Beat` & `BeatAnchor`)
+
+For real-life typing/speaking instead of forced button picking, an activity scene can also use `kind: "beat"` with intent-based `anchors` (and optional `button` fallback hints for zero-model mode). Story-beat notes in Obsidian (`world/loci/story-beats/*.md`) author these directly under `## Scene / Dialogue` using `### Beat: <id>` headings parsed by `core::loci::parse_markdown_beats`. See [`docs/PRACTICE_AND_INDEXING.md`](./PRACTICE_AND_INDEXING.md) for the full syntax, Rung-1 matcher, Community Bridge Packs, and local-first creator-signal flow.
+
+```json
+{
+  "id": "opening",
+  "kind": "beat",
+  "speaker": "frau-weber",
+  "line": "Guten Morgen! Was darf es heute sein?",
+  "audio": "assets/audio/weber_opening.opus",
+  "anchors": [
+    {
+      "next": "ask-quantity",
+      "intent": "Greet and ask to buy bread or rolls",
+      "examples": ["Ich hätte gern Brötchen.", "Zwei Brote, bitte."],
+      "button": "Ich hätte gern frische Brötchen, bitte."
+    }
+  ]
+}
+```
+
 Because a quest has **state** (current scene, flags, inventory, branch history), it needs a
 **session** separate from the content:
 

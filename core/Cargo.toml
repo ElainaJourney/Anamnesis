@@ -1,6 +1,6 @@
 [package]
 name = "anamnesis-core"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 description = "Shared offline-first SPEC v1.1 archive parser, Loci vault reader, FSRS scheduler, and events.jsonl streak engine for Anamnesis."
 license = "AGPL-3.0-or-later"
@@ -13,8 +13,10 @@ serde_json = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 # `pdf-extract` pulls text out of PDFs with a text layer (used for local library analysis).
 pdf-extract = "0.12"
-# `lopdf` (already a pdf-extract dependency) exposes the PDF image XObjects for worksheets.
-# Same feature set as pdf-extract uses (default features need crates not in the offline cache).
-lopdf = { version = "0.42", default-features = false, features = ["wasm_js"] }
 # `regex` parses the regular "Exercise N:" / numbered-item / "(solution)" markers in worksheet text.
 regex = "1"
+
+[dev-dependencies]
+# `lopdf` (already a pdf-extract dependency) exposes PDF image XObjects in `examples/pdfimages.rs`.
+# Same feature set as pdf-extract uses (default features need crates not in the offline cache).
+lopdf = { version = "0.42", default-features = false, features = ["wasm_js"] }

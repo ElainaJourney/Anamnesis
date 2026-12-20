@@ -53,7 +53,8 @@ pub struct NetworkConfig {
     #[serde(default = "default_true")]
     pub p2p_enabled: bool,
     /// Level 2 Freenet sidecar toggle + local node gateway address (`127.0.0.1` loopback only).
-    #[serde(default)]
+    /// Enabled by default: falls back cleanly to a local commutative contract mirror + P2P when no daemon is running.
+    #[serde(default = "default_true")]
     pub freenet_enabled: bool,
     #[serde(default = "default_freenet_url")]
     pub freenet_node_url: String,
@@ -82,9 +83,9 @@ fn default_true() -> bool {
 impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
-            active_level: SyncLevel::DirectP2p,
+            active_level: SyncLevel::Freenet,
             p2p_enabled: true,
-            freenet_enabled: false,
+            freenet_enabled: true,
             freenet_node_url: default_freenet_url(),
             reticulum_enabled: false,
             reticulum_bridge_url: default_reticulum_url(),
@@ -218,11 +219,11 @@ impl NetworkTransport for FreenetTransport {
         };
         let reachable = cfg.freenet_enabled && probe_http_host_reachable(&endpoint);
         let summary = if !cfg.freenet_enabled {
-            "Off — toggle on to publish & sync friend streaks and Loci World Packs via Freenet.".to_string()
+            "Off — turn on to sync community feeds, shared packs, and friend streaks via Freenet.".to_string()
         } else if reachable {
-            "Local Freenet node detected — ready for decentralized contract sync!".to_string()
+            "Community Network ready — syncing via Freenet node.".to_string()
         } else {
-            "Waiting for local Freenet node (sidecar auto-bundling coming soon). Local & P2P still work offline.".to_string()
+            "Community Network active via local mirror & P2P — starts automatically when a Freenet node is installed.".to_string()
         };
         TransportStatus {
             level: self.level(),
@@ -254,11 +255,11 @@ impl NetworkTransport for ReticulumTransport {
         };
         let reachable = cfg.reticulum_enabled && probe_http_host_reachable(&endpoint);
         let summary = if !cfg.reticulum_enabled {
-            "Off — optional ultra-low-bandwidth sync for streaks, flashcards & cheers over mesh/LoRa.".to_string()
+            "Optional Off-Grid Mesh (Preview — local Reticulum bridge required).".to_string()
         } else if reachable {
             "Local Reticulum/LXMF bridge detected and ready for off-grid packets.".to_string()
         } else {
-            "Waiting for local Reticulum/LXMF bridge. Offline queue stays safe on disk.".to_string()
+            "Preview — waiting for local Reticulum/LXMF bridge. Offline queue stays safe on disk.".to_string()
         };
         TransportStatus {
             level: self.level(),
@@ -540,9 +541,11 @@ mod tests {
         let _ = fs::create_dir_all(&dir_b);
 
         // Save & reload network config
-        let mut cfg = NetworkConfig::default();
-        cfg.active_level = SyncLevel::Freenet;
-        cfg.freenet_enabled = true;
+        let cfg = NetworkConfig {
+            active_level: SyncLevel::Freenet,
+            freenet_enabled: true,
+            ..Default::default()
+        };
         save_network_config(&dir_a, &cfg).expect("save net cfg");
         let loaded = load_network_config(&dir_a);
         assert_eq!(loaded.active_level, SyncLevel::Freenet);

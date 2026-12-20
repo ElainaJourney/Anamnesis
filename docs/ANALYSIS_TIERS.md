@@ -42,9 +42,9 @@ table) and **`merge_series`** (applies it to `series[]`). Do not re-implement th
 
 Every generated record has an `origin` field:
 
-- `series[]` — the only record type that currently has a user-editable merge step
+- `series[]` and `conceptEdges[]` — record types with an `origin_rank`-gated merge step
 - `courses[]`, `courseOverlaps[]`, `lessonOverlaps[]`, `bookMappings[]`
-- `lessonKeywords[]`, `lessonBookPages[]`, `topicIndex[]`
+- `lessonKeywords[]`, `lessonBookPages[]`, `topicIndex[]`, `candidatePairs[]`, `termDf`
 
 Nested items (`lessons`/`ranges` inside a `BookMapping`) inherit their parent's origin.
 
@@ -53,7 +53,7 @@ Nested items (`lessons`/`ranges` inside a `BookMapping`) inherit their parent's 
 / `course.json` (an imported course's author label) → `tier1` guess.**
 The tier1 UDC guess is applied only when no earlier label exists. It never edits `course.json`.
 
-`inferredLevel`, `levelHints` and `keywords` live inside the course record and inherit its
+`inferredLevel`, `levelSignals`, `levelHints` and `keywords` live inside the course record and inherit its
 `origin` (`tier1` today). `cefrLevel` is a title token parse, also recorded under that origin.
 
 ## Hand-sorting / user edits

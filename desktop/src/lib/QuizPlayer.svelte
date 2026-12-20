@@ -20,11 +20,17 @@
    *   - Submitting logs a SPEC v1.1 `LearningEvent` into `state/events.jsonl` so
    *     streaks, quiz averages, and FSRS cards update immediately.
    */
-  import { getSavedQuizAnswers, recordEvent, saveQuizAnswers } from './api.js';
+  import {
+    addCustomFlashcard,
+    getSavedQuizAnswers,
+    recordEvent,
+    saveQuizAnswers
+  } from './api.js';
 
   let {
     quiz,
     courseId = '',
+    courseTitle = '',
     lessonId = '',
     platform = 'local',
     onCompleted = () => {}
@@ -39,6 +45,7 @@
   let retryMissedMode = $state(false);
   let scoreSummary = $state(null);
   let savedMessage = $state('');
+  let flashcardNotice = $state('');
 
   let loadSeq = 0;
 
@@ -340,6 +347,33 @@
     return q.correct && q.correct.length ? q.correct.join(' / ') : '';
   }
 
+  function reviewDeckTitle() {
+    return `${courseTitle || courseId || 'Course'} — Review`;
+  }
+
+  async function promoteQuestionToFlashcard(q) {
+    const back = formatCorrectSummary(q);
+    if (!q || !q.question || !back) return;
+    await addCustomFlashcard(reviewDeckTitle(), q.question, back, q.feedback || '').catch(() => {});
+    flashcardNotice = `Saved to "${reviewDeckTitle()}"`;
+  }
+
+  async function promoteMissedToFlashcards() {
+    const missed = visibleQuestions.filter(
+      (q) => gradeQuestion(q) === 'incorrect' && formatCorrectSummary(q)
+    );
+    if (missed.length === 0) return;
+    for (const q of missed) {
+      await addCustomFlashcard(
+        reviewDeckTitle(),
+        q.question,
+        formatCorrectSummary(q),
+        q.feedback || ''
+      ).catch(() => {});
+    }
+    flashcardNotice = `Saved ${missed.length} missed item(s) to Flashcards!`;
+  }
+
   const gradableCount = $derived(
     visibleQuestions.filter((q) => q.type !== 'context').length
   );
@@ -389,11 +423,19 @@
       </div>
 
       {#if missedCount > 0}
-        <button type="button" class="small" onclick={retryMissedOnly}>
-          Retry {missedCount} Missed
-        </button>
+        <div class="score-actions">
+          <button type="button" class="small secondary" onclick={promoteMissedToFlashcards}>
+            + Save {missedCount} Missed to Flashcards
+          </button>
+          <button type="button" class="small" onclick={retryMissedOnly}>
+            Retry {missedCount} Missed
+          </button>
+        </div>
       {/if}
     </div>
+  {/if}
+  {#if flashcardNotice}
+    <p class="saved-pill" style="margin:0;">✓ {flashcardNotice}</p>
   {/if}
 
   <div class="question-list">
@@ -541,6 +583,17 @@
                 {#if q.feedback}
                   <div class="teacher-note"><strong>Teacher Notes:</strong> {q.feedback}</div>
                 {/if}
+                {#if answerText && hasKnownAnswer(q)}
+                  <div class="fc-inline-row">
+                    <button
+                      type="button"
+                      class="secondary small"
+                      onclick={() => promoteQuestionToFlashcard(q)}
+                    >
+                      + Flashcard
+                    </button>
+                  </div>
+                {/if}
               </div>
             {/if}
           {/if}
@@ -611,6 +664,19 @@
     color: var(--ok);
     font-size: 0.85rem;
     font-weight: 600;
+  }
+
+  .score-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: center;
+  }
+
+  .fc-inline-row {
+    margin-top: 0.45rem;
+    display: flex;
+    justify-content: flex-end;
   }
 
   .question-list {

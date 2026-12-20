@@ -587,6 +587,14 @@ def test_import_bundle_in_jsc():
     const IB = globalThis.AnamnesisImportBundle;
     const fixture = JSON.parse({json.dumps(fixture_json)});
 
+    // Even BEFORE normalizeImportBundle mutates the fixture, exerciseToQuizQuestion must
+    // normalise aliases (`radio` -> `choice.single` -> SPEC `radio`) and preserve `id`.
+    const qRaw = IB.exerciseToQuizQuestion(fixture.exercises[0]);
+    assertOk(qRaw.id === 'ex-gender', 'exercise id preserved');
+    assertOk(qRaw.type === 'radio', 'un-normalized radio alias still maps to SPEC radio');
+    assertOk(JSON.stringify(qRaw.correct) === JSON.stringify(['das']), 'raw correct preserved');
+    assertOk(IB.normalizeKind('word_options') === 'choice.single', 'word_options alias mapped');
+
     const v = IB.validateImportBundle(fixture);
     assertOk(v.ok, 'fixture should validate: ' + JSON.stringify(v.errors));
 
@@ -598,14 +606,96 @@ def test_import_bundle_in_jsc():
     const bv = IB.validateImportBundle(broken);
     assertOk(!bv.ok, 'broken bundle should fail validation');
 
+    // Exercise + Activity validation parity with Rust core
+    const badInstructor = JSON.parse(JSON.stringify(fixture));
+    badInstructor.exercises[0].grading = 'instructor';
+    assertOk(!IB.validateImportBundle(badInstructor).ok, 'instructor without grader rejected');
+
+    const badActivity = IB.buildImportBundle({{
+      source: {{ platform: 'anamnesis' }},
+      collections: [{{ id: 'c1', title: 'C', items: ['act-1'] }}],
+      items: [{{
+        id: 'act-1',
+        kind: 'activity',
+        activity: {{
+          id: 'q1',
+          kind: 'activity.quest',
+          scenes: [{{ kind: 'narration', id: 's1', text: 'hi', next: 'dangling' }}]
+        }}
+      }}]
+    }});
+    assertOk(!IB.validateImportBundle(badActivity).ok, 'dangling activity scene rejected');
+
+    const validBeatActivity = IB.buildImportBundle({{
+      source: {{ platform: 'anamnesis' }},
+      collections: [{{ id: 'c1', title: 'C', items: ['act-beat'] }}],
+      items: [{{
+        id: 'act-beat',
+        kind: 'activity',
+        activity: {{
+          id: 'q-beat',
+          kind: 'activity.quest',
+          scenes: [
+            {{
+              kind: 'beat',
+              id: 'opening',
+              speaker: 'frau-weber',
+              line: 'Guten Morgen!',
+              anchors: [{{ next: 'end', intent: 'Ask for bread', examples: ['Zwei Brötchen'], button: 'Brötchen, bitte.' }}]
+            }},
+            {{ kind: 'end', id: 'end' }}
+          ]
+        }}
+      }}]
+    }});
+    assertOk(IB.validateImportBundle(validBeatActivity).ok, 'valid beat scene passes validation');
+
+    const badBeatActivity = IB.buildImportBundle({{
+      source: {{ platform: 'anamnesis' }},
+      collections: [{{ id: 'c1', title: 'C', items: ['act-beat-bad'] }}],
+      items: [{{
+        id: 'act-beat-bad',
+        kind: 'activity',
+        activity: {{
+          id: 'q-beat-bad',
+          kind: 'activity.quest',
+          scenes: [
+            {{ kind: 'beat', id: 'opening', line: 'Hi', anchors: [{{ next: 'ghost', intent: 'go' }}] }}
+          ]
+        }}
+      }}]
+    }});
+    assertOk(!IB.validateImportBundle(badBeatActivity).ok, 'dangling beat anchor rejected');
+
     const manifest = IB.importBundleToCourse(fixture);
     assertOk(manifest.id === 'course-german-a1', 'course id');
     assertOk(manifest.modules.length === 1, 'one module');
     assertOk(manifest.modules[0].lessons.length === 1, 'one lesson');
+    assertOk(manifest.modules[0].lessons[0].id === 'lesson-noun-gender', 'lesson id matches Rust safe_segment');
     const assets = manifest.modules[0].lessons[0].assets;
     assertOk(assets.some(a => a.type === 'notes'), 'notes asset present');
     assertOk(assets.some(a => a.type === 'video'), 'video asset present');
     assertOk(assets.some(a => a.type === 'quiz'), 'quiz asset present');
+
+    // Multi-module bundle with top-level id/title must not inherit Module 1's id/title
+    const multiMod = IB.buildImportBundle({{
+      id: 'speedy-a1',
+      title: 'SpeedyGerman A1',
+      source: {{ platform: 'thinkific' }},
+      collections: [
+        {{ id: '01_Welcome', title: 'Welcome', items: ['01_Intro'] }},
+        {{ id: '02_Pronouns', title: 'Pronouns', items: ['01_Pronouns'] }}
+      ],
+      items: [
+        {{ id: '01_Intro', kind: 'lesson', title: 'Intro', sourceUrl: 'https://x/1' }},
+        {{ id: '01_Pronouns', kind: 'lesson', title: 'Pronouns', sourceUrl: 'https://x/2' }}
+      ]
+    }});
+    assertOk(IB.validateImportBundle(multiMod).ok, 'multi-module bundle validates');
+    const multiManifest = IB.importBundleToCourse(multiMod);
+    assertOk(multiManifest.id === 'speedy-a1', 'top-level bundle id wins');
+    assertOk(multiManifest.title === 'SpeedyGerman A1', 'top-level bundle title wins');
+    assertOk(multiManifest.modules.length === 2, 'two modules preserved');
 
     const q = IB.exerciseToQuizQuestion(fixture.exercises[0]);
     assertOk(q.type === 'radio', 'exercise maps to radio question');
@@ -621,6 +711,17 @@ def test_import_bundle_in_jsc():
     assertOk(JSON.stringify(exercises[0].answer.correct) === JSON.stringify(['a']), 'quiz correct preserved');
     assertOk(exercises[1].kind === 'text.short', 'text -> text.short');
 
+    const mixedStreams = [
+      {{ kind: 'mp4', url: 'https://x/v1.mp4' }},
+      {{ kind: 'captions', url: 'https://x/c1.vtt' }},
+      {{ kind: 'mp4', url: 'https://x/v2.mp4' }},
+      {{ kind: 'captions', url: 'https://x/c2.vtt' }}
+    ].map(IB.streamToMedia);
+    assertOk(mixedStreams[0].asset === 'video.mp4', 'first video');
+    assertOk(mixedStreams[1].asset === 'video.vtt', 'first caption stays video.vtt even at index 1');
+    assertOk(mixedStreams[2].asset === 'video_2.mp4', 'second video numbered');
+    assertOk(mixedStreams[3].asset === 'video_2.vtt', 'second caption numbered');
+
     const mediaDirect = IB.streamToMedia({{ kind: 'mp4', url: 'https://x/v.mp4' }}, 0);
     assertOk(mediaDirect.resolver === 'direct', 'mp4 -> direct');
     const mediaWistia = IB.streamToMedia({{ kind: 'wistia', wistiaId: 'abc', url: 'u' }}, 0);
@@ -634,6 +735,72 @@ def test_import_bundle_in_jsc():
     assert out == "import bundle ok", out
 
 
+def test_version_alignment_and_godot_sdk_parity():
+    def read_toml_version(rel_path):
+        full = os.path.join(ROOT, rel_path)
+        with open(full, "r", encoding="utf-8") as f:
+            txt = f.read()
+        m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', txt)
+        assert m, f"Missing version in {rel_path}"
+        return m.group(1)
+
+    with open(os.path.join(ROOT, "desktop/src-tauri/tauri.conf.json"), "r", encoding="utf-8") as f:
+        tauri_ver = json.load(f)["version"]
+    with open(os.path.join(ROOT, "desktop/package.json"), "r", encoding="utf-8") as f:
+        pkg_ver = json.load(f)["version"]
+    with open(
+        os.path.join(ROOT, "packaging/flatpak/org.anamnesis.desktop.metainfo.xml"),
+        "r",
+        encoding="utf-8",
+    ) as f:
+        meta_xml = f.read()
+    m_meta = re.search(r'<release\s+version="([^"]+)"', meta_xml)
+    assert m_meta, "Missing <release> in metainfo.xml"
+    meta_ver = m_meta.group(1)
+
+    versions = {
+        "core/Cargo.toml": read_toml_version("core/Cargo.toml"),
+        "desktop/src-tauri/Cargo.toml": read_toml_version("desktop/src-tauri/Cargo.toml"),
+        "desktop/src-tauri/tauri.conf.json": tauri_ver,
+        "desktop/package.json": pkg_ver,
+        "packaging/flatpak/org.anamnesis.desktop.metainfo.xml": meta_ver,
+    }
+    assert len(set(versions.values())) == 1, f"Version mismatch across manifests: {versions}"
+
+    sdk_a = os.path.join(ROOT, "sdk/godot/anamnesis_sdk.gd")
+    sdk_b = os.path.join(ROOT, "loci-godot/scripts/anamnesis_sdk.gd")
+    with open(sdk_a, "rb") as fa, open(sdk_b, "rb") as fb:
+        assert fa.read() == fb.read(), "Godot SDK copies drifted: sync sdk/godot/anamnesis_sdk.gd and loci-godot/scripts/anamnesis_sdk.gd"
+
+
+def test_cross_browser_packaging():
+    pkg_script = os.path.join(ROOT, "packaging/package_extension.py")
+    proc = subprocess.run([sys.executable, pkg_script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"package_extension.py failed:\n{proc.stdout}\n{proc.stderr}"
+
+    fx_zip = os.path.join(ROOT, "dist-release/anamnesis-firefox-extension-v2.0.0.zip")
+    cr_zip = os.path.join(ROOT, "dist-release/anamnesis-chromium-extension-v2.0.0.zip")
+    assert os.path.isfile(fx_zip), f"Missing Firefox ZIP: {fx_zip}"
+    assert os.path.isfile(cr_zip), f"Missing Chromium ZIP: {cr_zip}"
+
+    with zipfile.ZipFile(fx_zip, "r") as zf:
+        names = set(zf.namelist())
+        assert "service-worker.js" not in names, "Firefox ZIP should exclude service-worker.js"
+        fx_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert fx_manifest["browser_specific_settings"]["gecko"]["id"] == "{1f57706f-8a1e-4dea-b026-f9e2b13c0782}"
+        assert "scripts" in fx_manifest["background"]
+
+    with zipfile.ZipFile(cr_zip, "r") as zf:
+        names = set(zf.namelist())
+        assert "service-worker.js" in names, "Chromium ZIP must include service-worker.js"
+        cr_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert cr_manifest["background"]["service_worker"] == "service-worker.js"
+        assert cr_manifest["side_panel"]["default_path"] == "sidebar/sidebar.html"
+        assert "sidePanel" in cr_manifest["permissions"]
+        assert "browser_specific_settings" not in cr_manifest
+        assert "sidebar_action" not in cr_manifest
+
+
 if __name__ == "__main__":
     run_test("manifest.json MV3 + AMO compliance & file references", test_manifest_and_amo)
     run_test("all extension JS files parse cleanly (JSC syntax check)", test_all_js_syntax)
@@ -641,4 +808,6 @@ if __name__ == "__main__":
     run_test("Firefox content-script globalThis sandbox compatibility", test_firefox_sandbox_globalthis_lookup)
     run_test("Spec, Exporter, HtmlToMd, GFormParser, and ZIP archive integrity", test_spec_exporter_markdown_parser_in_jsc)
     run_test("ImportBundle adapter contract (JSC)", test_import_bundle_in_jsc)
+    run_test("Version alignment (1.1.0) and Godot SDK byte parity", test_version_alignment_and_godot_sdk_parity)
+    run_test("Cross-browser packaging (Firefox AMO + Chromium MV3)", test_cross_browser_packaging)
     print(f"\nAll {passed} verification suites passed!")

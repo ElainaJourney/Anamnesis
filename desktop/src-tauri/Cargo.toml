@@ -1,6 +1,6 @@
 [package]
 name = "anamnesis-desktop"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 description = "Anamnesis unified offline-first desktop & mobile client (Tauri v2 + Svelte 5)."
 license = "AGPL-3.0-or-later"
@@ -25,3 +25,6 @@ tiny_http = "0.12"
 iroh = "1"
 getrandom = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+# Reuse crates already locked via iroh/tauri for signed update checks (offline-friendly)
+reqwest = { version = "0.13", default-features = false }
+ed25519-dalek = { version = "3.0.0", default-features = false }

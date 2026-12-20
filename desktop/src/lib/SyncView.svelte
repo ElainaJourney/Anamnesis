@@ -11,8 +11,12 @@
   import { onMount } from 'svelte';
   import {
     addFriendByInvite,
+    checkForAppUpdate,
     createSocialPost,
+    downloadAppUpdate,
+    flushFreenetOutboxNow,
     getNetworkStatus,
+    getSeedBank,
     getSocialSnapshot,
     listSocialPosts,
     migrateArchiveRoot,
@@ -23,10 +27,14 @@
     removeFriendById,
     resetPersonalStateFolder,
     saveNetworkSettings,
+    saveSeedBankPreferences,
     sendFriendCheer,
+    setSeedBankBudget,
     sweepDownloadsInboxNow,
     syncDirectPeersNow,
-    updateLocalIdentity
+    toggleSeedItemPin,
+    updateLocalIdentity,
+    updateUserPreferences
   } from './api.js';
   import ActionableError from './ActionableError.svelte';
 
@@ -103,25 +111,71 @@
     return activeChannel;
   });
 
-  // Network config & live transport health from `core/src/network.rs` + `iroh`
+  // Network config & live transport health from `core/src/network.rs` + `iroh` + `freenet`
   let netConfig = $state({
-    activeLevel: 'directP2p',
+    activeLevel: 'freenet',
     p2pEnabled: true,
-    freenetEnabled: false,
+    freenetEnabled: true,
     freenetNodeUrl: 'http://127.0.0.1:7509',
     reticulumEnabled: false,
     reticulumBridgeUrl: 'http://127.0.0.1:47292',
     keepBackgroundTray: true
   });
   let irohStatus = $state({ enabled: true, online: false, nodeId: '', relayUrl: '', lastError: null });
+  let freenetStatus = $state({
+    enabled: true,
+    mode: 'localMirror',
+    online: false,
+    gatewayUrl: 'http://127.0.0.1:7509',
+    wsUrl: 'ws://127.0.0.1:7509/v1/contract/command',
+    binaryPath: null,
+    pendingOutbox: 0,
+    localContracts: 0,
+    lastError: null
+  });
+  let seedBank = $state({
+    config: { enabled: true, budgetMb: 1024, monthlyDataCapMb: null },
+    totalBytes: 0,
+    onDeviceSharedBytes: 0,
+    pinnedBytes: 0,
+    budgetBytes: 1073741824,
+    uploadedBytesThisMonth: 0,
+    monthlyDataCapBytes: null,
+    dataCapReached: false,
+    lastSeederCount: 0,
+    items: []
+  });
+  const SEED_BUDGET_OPTIONS = [
+    { mb: 0, label: '0 MB (No watched-cache donation)' },
+    { mb: 500, label: '500 MB Space Donation' },
+    { mb: 1024, label: '1 GB Space Donation (Default)' },
+    { mb: 2048, label: '2 GB Space Donation' },
+    { mb: 5120, label: '5 GB Space Donation' },
+    { mb: 10240, label: '10 GB Space Donation' },
+    { mb: 25600, label: '25 GB Space Donation' }
+  ];
+  const SEED_DATA_CAP_OPTIONS = [
+    { value: 'unlimited', label: 'Unlimited Bandwidth (Default)' },
+    { value: '51200', label: '50 GB / mo Donation' },
+    { value: '10240', label: '10 GB / mo Donation' },
+    { value: '2048', label: '2 GB / mo Donation' },
+    { value: '500', label: '500 MB / mo Donation' },
+    { value: '0', label: '0 MB (Pause uploads)' }
+  ];
+  let seedNotice = $state('');
+  let updateCheck = $state(null);
+  let checkingUpdate = $state(false);
+  let downloadingUpdate = $state(false);
+  let updateMsg = $state('');
   let transports = $state([]);
   let netNotice = $state('');
   let busySync = $state(false);
 
   async function loadSocialAndNetwork() {
-    const [soc, net] = await Promise.all([
+    const [soc, net, bank] = await Promise.all([
       getSocialSnapshot().catch(() => null),
-      getNetworkStatus().catch(() => null)
+      getNetworkStatus().catch(() => null),
+      getSeedBank().catch(() => null)
     ]);
     if (soc) {
       social = soc;
@@ -134,7 +188,102 @@
       netConfig = { ...netConfig, ...(net.config || {}) };
       transports = net.transports || [];
       if (net.iroh) irohStatus = net.iroh;
+      if (net.freenet) freenetStatus = net.freenet;
     }
+    if (bank) {
+      seedBank = bank;
+    }
+  }
+
+  async function handleFlushFreenet() {
+    netNotice = '';
+    busySync = true;
+    try {
+      const st = await flushFreenetOutboxNow();
+      if (st) freenetStatus = st;
+      await loadSocialAndNetwork();
+      netNotice = st && st.online
+        ? 'Community Network synced queued updates!'
+        : 'Updates remain safely queued in your local mirror until a Freenet node connects.';
+    } catch (err) {
+      netNotice = 'Could not sync queued updates: ' + String(err);
+    } finally {
+      busySync = false;
+    }
+  }
+
+  async function handleSeedBudgetChange(event) {
+    const mb = Number(event.currentTarget.value);
+    seedNotice = '';
+    const cap = seedBank.config?.monthlyDataCapMb ?? null;
+    const updated = await saveSeedBankPreferences(mb, cap).catch(() =>
+      setSeedBankBudget(mb).catch((err) => {
+        seedNotice = 'Could not update seed budget: ' + String(err);
+        return null;
+      })
+    );
+    if (updated) {
+      seedBank = updated;
+      seedNotice = mb === 0
+        ? 'Watched-cache space donation paused (active on-device & pinned favorites stay protected).'
+        : `Thank you! Storage space donation updated to ${mb >= 1024 ? `${(mb / 1024).toFixed(mb % 1024 === 0 ? 0 : 1)} GB` : `${mb} MB`}.`;
+    }
+  }
+
+  async function handleSeedDataCapChange(event) {
+    const raw = event.currentTarget.value;
+    const capMb = raw === 'unlimited' ? null : Number(raw);
+    const budgetMb = seedBank.config?.budgetMb ?? 1024;
+    seedNotice = '';
+    const updated = await saveSeedBankPreferences(budgetMb, capMb).catch((err) => {
+      seedNotice = 'Could not update bandwidth donation limit: ' + String(err);
+      return null;
+    });
+    if (updated) {
+      seedBank = updated;
+      seedNotice = capMb === null
+        ? 'Monthly bandwidth donation set to Unlimited — thank you for powering community learning!'
+        : `Monthly bandwidth donation limit set to ${capMb >= 1024 ? `${(capMb / 1024).toFixed(0)} GB` : `${capMb} MB`} / month.`;
+    }
+  }
+
+  async function handleCheckUpdates() {
+    checkingUpdate = true;
+    updateMsg = '';
+    try {
+      const rep = await checkForAppUpdate();
+      updateCheck = rep;
+      updateMsg = rep ? rep.message : 'Up to date.';
+    } catch (err) {
+      updateMsg = 'Update check failed: ' + String(err);
+    } finally {
+      checkingUpdate = false;
+    }
+  }
+
+  async function handleDownloadUpdate() {
+    if (!updateCheck || !updateCheck.update) return;
+    downloadingUpdate = true;
+    updateMsg = '';
+    try {
+      const saved = await downloadAppUpdate(updateCheck.update);
+      updateMsg = `Verified installer saved to ${saved}`;
+    } catch (err) {
+      updateMsg = 'Download failed: ' + String(err);
+    } finally {
+      downloadingUpdate = false;
+    }
+  }
+
+  async function handleRerunSetup() {
+    await updateUserPreferences({ setupComplete: false }).catch(() => null);
+    onConfigChanged();
+  }
+
+  async function handleToggleSeedPin(item) {
+    seedNotice = '';
+    const updated = await toggleSeedItemPin(item.contentHash, !item.pinned).catch(() => null);
+    if (updated) seedBank = updated;
   }
 
   function formatBytes(bytes) {
@@ -775,34 +924,184 @@
 
     <label class="check-row">
       <input type="checkbox" bind:checked={netConfig.freenetEnabled} />
-      <span><strong>Level 2 · Freenet Node</strong> — decentralized friend streaks &amp; Loci World Packs</span>
+      <span><strong>Level 2 · Community Network (Freenet — Default)</strong> — automatic sync for shared feeds, Language/Bridge/World Packs &amp; friend streaks</span>
     </label>
     {#if netConfig.freenetEnabled}
-      <label class="field inline-field">
-        <span class="field-label">Local Freenet Node Gateway</span>
-        <input type="text" bind:value={netConfig.freenetNodeUrl} placeholder="http://127.0.0.1:7509" />
-      </label>
+      <div class="freenet-summary-row inline-field">
+        <span class="muted small-text">
+          {#if freenetStatus.online}
+            <strong>Online via {freenetStatus.mode === 'managedSidecar' ? 'managed Freenet node' : 'local Freenet node'}</strong>
+          {:else}
+            <strong>Local Mirror + P2P Active</strong> — {freenetStatus.localContracts} contract(s), {freenetStatus.pendingOutbox} queued. Syncs automatically when a node connects.
+          {/if}
+        </span>
+        {#if freenetStatus.pendingOutbox > 0}
+          <button type="button" class="secondary small" disabled={busySync} onclick={handleFlushFreenet}>
+            Sync Queued ({freenetStatus.pendingOutbox})
+          </button>
+        {/if}
+      </div>
     {/if}
 
     <label class="check-row">
       <input type="checkbox" bind:checked={netConfig.reticulumEnabled} />
-      <span><strong>Level 3 · Reticulum / LXMF</strong> — off-grid mesh / LoRa sync for streaks &amp; flashcards</span>
+      <span><strong>Level 3 · Reticulum / LXMF (Preview)</strong> — optional off-grid mesh / LoRa sync (requires local Reticulum bridge)</span>
     </label>
-    {#if netConfig.reticulumEnabled}
-      <label class="field inline-field">
-        <span class="field-label">Local Reticulum Bridge</span>
-        <input type="text" bind:value={netConfig.reticulumBridgeUrl} placeholder="http://127.0.0.1:47292" />
-      </label>
-    {/if}
 
     <label class="check-row">
       <input type="checkbox" bind:checked={netConfig.keepBackgroundTray} />
-      <span><strong>Background System Tray Mode</strong> — keep the lightweight bridge &amp; Freenet node running when window is closed</span>
+      <span><strong>Background System Tray Mode</strong> — keep the lightweight bridge &amp; community node running when window is closed</span>
     </label>
+
+    <details class="advanced-net">
+      <summary class="muted small-text">Advanced Network Settings (local gateway endpoints)</summary>
+      <div class="advanced-net-body">
+        <label class="field">
+          <span class="field-label">Local Freenet Node Gateway</span>
+          <input type="text" bind:value={netConfig.freenetNodeUrl} placeholder="http://127.0.0.1:7509" />
+        </label>
+        <label class="field">
+          <span class="field-label">Local Reticulum Bridge (Preview)</span>
+          <input type="text" bind:value={netConfig.reticulumBridgeUrl} placeholder="http://127.0.0.1:47292" />
+        </label>
+      </div>
+    </details>
   </div>
 
   {#if netNotice}
     <p class="msg ok">{netNotice}</p>
+  {/if}
+</div>
+
+<!-- 3B. DYNAMIC COMMUNITY SEED BANK -->
+<div class="card">
+  <div class="card-head-row">
+    <div>
+      <h3>Community Seed Bank — Your Space &amp; Bandwidth Donation</h3>
+      <p class="muted small-text">
+        Centralized data centers can be <strong>environmentally destructive</strong> — burning massive power and water to host centralized streams. Every bit of storage space and bandwidth you share here is a valuable <strong>donation</strong> that replaces data centers with neighbor-to-neighbor seeding. Your Seed Bank only keeps content you have <strong>already watched or used</strong> (never downloading unfamiliar files onto your machine), protects rare 1-seeder items so community knowledge never hits 0 seeds, and lets you pin favorites to support creators. Active installed plugins &amp; shelved courses seed without using your watched-cache space donation, while <strong>your monthly bandwidth donation limit strictly overrides everything</strong>.
+      </p>
+    </div>
+    <div class="seed-select-group">
+      <select
+        class="seed-select"
+        aria-label="Storage space donation for watched content"
+        value={seedBank.config?.budgetMb ?? 1024}
+        onchange={handleSeedBudgetChange}
+      >
+        {#each SEED_BUDGET_OPTIONS as opt}
+          <option value={opt.mb}>{opt.label}</option>
+        {/each}
+      </select>
+      <select
+        class="seed-select"
+        aria-label="Monthly bandwidth donation limit"
+        value={seedBank.config?.monthlyDataCapMb === null || seedBank.config?.monthlyDataCapMb === undefined ? 'unlimited' : String(seedBank.config.monthlyDataCapMb)}
+        onchange={handleSeedDataCapChange}
+      >
+        {#each SEED_DATA_CAP_OPTIONS as opt}
+          <option value={opt.value}>{opt.label}</option>
+        {/each}
+      </select>
+    </div>
+  </div>
+
+  {#if (seedBank.budgetBytes || 0) > 0}
+    {@const usedPct = Math.min(100, Math.round(((seedBank.totalBytes || 0) / seedBank.budgetBytes) * 100))}
+    <div class="seed-meter-row">
+      <div class="seed-bar"><div class="seed-fill" style={`width:${usedPct}%`}></div></div>
+      <span class="muted small-text">
+        {formatBytes(seedBank.totalBytes)} / {formatBytes(seedBank.budgetBytes)} watched-cache space donated
+        {#if (seedBank.onDeviceSharedBytes || 0) > 0}
+          · {formatBytes(seedBank.onDeviceSharedBytes)} on-device (exempt)
+        {/if}
+        {#if (seedBank.pinnedBytes || 0) > 0}
+          · {formatBytes(seedBank.pinnedBytes)} pinned
+        {/if}
+      </span>
+    </div>
+  {/if}
+  <p class="muted small-text" style="margin-top:-0.25rem;">
+    Bandwidth donated this month: <strong>{formatBytes(seedBank.uploadedBytesThisMonth || 0)}</strong>
+    {#if seedBank.monthlyDataCapBytes !== null && seedBank.monthlyDataCapBytes !== undefined}
+      / {formatBytes(seedBank.monthlyDataCapBytes)}
+      {#if seedBank.dataCapReached}
+        <span class="badge warn">Donation limit reached — uploads paused</span>
+      {/if}
+    {:else}
+      (Unlimited donation)
+    {/if}
+    {#if (seedBank.lastSeederCount || 0) > 0}
+      · <strong>{seedBank.lastSeederCount}</strong> last-seeder item(s) protected
+    {/if}
+  </p>
+
+  {#if (seedBank.items || []).length === 0}
+    <p class="muted small-text">
+      Nothing in your Seed Bank yet — as you watch Open Videos or install shared packs, content you’ve already watched or used will appear here within your donated space.
+    </p>
+  {:else}
+    <div class="seed-list">
+      {#each seedBank.items as item (item.contentHash)}
+        <div class="seed-item">
+          <div>
+            <strong>{item.title}</strong>
+            {#if item.estimatedSeeders <= 1}
+              <span class="badge ok">Last Seeder Protected</span>
+            {/if}
+            {#if item.activeOnDevice}
+              <span class="badge">On-Device (Exempt)</span>
+            {/if}
+            <div class="muted small-text">
+              {item.kind} · {formatBytes(item.sizeBytes)} ·
+              {item.estimatedSeeders <= 3 ? `Rare (${item.estimatedSeeders} seeders)` : `${item.estimatedSeeders} seeders`}
+              {#if item.creator} · {item.creator}{/if}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="small"
+            class:secondary={!item.pinned}
+            onclick={() => handleToggleSeedPin(item)}
+          >
+            {item.pinned ? '★ Pinned' : '☆ Pin'}
+          </button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+  {#if seedNotice}
+    <p class="msg ok">{seedNotice}</p>
+  {/if}
+</div>
+
+<!-- 3C. SOFTWARE UPDATES & SETUP -->
+<div class="card">
+  <div class="card-head-row">
+    <div>
+      <h3>Software Updates &amp; Setup</h3>
+      <p class="muted small-text">
+        Anamnesis v{(config && config.appVersion) || '1.1.0'} · Checks Freenet first, then signed GitHub Releases (offline-safe).
+      </p>
+    </div>
+    <div class="composer-bar">
+      <button type="button" class="secondary small" disabled={checkingUpdate} onclick={handleCheckUpdates}>
+        {checkingUpdate ? 'Checking…' : 'Check for Updates'}
+      </button>
+      <button type="button" class="secondary small" onclick={handleRerunSetup}>
+        Re-run Setup Wizard…
+      </button>
+    </div>
+  </div>
+  {#if updateCheck && updateCheck.available && updateCheck.update}
+    <div class="composer-bar" style="margin-top:0.5rem;">
+      <button type="button" class="small" disabled={downloadingUpdate} onclick={handleDownloadUpdate}>
+        {downloadingUpdate ? 'Downloading…' : `Download Verified Update (v${updateCheck.latestVersion})`}
+      </button>
+    </div>
+  {/if}
+  {#if updateMsg}
+    <p class="msg ok">{updateMsg}</p>
   {/if}
 </div>
 
@@ -968,6 +1267,85 @@
 
   .inline-field {
     margin: 0.15rem 0 0.65rem 1.5rem;
+  }
+
+  .freenet-summary-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .advanced-net {
+    margin-top: 0.35rem;
+    border-top: 1px dashed var(--border);
+    padding-top: 0.5rem;
+  }
+
+  .advanced-net summary {
+    cursor: pointer;
+  }
+
+  .advanced-net-body {
+    margin-top: 0.6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .seed-select-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: center;
+  }
+
+  .seed-select {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.4rem 0.65rem;
+    font-size: 0.88rem;
+  }
+
+  .seed-meter-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .seed-bar {
+    flex: 1;
+    height: 9px;
+    border-radius: 999px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  .seed-fill {
+    height: 100%;
+    background: var(--grad-bar);
+  }
+
+  .seed-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .seed-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.55rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
   }
 
   .field-label {

@@ -53,10 +53,10 @@ Rule: **Tier 1 → Tier 2 → Tier 3.** The LLM is for nuance and explanation, n
 
 ## Model & language
 
-- **One** multilingual instruct model for all LLM tasks (extraction, suggestions, practice/feedback). Size preset by hardware (Light / Balanced / Quality), user override. Must cover the learner's language + the course language(s).
-- **One** small multilingual embedding model for Tier 2. SPEC's `all-MiniLM-L6-v2` is English-centric — swap for a multilingual model if Tier 2 is built.
-- Download on demand, **disabled by default** (SPEC Tier 3), one local adapter (Ollama / llama.cpp).
-- The app has no language preference stored today (checked `config.rs`, `profiles.rs`, `App.svelte`) — a small setting would be needed.
+See [`docs/PRACTICE_AND_INDEXING.md`](./PRACTICE_AND_INDEXING.md) for the full shared local stack:
+- **One** on-demand ONNX runtime plugin (`org.anamnesis.runtime.onnx`) hosting multilingual embeddings (Tier 2), quiet idle PDF + video slide/whiteboard OCR, Silero VAD, STT (live turns + background `.vtt` transcript generation), Piper TTS (real-time read-aloud + consented character voice packs), and phoneme pronunciation scoring.
+- **One** opt-in, disabled-by-default local sidecar (`org.anamnesis.runtime.llm`, `llama-server` or user's existing Ollama / homelab `/v1/chat/completions` endpoint) shared across Tier 3 structure suggestions, messy worksheet rescue, diagnostic feedback, and dialogue bridging.
+- Pure-Rust traits and Rung-1 contracts live in `core/src/practice.rs`.
 
 ## What exists / doesn't
 
@@ -108,14 +108,15 @@ Bump `TEXT_CACHE_SCHEMA_VERSION` when the extracted text or fingerprint rules ch
 | :--- | :--- |
 | `schemaVersion`, `generatedAt` | version + timestamp |
 | `series[]` | `{ key, label, orderedBy, courseIds, origin }` |
-| `courses[]` | `{ courseId, title, sourceHost, cefrLevel, seriesKey, seriesPosition, seriesSize, keywords, udcAssignment: { code, label, origin }, levelHints, inferredLevel, inferredLevelScore, startLesson, endLesson, origin }` |
-| `courseOverlaps[]`, `lessonOverlaps[]` | the ranked candidate pairs |
-| `bookMappings[]` | `{ courseId, bookTitle, bookFile, pageCount, assignedPages, coveragePercent, lessons: [{ moduleId, lessonId, lessonTitle, ranges: [{ start, end, avgScore }] }] }` — 1-based inclusive page ranges |
-| `lessonKeywords[]` | `{ courseId, moduleId, lessonId, keywords }` — top 8 rarity-weighted terms per lesson |
+| `courses[]` | `{ courseId, title, sourceHost, cefrLevel, seriesKey, seriesPosition, seriesSize, keywords, udcAssignment: { code, label, origin }, levelHints, inferredLevel, inferredLevelScore, levelSignals, startLesson, endLesson, origin }` |
+| `courseOverlaps[]`, `lessonOverlaps[]` | the ranked candidate pairs (field-weighted Ruzicka Jaccard + headline bigrams + concept tags) |
+| `bookMappings[]` | `{ courseId, bookTitle, bookFile, pageCount, assignedPages, coveragePercent, lessons: [{ moduleId, lessonId, lessonTitle, ranges: [{ start, end, avgScore }] }] }` — 1-based inclusive page ranges (with monotonic syllabus continuity + 1-page gap bridging) |
+| `lessonKeywords[]` | `{ courseId, moduleId, lessonId, keywords }` — top 8 TF-IDF + headline-weighted terms/bigrams per lesson |
 | `lessonBookPages[]` | `{ courseId, moduleId, lessonId, bookFile, pages: [{ start, end, avgScore }] }` — flat lesson → book-page index |
 | `topicIndex[]` | `{ term, lessons: [{ courseId, moduleId, lessonId, lessonTitle, rank }], origin }` — inverted keyword index from `lessonKeywords` |
 | `termDf` | `{ origin, courseCount, lessonCount, course: { term: n }, lesson: { term: n } }` — document frequency per term (stable BTreeMap order) |
-| `candidatePairs[]` | `{ courseAId, courseATitle, moduleAId, lessonAId, lessonATitle, …B…, score, sharedTerms[], sameCourse, origin }` — each lesson's top-5 lexical neighbours, deduplicated |
+| `candidatePairs[]` | `{ courseAId, courseATitle, moduleAId, lessonAId, lessonATitle, …B…, score, sharedTerms[], sameCourse, origin }` — each lesson's top cross-course + same-course lexical neighbours, deduplicated |
+| `conceptEdges[]` | `{ from, to, kind: "prerequisite", supportingCourses[], evidence, origin }` — transitively reduced prerequisite arrows seeded from consistent syllabus order (`origin_rank`-merged) |
 
 **Tiered provenance, higher precedence is never overwritten:**
 `native` = `user` > `tier3` (LLM) > `tier2` (embeddings) > `tier1` (this deterministic pass).

@@ -26,6 +26,12 @@ pub const IMPORT_BUNDLE_SCHEMA_VERSION: u32 = 1;
 #[serde(rename_all = "camelCase")]
 pub struct ImportBundle {
     pub schema_version: u32,
+    /// Optional explicit course/bundle slug id. Falls back to `collections[0].id`, else `source.platform`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Optional explicit course/bundle title. Falls back to `collections[0].title`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub source: ImportSource,
     #[serde(default)]
     pub concepts: Vec<ImportConcept>,
@@ -241,47 +247,152 @@ impl ImportBundle {
             .map(item_key)
             .collect();
 
-        // Build incoming modules, reusing existing lesson ids when keys match.
-        let mut modules: Vec<CourseModule> = self
+        // Resolve stable module IDs first (reusing existing on-disk module folders when merging).
+        let mut claimed_module_ids: HashSet<String> = HashSet::new();
+        let resolved_module_ids: Vec<String> = self
             .collections
             .iter()
             .enumerate()
             .map(|(mi, col)| {
-                let module_id = format!("Module_{}", mi + 1);
-                let lessons = col
-                    .items
+                let chosen = resolve_collection_module_id(
+                    col,
+                    mi,
+                    existing.as_ref(),
+                    &index,
+                    self,
+                    &claimed_module_ids,
+                );
+                claimed_module_ids.insert(chosen.clone());
+                chosen
+            })
+            .collect();
+
+        // Plan each collection's (item, lesson_id) pairs and relocate any lesson folder that
+        // moved between modules so existing downloaded media travels with the lesson.
+        struct PlannedModule<'a> {
+            id: String,
+            title: String,
+            pairs: Vec<(&'a ImportItem, String)>,
+        }
+        let mut planned_collections: Vec<PlannedModule<'_>> =
+            Vec::with_capacity(self.collections.len());
+
+        for (mi, col) in self.collections.iter().enumerate() {
+            let module_id = resolved_module_ids[mi].clone();
+            let mut used_lesson_ids: HashSet<String> = HashSet::new();
+            let mut pairs: Vec<(&ImportItem, String)> = Vec::new();
+
+            for item_id in &col.items {
+                let Some(item) = self.item_by_id(item_id) else {
+                    continue;
+                };
+                let key = item_key(item);
+                let prev = index.get(&key);
+                let base_id = prev
+                    .map(|p| p.lesson.id.clone())
+                    .unwrap_or_else(|| safe_segment(&item.id));
+                let lesson_id = unique_segment(&base_id, &mut used_lesson_ids);
+
+                if let Some(p) = prev {
+                    if p.module_id != module_id && p.lesson.id == lesson_id {
+                        let old_dir = course_dir.join(&p.module_id).join(&lesson_id);
+                        let new_dir = course_dir.join(&module_id).join(&lesson_id);
+                        if old_dir.is_dir() && !new_dir.exists() {
+                            if let Some(parent) = new_dir.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            let _ = std::fs::rename(&old_dir, &new_dir);
+                        }
+                    }
+                }
+                pairs.push((item, lesson_id));
+            }
+            planned_collections.push(PlannedModule {
+                id: module_id,
+                title: col.title.clone(),
+                pairs,
+            });
+        }
+
+        // Write incoming lesson payloads first so on-disk asset checks reflect fresh writes.
+        std::fs::create_dir_all(&course_dir).map_err(|e| e.to_string())?;
+        for planned in &planned_collections {
+            let module_id = &planned.id;
+            for (item, lesson_id) in &planned.pairs {
+                let lesson_dir = course_dir.join(module_id).join(lesson_id);
+                std::fs::create_dir_all(&lesson_dir).map_err(|e| e.to_string())?;
+                if let Some(body) = &item.body {
+                    std::fs::write(lesson_dir.join("lesson.md"), body)
+                        .map_err(|e| e.to_string())?;
+                }
+                if !item.exercises.is_empty() {
+                    let questions: Vec<QuizQuestion> = item
+                        .exercises
+                        .iter()
+                        .filter_map(|eid| self.exercise_by_id(eid))
+                        .map(exercise_to_quiz_question)
+                        .collect();
+                    let graded = questions
+                        .iter()
+                        .any(|q| q.question_type != "context" && !q.correct.is_empty());
+                    let quiz = QuizPayload {
+                        schema_version: 1,
+                        meta: QuizMeta {
+                            title: item.title.clone().unwrap_or_default(),
+                            description: String::new(),
+                            course_id: Some(course_id.clone()),
+                            lesson_id: Some(format!("{module_id}/{lesson_id}")),
+                            source_platform: self.source.platform.clone(),
+                            source_url: item
+                                .source_url
+                                .clone()
+                                .or_else(|| self.source.url.clone())
+                                .unwrap_or_default(),
+                            exported_at: self.source.fetched_at.clone().unwrap_or_default(),
+                            graded,
+                        },
+                        questions,
+                    };
+                    let quiz_dir = lesson_dir.join("quiz_01");
+                    std::fs::create_dir_all(&quiz_dir).map_err(|e| e.to_string())?;
+                    std::fs::write(
+                        quiz_dir.join("quiz.json"),
+                        serde_json::to_string_pretty(&quiz).map_err(|e| e.to_string())?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+
+        // Build incoming modules, preserving existing archived asset statuses.
+        let mut modules: Vec<CourseModule> = planned_collections
+            .iter()
+            .map(|planned| {
+                let lessons = planned
+                    .pairs
                     .iter()
-                    .filter_map(|id| self.item_by_id(id))
-                    .map(|item| {
-                        let key = item_key(item);
-                        let id = index
-                            .lesson_id_for(&key)
-                            .unwrap_or_else(|| safe_segment(&item.id));
-                        self.item_to_lesson(item, id)
+                    .map(|(item, lesson_id)| {
+                        let prev = index.get(&item_key(item)).map(|p| &p.lesson);
+                        let lesson_dir = course_dir.join(&planned.id).join(lesson_id);
+                        self.item_to_lesson(item, lesson_id.clone(), &lesson_dir, prev)
                     })
                     .collect();
                 CourseModule {
-                    id: module_id,
-                    title: col.title.clone(),
+                    id: planned.id.clone(),
+                    title: planned.title.clone(),
                     lessons,
                 }
             })
             .collect();
 
-        // Tombstone existing lessons no longer present in this bundle.
+        // Tombstone existing lessons no longer present in this bundle, keeping them inside
+        // their module rather than creating duplicate `Module_1` entries.
         if let Some(em) = &existing {
             for m in &em.modules {
                 let removed: Vec<CourseLesson> = m
                     .lessons
                     .iter()
-                    .filter(|l| {
-                        let key = if l.source_url.is_empty() {
-                            l.id.clone()
-                        } else {
-                            l.source_url.clone()
-                        };
-                        !incoming_keys.contains(&key)
-                    })
+                    .filter(|l| !incoming_keys.contains(&lesson_identity_key(l)))
                     .map(|l| {
                         let mut cl = l.clone();
                         cl.status = "removed".to_string();
@@ -289,98 +400,114 @@ impl ImportBundle {
                     })
                     .collect();
                 if !removed.is_empty() {
-                    modules.push(CourseModule {
-                        id: m.id.clone(),
-                        title: m.title.clone(),
-                        lessons: removed,
-                    });
+                    if let Some(target_mod) = modules.iter_mut().find(|mo| mo.id == m.id) {
+                        target_mod.lessons.extend(removed);
+                    } else {
+                        modules.push(CourseModule {
+                            id: m.id.clone(),
+                            title: m.title.clone(),
+                            lessons: removed,
+                        });
+                    }
                 }
             }
         }
 
+        let mut merged_concepts: Vec<String> = existing
+            .as_ref()
+            .map(|e| e.concepts.clone())
+            .unwrap_or_default();
+        for c in &self.concepts {
+            if !c.id.is_empty() && !merged_concepts.contains(&c.id) {
+                merged_concepts.push(c.id.clone());
+            }
+        }
+
+        let resolved_title = {
+            let t = self.course_title();
+            if !t.is_empty() {
+                t
+            } else {
+                existing
+                    .as_ref()
+                    .map(|e| e.title.clone())
+                    .unwrap_or_default()
+            }
+        };
+
         let manifest = CourseManifest {
             schema_version: 1,
             id: course_id.clone(),
-            title: self
-                .collections
-                .first()
-                .map(|c| c.title.clone())
+            title: resolved_title,
+            instructor: existing
+                .as_ref()
+                .map(|e| e.instructor.clone())
                 .unwrap_or_default(),
-            instructor: String::new(),
-            subject: String::new(),
-            classification: None,
-            license: "personal-archive".to_string(),
+            subject: existing
+                .as_ref()
+                .map(|e| e.subject.clone())
+                .unwrap_or_default(),
+            classification: existing.as_ref().and_then(|e| e.classification.clone()),
+            license: existing
+                .as_ref()
+                .map(|e| e.license.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "personal-archive".to_string()),
             source_platform: self.source.platform.clone(),
-            source_url: self.source.url.clone().unwrap_or_default(),
-            archived_at: self.source.fetched_at.clone().unwrap_or_default(),
-            assets: vec![],
-            concepts: self.concepts.iter().map(|c| c.id.clone()).collect(),
-            requires_plugins: vec![],
+            source_url: self
+                .source
+                .url
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| existing.as_ref().map(|e| e.source_url.clone()))
+                .unwrap_or_default(),
+            archived_at: self
+                .source
+                .fetched_at
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| existing.as_ref().map(|e| e.archived_at.clone()))
+                .unwrap_or_default(),
+            assets: existing
+                .as_ref()
+                .map(|e| e.assets.clone())
+                .unwrap_or_default(),
+            concepts: merged_concepts,
+            requires_plugins: existing
+                .as_ref()
+                .map(|e| e.requires_plugins.clone())
+                .unwrap_or_default(),
             modules,
         };
 
-        std::fs::create_dir_all(&course_dir).map_err(|e| e.to_string())?;
         std::fs::write(
             &manifest_path,
             serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
 
-        // Lessons and their quiz payloads (incoming only; tombstones already exist on disk).
-        for (mi, col) in self.collections.iter().enumerate() {
-            for item_id in &col.items {
-                if let Some(item) = self.item_by_id(item_id) {
-                    let module_id = format!("Module_{}", mi + 1);
-                    let lesson_id = index
-                        .lesson_id_for(&item_key(item))
-                        .unwrap_or_else(|| safe_segment(&item.id));
-                    let lesson_dir = course_dir.join(&module_id).join(&lesson_id);
-                    std::fs::create_dir_all(&lesson_dir).map_err(|e| e.to_string())?;
-                    if let Some(body) = &item.body {
-                        std::fs::write(lesson_dir.join("lesson.md"), body).map_err(|e| e.to_string())?;
-                    }
-                    if !item.exercises.is_empty() {
-                        let questions: Vec<QuizQuestion> = item
-                            .exercises
-                            .iter()
-                            .filter_map(|eid| self.exercise_by_id(eid))
-                            .map(exercise_to_quiz_question)
-                            .collect();
-                        let quiz = QuizPayload {
-                            schema_version: 1,
-                            meta: QuizMeta {
-                                title: item.title.clone().unwrap_or_default(),
-                                description: String::new(),
-                                course_id: Some(course_id.clone()),
-                                lesson_id: Some(format!("{module_id}/{lesson_id}")),
-                                source_platform: self.source.platform.clone(),
-                                source_url: self.source.url.clone().unwrap_or_default(),
-                                exported_at: String::new(),
-                                graded: false,
-                            },
-                            questions,
-                        };
-                        let quiz_dir = lesson_dir.join("quiz_01");
-                        std::fs::create_dir_all(&quiz_dir).map_err(|e| e.to_string())?;
-                        std::fs::write(
-                            quiz_dir.join("quiz.json"),
-                            serde_json::to_string_pretty(&quiz).map_err(|e| e.to_string())?,
-                        )
-                        .map_err(|e| e.to_string())?;
-                    }
-                }
-            }
-        }
         Ok(manifest_path.display().to_string())
     }
 
     fn course_id(&self) -> String {
         let id = self
-            .collections
-            .first()
-            .map(|c| c.id.as_str())
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.collections.first().map(|c| c.id.as_str()))
             .unwrap_or(self.source.platform.as_str());
         safe_segment(id)
+    }
+
+    fn course_title(&self) -> String {
+        self.title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| self.collections.first().map(|c| c.title.clone()))
+            .unwrap_or_default()
     }
 
     fn item_by_id(&self, id: &str) -> Option<&ImportItem> {
@@ -391,9 +518,17 @@ impl ImportBundle {
         self.exercises.iter().find(|e| e.id == id)
     }
 
-    fn item_to_lesson(&self, item: &ImportItem, id: String) -> CourseLesson {
+    fn item_to_lesson(
+        &self,
+        item: &ImportItem,
+        id: String,
+        lesson_dir: &Path,
+        prev: Option<&CourseLesson>,
+    ) -> CourseLesson {
         let mut assets = Vec::new();
-        if item.body.is_some() {
+        let prev_assets = prev.map(|p| p.assets.as_slice()).unwrap_or(&[]);
+
+        if item.body.is_some() || lesson_dir.join("lesson.md").is_file() {
             assets.push(LessonAsset {
                 asset_type: "notes".to_string(),
                 file: "lesson.md".to_string(),
@@ -402,37 +537,86 @@ impl ImportBundle {
                 external_url: None,
                 status: "archived".to_string(),
             });
+        } else if let Some(old_notes) = prev_assets.iter().find(|a| a.asset_type == "notes") {
+            assets.push(old_notes.clone());
         }
-        for mid in &item.media {
-            if let Some(m) = self.media.iter().find(|x| &x.id == mid) {
-                let file = m
-                    .asset
-                    .clone()
-                    .unwrap_or_else(|| format!("media/{}", safe_segment(&m.id)));
-                assets.push(LessonAsset {
-                    asset_type: m.kind.clone(),
-                    file,
-                    html_file: None,
-                    source_platform: None,
-                    external_url: Some(m.url.clone()),
-                    status: "pending".to_string(),
-                });
+
+        if item.media.is_empty() {
+            // Structure-only re-archive: carry forward existing media/pdf/image/captions assets.
+            for old in prev_assets {
+                if old.asset_type != "notes" && old.asset_type != "quiz" {
+                    assets.push(old.clone());
+                }
+            }
+        } else {
+            for mid in &item.media {
+                if let Some(m) = self.media.iter().find(|x| &x.id == mid) {
+                    let file = m
+                        .asset
+                        .clone()
+                        .unwrap_or_else(|| format!("media/{}", safe_segment(&m.id)));
+                    let matched_prev = prev_assets.iter().find(|a| {
+                        (!a.file.is_empty() && a.file == file)
+                            || (a.external_url.as_deref() == Some(m.url.as_str())
+                                && !m.url.is_empty())
+                    });
+                    let on_disk = lesson_dir
+                        .join(&file)
+                        .metadata()
+                        .map(|meta| meta.is_file() && meta.len() > 0)
+                        .unwrap_or(false);
+                    let status = if let Some(old) = matched_prev {
+                        if old.status == "drm-protected" || old.status == "archived" {
+                            old.status.clone()
+                        } else if on_disk {
+                            "archived".to_string()
+                        } else {
+                            "pending".to_string()
+                        }
+                    } else if on_disk {
+                        "archived".to_string()
+                    } else {
+                        "pending".to_string()
+                    };
+                    assets.push(LessonAsset {
+                        asset_type: m.kind.clone(),
+                        file,
+                        html_file: matched_prev.and_then(|a| a.html_file.clone()),
+                        source_platform: matched_prev.and_then(|a| a.source_platform.clone()),
+                        external_url: Some(m.url.clone()),
+                        status,
+                    });
+                }
             }
         }
+
         if !item.exercises.is_empty() {
+            let prev_quiz = prev_assets
+                .iter()
+                .find(|a| a.asset_type == "quiz" && a.file == "quiz_01/quiz.json");
             assets.push(LessonAsset {
                 asset_type: "quiz".to_string(),
                 file: "quiz_01/quiz.json".to_string(),
-                html_file: None,
+                html_file: prev_quiz.and_then(|a| a.html_file.clone()),
                 source_platform: Some(self.source.platform.clone()),
-                external_url: None,
+                external_url: prev_quiz.and_then(|a| a.external_url.clone()),
                 status: "archived".to_string(),
             });
+        } else {
+            for old_q in prev_assets.iter().filter(|a| a.asset_type == "quiz") {
+                assets.push(old_q.clone());
+            }
         }
+
         CourseLesson {
             id,
             title: item.title.clone().unwrap_or_else(|| item.id.clone()),
-            source_url: item.source_url.clone().unwrap_or_default(),
+            source_url: item
+                .source_url
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| prev.map(|p| p.source_url.clone()))
+                .unwrap_or_default(),
             status: String::new(),
             assets,
         }
@@ -442,13 +626,29 @@ impl ImportBundle {
 /// Identity key for a content item: its stable source URL, falling back to its id.
 fn item_key(item: &ImportItem) -> String {
     item.source_url
-        .clone()
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
         .unwrap_or_else(|| item.id.clone())
+}
+
+fn lesson_identity_key(lesson: &CourseLesson) -> String {
+    if lesson.source_url.trim().is_empty() {
+        lesson.id.clone()
+    } else {
+        lesson.source_url.trim().to_string()
+    }
+}
+
+struct ExistingLessonEntry {
+    module_id: String,
+    lesson: CourseLesson,
 }
 
 /// Index of existing lessons in a course manifest, keyed by identity (source URL or id).
 struct ExistingIndex {
-    map: HashMap<String, String>,
+    map: HashMap<String, ExistingLessonEntry>,
 }
 
 impl ExistingIndex {
@@ -457,20 +657,84 @@ impl ExistingIndex {
         if let Some(m) = manifest {
             for module in &m.modules {
                 for lesson in &module.lessons {
-                    let key = if lesson.source_url.is_empty() {
-                        lesson.id.clone()
-                    } else {
-                        lesson.source_url.clone()
-                    };
-                    map.entry(key).or_insert_with(|| lesson.id.clone());
+                    let key = lesson_identity_key(lesson);
+                    map.entry(key).or_insert_with(|| ExistingLessonEntry {
+                        module_id: module.id.clone(),
+                        lesson: lesson.clone(),
+                    });
                 }
             }
         }
         ExistingIndex { map }
     }
 
-    fn lesson_id_for(&self, key: &str) -> Option<String> {
-        self.map.get(key).cloned()
+    fn get(&self, key: &str) -> Option<&ExistingLessonEntry> {
+        self.map.get(key)
+    }
+}
+
+fn unique_segment(base: &str, used: &mut HashSet<String>) -> String {
+    if used.insert(base.to_string()) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let cand = format!("{base}-{n}");
+        if used.insert(cand.clone()) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+fn resolve_collection_module_id(
+    col: &ImportCollection,
+    mi: usize,
+    existing: Option<&CourseManifest>,
+    index: &ExistingIndex,
+    bundle: &ImportBundle,
+    claimed: &HashSet<String>,
+) -> String {
+    if let Some(em) = existing {
+        // 1. Direct module id match (`01_Welcome` == `01_Welcome` or sanitized match).
+        if let Some(m) = em.modules.iter().find(|m| {
+            !claimed.contains(&m.id)
+                && (m.id == col.id || safe_segment(&m.id) == safe_segment(&col.id))
+        }) {
+            return m.id.clone();
+        }
+        // 2. Module owning existing lessons referenced by this collection.
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for item_id in &col.items {
+            if let Some(item) = bundle.item_by_id(item_id) {
+                if let Some(prev) = index.get(&item_key(item)) {
+                    if !claimed.contains(&prev.module_id) {
+                        *counts.entry(prev.module_id.as_str()).or_default() += 1;
+                    }
+                }
+            }
+        }
+        if let Some((best_mod, _)) = counts.into_iter().max_by_key(|(_, c)| *c) {
+            return best_mod.to_string();
+        }
+        // 3. Case-insensitive module title match.
+        let col_title = col.title.trim();
+        if !col_title.is_empty() {
+            if let Some(m) = em.modules.iter().find(|m| {
+                !claimed.contains(&m.id) && m.title.trim().eq_ignore_ascii_case(col_title)
+            }) {
+                return m.id.clone();
+            }
+        }
+    }
+
+    let mut n = mi + 1;
+    loop {
+        let cand = format!("Module_{n}");
+        if !claimed.contains(&cand) {
+            return cand;
+        }
+        n += 1;
     }
 }
 
@@ -559,6 +823,8 @@ mod tests {
     fn sample_bundle() -> ImportBundle {
         ImportBundle {
             schema_version: IMPORT_BUNDLE_SCHEMA_VERSION,
+            id: None,
+            title: None,
             source: ImportSource {
                 platform: "thinkific".to_string(),
                 url: Some("https://school.com/courses/x".to_string()),
@@ -706,6 +972,11 @@ mod tests {
         let manifest_path = dir.join("courses/c1/course.json");
         let manifest: CourseManifest =
             serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        assert_eq!(
+            manifest.modules.len(),
+            1,
+            "tombstoned lessons stay in Module_1 instead of duplicating Module_1"
+        );
         let lessons: Vec<(String, String, String)> = manifest
             .modules
             .iter()
@@ -719,6 +990,91 @@ mod tests {
 
         // Tombstoned lesson's files are still on disk.
         assert!(dir.join("courses/c1/Module_1/b/lesson.md").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_archive_respects_bundle_id_title_and_preserves_existing_metadata_and_media() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis-preserve-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Pre-existing archived course with custom module folder, instructor, UDC, and archived video.mp4.
+        let course_dir = dir.join("courses/speedy-a1");
+        let lesson_dir = course_dir.join("01_Welcome").join("01_Intro");
+        std::fs::create_dir_all(&lesson_dir).unwrap();
+        std::fs::write(lesson_dir.join("video.mp4"), b"fake-mp4-bytes").unwrap();
+        std::fs::write(lesson_dir.join("lesson.md"), "# Intro notes").unwrap();
+        std::fs::write(
+            course_dir.join("course.json"),
+            r#"{
+              "schemaVersion": 1,
+              "id": "speedy-a1",
+              "title": "SpeedyGerman A1",
+              "instructor": "Laura",
+              "subject": "German",
+              "classification": { "system": "udc", "code": "811.112.2", "label": "German", "relations": [] },
+              "sourcePlatform": "thinkific",
+              "sourceUrl": "https://school.example/courses/speedy-a1",
+              "modules": [{
+                "id": "01_Welcome",
+                "title": "Welcome Module",
+                "lessons": [{
+                  "id": "01_Intro",
+                  "title": "Intro",
+                  "sourceUrl": "https://school.example/lessons/101",
+                  "assets": [
+                    { "type": "notes", "file": "lesson.md", "status": "archived" },
+                    { "type": "video", "file": "video.mp4", "externalUrl": "https://fast.wistia.com/1", "status": "archived" }
+                  ]
+                }]
+              }]
+            }"#,
+        )
+        .unwrap();
+
+        // Multi-module structure-only ImportBundle with explicit course `id` and `title`.
+        let bundle: ImportBundle = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "id": "speedy-a1",
+            "title": "SpeedyGerman A1",
+            "source": { "platform": "thinkific", "url": "https://school.example/courses/speedy-a1" },
+            "collections": [
+                { "id": "01_Welcome", "title": "Welcome Module", "items": ["01_Intro"] },
+                { "id": "02_Pronouns", "title": "Personal Pronouns", "items": ["01_Nominative"] }
+            ],
+            "items": [
+                { "id": "01_Intro", "kind": "lesson", "title": "Intro", "sourceUrl": "https://school.example/lessons/101" },
+                { "id": "01_Nominative", "kind": "lesson", "title": "Nominative", "sourceUrl": "https://school.example/lessons/102" }
+            ]
+        }))
+        .unwrap();
+
+        bundle.write_archive(&dir).unwrap();
+        let manifest: CourseManifest = serde_json::from_str(
+            &std::fs::read_to_string(course_dir.join("course.json")).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(manifest.id, "speedy-a1");
+        assert_eq!(manifest.title, "SpeedyGerman A1");
+        assert_eq!(manifest.instructor, "Laura");
+        assert_eq!(
+            manifest.classification.as_ref().map(|c| c.code.as_str()),
+            Some("811.112.2")
+        );
+        assert_eq!(manifest.modules.len(), 2);
+        assert_eq!(manifest.modules[0].id, "01_Welcome");
+        let intro_assets = &manifest.modules[0].lessons[0].assets;
+        assert!(intro_assets
+            .iter()
+            .any(|a| a.asset_type == "video" && a.status == "archived"));
+        assert!(intro_assets
+            .iter()
+            .any(|a| a.asset_type == "notes" && a.status == "archived"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

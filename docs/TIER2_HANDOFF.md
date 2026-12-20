@@ -5,8 +5,8 @@ clusters) on top of the finished Tier 1 (deterministic) analysis.
 
 ## Where things stand
 
-- Tier 1 is implemented and green: `cargo test --workspace --offline` = **55 core + 1 desktop**,
-  `cargo clippy --workspace --offline` = **0 warnings**.
+- Tier 1 is implemented and green: `cargo test --workspace --offline`,
+  `cargo clippy --workspace --offline --all-targets` = **0 warnings**.
 - Implementation: `core/src/analysis.rs` (catalogue + overlaps + series + book→lesson page
   mapping + keywords/topic index + term-df + candidate shortlist), `core/src/pdf.rs`
   (whole-file + per-page text), `core/examples/overlaps.rs` (CLI).
@@ -19,7 +19,7 @@ Archive under test: `/Volumes/PortableSSD/Anamnesis`.
 | Artifact | Contents |
 | :--- | :--- |
 | `state/library-analysis.json` (schema **3**) | `series`, `courses`, `courseOverlaps`, `lessonOverlaps`, `bookMappings` (book→lesson page ranges + coverage), `lessonKeywords`, `lessonBookPages`, `topicIndex`, `termDf`, `candidatePairs` |
-| `state/analysis-text-cache.json` (schema **5**) | per-lesson `{ courseId, moduleId, lessonId, concepts, sourceFingerprint, contentHash, text, terms }`; per-book-page `{ courseId, bookFile, page, contentHash, text }`. **This is the embedding chunk source.** |
+| `state/analysis-text-cache.json` (schema **6**) | per-lesson `{ courseId, moduleId, lessonId, concepts, sourceFingerprint, contentHash, text, terms }`; per-book-page `{ courseId, bookFile, page, contentHash, text }`. **This is the embedding chunk source.** |
 | `state/library-map.md` | human-readable summary |
 
 ## Non-negotiable provenance (read `docs/ANALYSIS_TIERS.md`)
@@ -40,7 +40,11 @@ native = user  >  tier3 (LLM)  >  tier2 (embeddings)  >  tier1 (deterministic)
 - `analysis-text-cache.json` — cleaned per-lesson text (title + URL-stripped `lesson.md` +
   quiz + PDF text) and per-book-page text, keyed by `contentHash` and `sourceFingerprint`.
 - `candidatePairs[]` in `library-analysis.json` — each lesson's top-5 lexical neighbours
-  (deduplicated), i.e. the **embed/rerank shortlist** (don't compare all ~99k pairs).
+  (deduplicated). Note: use `candidatePairs` + `termDf` as a **sparse lexical signal for hybrid
+  fusion (e.g. RRF)** rather than a hard candidate gate — Tier 2 should embed all unique lessons
+  (keyed by `contentHash`) and run direct cosine top-K over all lesson vectors (`< 5–50 ms` on
+  CPU for `500–5,000` lessons) so cross-lingual and synonym pairs with zero Tier 1 lexical
+  overlap are still discovered.
 - `termDf` — document-frequency table (course + lesson) for a sparse baseline.
 
 ## Pending decisions (confirm before coding)
@@ -50,8 +54,8 @@ native = user  >  tier3 (LLM)  >  tier2 (embeddings)  >  tier1 (deterministic)
 2. **Model:** `intfloat/multilingual-e5-small` (covers German + English titles) vs
    `multilingual-e5-base` (bigger). SPEC nominally names English `all-MiniLM-L6-v2`; the
    design note says to swap to multilingual for German.
-3. **Scope:** lesson-level first, cosine-rerank only `candidatePairs`, derive course-level as
-   mean of lesson vectors.
+3. **Scope:** lesson-level first, direct all-lesson cosine top-K fused with Tier 1 lexical signals
+   (`termDf` / `candidatePairs`), derive course-level as mean of lesson vectors.
 4. **Packaging:** CLI/dev path first; bundle the `ort` native `.dylib` into the packaged
    desktop app later.
 

@@ -18,7 +18,7 @@
   // Mirrors `normalize_kind` in core/src/content.rs. Unknown names pass through unchanged.
   const KIND_ALIASES = {
     radio: 'choice.single', multiple_choice: 'choice.single', mc: 'choice.single',
-    true_false: 'choice.single', truefalse: 'choice.single',
+    true_false: 'choice.single', truefalse: 'choice.single', word_options: 'choice.single',
     checkbox: 'choice.multiple', multiple_select: 'choice.multiple', multiselect: 'choice.multiple',
     grid_radio: 'grid.select', grid_checkbox: 'grid.select',
     textentry: 'text.short', shortanswer: 'text.short', word_enter: 'text.short',
@@ -47,10 +47,19 @@
     return Object.prototype.hasOwnProperty.call(KIND_ALIASES, k) ? KIND_ALIASES[k] : raw;
   }
 
+  function safeSegment(raw) {
+    const out = String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return out || 'item';
+  }
+
   /** Build a bundle with safe defaults from a partial adapter result. */
   function buildImportBundle(partial) {
     const p = partial || {};
-    return {
+    const out = {
       schemaVersion: SCHEMA_VERSION,
       source: Object.assign({ platform: '' }, p.source || {}),
       concepts: Array.isArray(p.concepts) ? p.concepts : [],
@@ -59,6 +68,9 @@
       exercises: Array.isArray(p.exercises) ? p.exercises : [],
       media: Array.isArray(p.media) ? p.media : []
     };
+    if (p.id != null && String(p.id).trim()) out.id = String(p.id).trim();
+    if (p.title != null && String(p.title).trim()) out.title = String(p.title).trim();
+    return out;
   }
 
   /** Normalise alias kinds in place. */
@@ -120,9 +132,104 @@
       for (const id of item.exercises || []) {
         if (!exerciseIds.has(id)) errors.push('item ' + item.id + ' references unknown exercise ' + id);
       }
+      if (item.activity) {
+        validateActivityInto(item.activity, errors);
+      }
+    }
+
+    for (const ex of exercises) {
+      validateExerciseInto(ex, errors);
     }
 
     return { ok: errors.length === 0, errors };
+  }
+
+  function validateExerciseInto(ex, errors) {
+    if (!ex || typeof ex !== 'object') {
+      errors.push('exercise must be an object');
+      return;
+    }
+    const id = String(ex.id || '').trim();
+    if (!id) errors.push('exercise id must not be empty');
+    if (!String(ex.kind || '').trim()) errors.push('exercise ' + (id || '?') + ' has an empty kind');
+    if (ex.grading === 'instructor') {
+      if (!ex.grader) {
+        errors.push('exercise ' + id + ': instructor grading requires a grader');
+      } else {
+        if (ex.grader.source !== 'instructor') {
+          errors.push('exercise ' + id + ': instructor grading but grader.source is not instructor');
+        }
+        if (!ex.grader.role) {
+          errors.push('exercise ' + id + ': instructor grader is missing a role');
+        }
+      }
+    }
+  }
+
+  function validateActivityInto(act, errors) {
+    const aid = String((act && act.id) || '').trim();
+    if (!aid) errors.push('activity id must not be empty');
+    if (!String((act && act.kind) || '').trim()) errors.push('activity ' + (aid || '?') + ' has an empty kind');
+    const scenes = (act && Array.isArray(act.scenes)) ? act.scenes : [];
+    if (scenes.length === 0) {
+      errors.push('activity ' + aid + ' has no scenes');
+      return;
+    }
+    if (
+      act.completion &&
+      act.completion.mode === 'minPercent' &&
+      Number(act.completion.minPercent) > 100
+    ) {
+      errors.push('activity ' + aid + ' has minPercent > 100');
+    }
+    const sceneIds = new Set();
+    for (const sc of scenes) {
+      const sid = String((sc && sc.id) || '').trim();
+      if (!sid) {
+        errors.push('activity ' + aid + ' has a scene with an empty id');
+        continue;
+      }
+      if (sceneIds.has(sid)) errors.push('activity ' + aid + ' has duplicate scene id ' + sid);
+      sceneIds.add(sid);
+    }
+    for (const sc of scenes) {
+      if (!sc) continue;
+      if (sc.kind === 'choice') {
+        const choices = Array.isArray(sc.choices) ? sc.choices : [];
+        if (choices.length === 0) {
+          errors.push('activity ' + aid + ' choice scene ' + sc.id + ' has no choices');
+        }
+        for (const ch of choices) {
+          if (ch && ch.next && !sceneIds.has(ch.next)) {
+            errors.push('activity ' + aid + ' references unknown scene ' + ch.next);
+          }
+        }
+      } else if (sc.kind === 'beat') {
+        const anchors = Array.isArray(sc.anchors) ? sc.anchors : [];
+        const hasNext = typeof sc.next === 'string' && sc.next.trim().length > 0;
+        if (anchors.length === 0 && !hasNext) {
+          errors.push('activity ' + aid + ' beat scene ' + sc.id + ' has no anchors or next target');
+        }
+        for (const a of anchors) {
+          const target = a && typeof a.next === 'string' ? a.next.trim() : '';
+          if (!target) {
+            errors.push('activity ' + aid + ' beat scene ' + sc.id + ' has an anchor with an empty next target');
+          } else if (!sceneIds.has(target)) {
+            errors.push('activity ' + aid + ' references unknown scene ' + target);
+          }
+        }
+        if (hasNext && !sceneIds.has(sc.next.trim())) {
+          errors.push('activity ' + aid + ' references unknown scene ' + sc.next.trim());
+        }
+      } else if ((sc.kind === 'narration' || sc.kind === 'exercise') && sc.next) {
+        if (!sceneIds.has(sc.next)) {
+          errors.push('activity ' + aid + ' references unknown scene ' + sc.next);
+        }
+      }
+      if (sc.kind === 'exercise' && sc.exercise) {
+        validateExerciseInto(sc.exercise, errors);
+      }
+    }
   }
 
   /** Map a content-model Exercise onto a SPEC quiz question (best-effort, common kinds). */
@@ -130,10 +237,12 @@
     const ex = exercise || {};
     const payload = ex.payload || {};
     const answer = ex.answer || {};
+    const kind = normalizeKind(ex.kind || '');
     const q = { question: ex.prompt || '' };
+    if (ex.id) q.id = String(ex.id);
     if (Array.isArray(ex.concepts) && ex.concepts.length) q.concepts = ex.concepts.slice();
 
-    switch (ex.kind) {
+    switch (kind) {
       case 'choice.single':
         q.type = 'radio';
         q.options = Array.isArray(payload.options) ? payload.options.slice() : [];
@@ -154,7 +263,7 @@
         break;
       default:
         q.type = 'context';
-        q.body = ex.prompt || ('[' + ex.kind + ' not yet converted]');
+        q.body = '[' + (kind || 'unknown') + ' not yet converted]' + (ex.prompt ? ': ' + ex.prompt : '');
     }
     return q;
   }
@@ -168,17 +277,32 @@
   function importBundleToCourse(bundle, Spec) {
     const S = Spec || (typeof globalThis !== 'undefined' ? globalThis.AnamnesisSpec : null);
     const first = (bundle.collections && bundle.collections[0]) || {};
-    const courseId =
-      String(first.id || bundle.source.platform || 'archived-course')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '') || 'archived-course';
+    const rawCourseId =
+      (bundle.id && String(bundle.id).trim()) ||
+      first.id ||
+      (bundle.source && bundle.source.platform) ||
+      'archived-course';
+    const courseId = safeSegment(rawCourseId) === 'item' ? 'archived-course' : safeSegment(rawCourseId);
+    const courseTitle =
+      (bundle.title && String(bundle.title).trim()) ||
+      first.title ||
+      (bundle.source && bundle.source.platform) ||
+      'Archived Course';
 
     const modules = (bundle.collections || []).map((col, mi) => {
-      const lessons = (col.items || []).map((itemId, li) => {
+      const usedIds = new Set();
+      const lessons = (col.items || []).map((itemId) => {
         const item = (bundle.items || []).find((i) => i && i.id === itemId) || {};
+        let baseId = safeSegment(item.id || itemId);
+        let lessonId = baseId;
+        let suffix = 2;
+        while (usedIds.has(lessonId)) {
+          lessonId = baseId + '-' + suffix++;
+        }
+        usedIds.add(lessonId);
+
         const lesson = {
-          id: 'Lesson_' + (li + 1),
+          id: lessonId,
           title: item.title || itemId,
           sourceUrl: item.sourceUrl || '',
           assets: []
@@ -188,7 +312,15 @@
         }
         for (const mid of item.media || []) {
           const m = (bundle.media || []).find((x) => x && x.id === mid);
-          if (m && m.asset) lesson.assets.push({ type: m.kind, file: m.asset, status: 'pending' });
+          if (m) {
+            const file = m.asset || ('media/' + safeSegment(m.id));
+            lesson.assets.push({
+              type: m.kind,
+              file: file,
+              externalUrl: m.url || undefined,
+              status: 'pending'
+            });
+          }
         }
         const hasQuiz = (item.exercises || []).some((eid) =>
           (bundle.exercises || []).some((e) => e && e.id === eid)
@@ -203,7 +335,7 @@
 
     const options = {
       id: courseId,
-      title: first.title || bundle.source.platform,
+      title: courseTitle,
       sourcePlatform: bundle.source.platform,
       sourceUrl: (bundle.source && bundle.source.url) || '',
       concepts: (bundle.concepts || []).map((c) => c.id),
@@ -254,21 +386,38 @@
     return qs.map((q, i) => specQuestionToExercise(q, i));
   }
 
+  function classifyStreamMediaKind(stream) {
+    const k = String((stream && stream.kind) || '').toLowerCase();
+    if (k === 'captions') return 'captions';
+    if (/audio/.test(k)) return 'audio';
+    return 'video';
+  }
+
   /** Map a video/audio/caption stream onto an ImportMedia entry (resolver hint, no download). */
-  function streamToMedia(stream, index) {
+  function streamToMedia(stream, index, allStreams) {
     const s = stream || {};
+    const idx = typeof index === 'number' ? index : 0;
     const kind = String(s.kind || '').toLowerCase();
-    const isCaptions = kind === 'captions';
-    const mediaKind = isCaptions ? 'captions' : (/audio/.test(kind) ? 'audio' : 'video');
+    const mediaKind = classifyStreamMediaKind(s);
     let resolver = 'direct';
     if (s.wistiaId) resolver = 'wistia';
     else if (kind === 'hls' || kind === 'dash') resolver = 'hls';
 
-    let asset = mediaKind === 'video' ? 'video.mp4' : (mediaKind === 'audio' ? 'audio.mp3' : 'video.vtt');
-    if (isCaptions && index > 0) asset = 'video_' + (index + 1) + '.vtt';
+    // Number duplicate streams per-kind (`video.mp4`, `video_2.mp4`; `video.vtt`, `video_2.vtt`)
+    // rather than using the mixed-stream array index.
+    let sameKindOrd = 0;
+    if (Array.isArray(allStreams)) {
+      for (let i = 0; i < idx && i < allStreams.length; i++) {
+        if (classifyStreamMediaKind(allStreams[i]) === mediaKind) sameKindOrd++;
+      }
+    }
+
+    const base = mediaKind === 'video' ? 'video' : (mediaKind === 'audio' ? 'audio' : 'video');
+    const ext = mediaKind === 'video' ? '.mp4' : (mediaKind === 'audio' ? '.mp3' : '.vtt');
+    const asset = sameKindOrd > 0 ? (base + '_' + (sameKindOrd + 1) + ext) : (base + ext);
 
     return {
-      id: 'media_' + (index + 1),
+      id: 'media_' + (idx + 1),
       kind: mediaKind,
       asset: asset,
       resolver: resolver,

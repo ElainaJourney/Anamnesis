@@ -8,6 +8,7 @@ udc_codes: []
 cefr_level: ""
 known_concepts: []
 relationships: []
+voice_pack: ""
 canon_status: inbox
 author: ""
 license: CC-BY-SA-4.0
@@ -16,12 +17,12 @@ license: CC-BY-SA-4.0
 # {{title}}
 
 ## Personality & Backstory
-*(Human-written character background, motivations, quirks, and connection to the Library of Loci.)*
+*(Character background, motivations, quirks, and connection to the Library of Loci.)*
 
 ## Visual & Audio Direction
 *(Notes on silhouette, wardrobe, color accents, voice tone, or animation cues for artists.)*
 
-## Human-Written Dialogue
+## Dialogue
 - **Greeting:** ""
 - **Encouraging Prompt:** ""
 - **On Concept Mastery:** ""

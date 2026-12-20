@@ -8,20 +8,22 @@
    */
   import { onMount } from 'svelte';
   import {
+    checkForAppUpdate,
     createLearnerProfile,
+    downloadAppUpdate,
     getAppConfig,
     getArchiveHealth,
     getLociWorld,
     getProfilesSnapshot,
     getStreakSummary,
     listCourses,
-    pickAndSetArchiveRoot,
     runArchiveAutofix,
     switchLearnerProfile,
     updateUserPreferences
   } from './lib/api.js';
   import ActionableError from './lib/ActionableError.svelte';
   import CoursesView from './lib/CoursesView.svelte';
+  import OnboardingWizard from './lib/OnboardingWizard.svelte';
   import PracticeView from './lib/PracticeView.svelte';
   import LociWorldView from './lib/LociWorldView.svelte';
   import SyncView from './lib/SyncView.svelte';
@@ -47,6 +49,10 @@
   const PROFILE_AVATARS = ['🧭', '🦊', '🦉', '🌿', '⚡', '🚀', '📚', '🎵'];
   let archiveHealth = $state({ healthy: true, issues: [] });
   let dismissedIssueIds = $state({});
+  let showOnboardingModal = $state(false);
+  let updateReport = $state(null);
+  let downloadingUpdate = $state(false);
+  let updateDownloadMsg = $state('');
   let courses = $state([]);
   let lociWorld = $state({ characters: [], locations: [], storyBeats: [], vaultPath: '' });
   let streak = $state({
@@ -154,22 +160,27 @@
     if (updated) config = updated;
   }
 
-  async function confirmDefaultFolder() {
-    const updated = await updateUserPreferences({ setupComplete: true }).catch(() => null);
-    if (updated) config = updated;
-    else if (config) config = { ...config, setupComplete: true };
-  }
-
-  async function chooseCustomFolderOnWelcome() {
-    const updated = await pickAndSetArchiveRoot();
-    if (updated) {
-      config = updated;
-      await refreshAll();
+  async function handleDownloadBannerUpdate() {
+    if (!updateReport || !updateReport.update || downloadingUpdate) return;
+    downloadingUpdate = true;
+    updateDownloadMsg = '';
+    try {
+      const savedPath = await downloadAppUpdate(updateReport.update);
+      updateDownloadMsg = `Verified installer saved to ${savedPath}`;
+    } catch (err) {
+      updateDownloadMsg = `Update download failed: ${err}`;
+    } finally {
+      downloadingUpdate = false;
     }
   }
 
   onMount(() => {
     refreshAll();
+    checkForAppUpdate()
+      .then((rep) => {
+        if (rep && rep.available) updateReport = rep;
+      })
+      .catch(() => {});
     const stopGamepad = startGamepadController({
       onActivate: (name) => {
         controllerName = name || 'Controller';
@@ -339,24 +350,35 @@
       {/each}
     {/if}
 
-    <!-- Friendly Zero-CLI First-Launch Archive Setup -->
-    {#if config && !config.setupComplete}
-      <div class="card welcome-card">
+    {#if updateReport && updateReport.available}
+      <div class="card update-banner">
         <div>
-          <h3>Welcome to Anamnesis! Where should your offline library live?</h3>
-          <p class="muted">
-            Anamnesis reads courses, flashcards, and streaks directly from a plain folder on your
-            computer. Right now it is pointing to:
-            <code>{config.archiveRoot}</code>
-          </p>
+          <strong>Anamnesis v{updateReport.latestVersion} is available</strong>
+          <span class="muted"> · {updateReport.message}</span>
+          {#if updateDownloadMsg}
+            <div class="muted" style="font-size:0.84rem;margin-top:0.2rem;">{updateDownloadMsg}</div>
+          {/if}
         </div>
         <div class="welcome-actions">
-          <button onclick={confirmDefaultFolder}>Use This Folder</button>
-          <button class="secondary" onclick={chooseCustomFolderOnWelcome}>
-            Choose Existing / Different Folder…
+          <button type="button" class="small" disabled={downloadingUpdate} onclick={handleDownloadBannerUpdate}>
+            {downloadingUpdate ? 'Downloading…' : `Download Verified Update (v${updateReport.latestVersion})`}
           </button>
+          <button type="button" class="secondary small" onclick={() => (updateReport = null)}>Dismiss</button>
         </div>
       </div>
+    {/if}
+
+    <!-- Friendly Zero-CLI First-Launch Setup Wizard (Library + 2 Bundles/Barebones + Seeding/Data Limit) -->
+    {#if (config && !config.setupComplete) || showOnboardingModal}
+      <OnboardingWizard
+        {config}
+        onConfigUpdated={(updated) => (config = updated)}
+        onCompleted={async () => {
+          showOnboardingModal = false;
+          await refreshAll();
+        }}
+        onClose={config && config.setupComplete ? () => (showOnboardingModal = false) : null}
+      />
     {/if}
 
     {#key profiles.activeUserId || 'default'}
@@ -517,23 +539,6 @@
     margin: 0 auto;
   }
 
-  .welcome-card {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    margin-bottom: 1.25rem;
-  }
-
-  .welcome-card h3 {
-    margin: 0 0 0.3rem;
-  }
-
-  .welcome-card p {
-    margin: 0;
-  }
-
   .welcome-actions {
     display: flex;
     flex-wrap: wrap;
@@ -672,6 +677,15 @@
     align-items: center;
     gap: 0.85rem;
     font-size: 0.86rem;
+  }
+
+  .update-banner {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    border-left: 4px solid var(--cyan);
   }
 
   .controller-actions {

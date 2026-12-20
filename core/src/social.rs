@@ -177,7 +177,7 @@ fn default_direction() -> String {
 /// Supports BOTH Bluesky-style public posts (`channel = "public"`, `collection = "org.anamnesis.feed.post"`)
 /// AND River/Fluxer-style Neighborhood channel messages (`channel = "#german-study"`,
 /// `collection = "org.anamnesis.neighborhood.message"`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityPost {
     pub id: String,
@@ -1100,7 +1100,7 @@ mod tests {
 
         let cheer = send_cheer(&tmp, "anm_friend_9999", "🔥", "Awesome streak!").expect("send cheer");
         // Re-appending the exact same cheer ID must deduplicate to 0 new entries
-        assert_eq!(append_cheers(&tmp, &[cheer.clone()]).unwrap(), 0);
+        assert_eq!(append_cheers(&tmp, std::slice::from_ref(&cheer)).unwrap(), 0);
         assert_eq!(load_cheers(&tmp).unwrap().len(), 1);
 
         // W3C did:key + portable public & neighborhood posts round-trip cleanly!

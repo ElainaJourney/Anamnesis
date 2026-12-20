@@ -20,15 +20,18 @@ feeds lives in `docs/CONTENT_MODEL.md`.
 ```json
 {
   "schemaVersion": 1,
+  "id": "german-a1",
+  "title": "German A1",
   "source": { "platform": "thinkific", "url": "…", "contentHash": "…" },
   "concepts": [ { "id": "de:grammar:gender", "label": "Noun Gender" } ],
-  "collections": [ { "id": "c1", "title": "German A1", "level": "A1", "items": ["lesson-1"] } ],
-  "items": [ { "id": "lesson-1", "kind": "lesson", "title": "…", "body": "…", "media": ["m1"], "exercises": ["ex-1"] } ],
+  "collections": [ { "id": "01_Welcome", "title": "Welcome", "level": "A1", "items": ["lesson-1"] } ],
+  "items": [ { "id": "lesson-1", "kind": "lesson", "title": "…", "sourceUrl": "…", "body": "…", "media": ["m1"], "exercises": ["ex-1"] } ],
   "exercises": [ { "id": "ex-1", "kind": "radio", "…": "…" } ],
   "media": [ { "id": "m1", "kind": "video", "resolver": "wistia", "url": "…", "asset": "video.mp4" } ]
 }
 ```
 
+- Top-level `id` and `title` identify the course/bundle as a whole (essential when a multi-module course emits one entry per module in `collections[]`; single-collection bundles may omit them and fall back to `collections[0]`).
 - `collections[].items` is an **ordered** list of item ids (paths/units/sections).
 - `items[].kind` is `lesson` | `note` | `activity`; an `activity` item carries `activity`.
 - `exercises[]` use `content::Exercise`; aliases (`radio`, `word_enter`, …) are accepted and

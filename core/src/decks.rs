@@ -138,12 +138,27 @@ pub fn add_card_to_deck(
         }
     };
 
+    let clean_front = front.trim();
+    let clean_back = back.trim();
+    let clean_notes = notes.trim();
+    if let Some(existing) = deck
+        .cards
+        .iter_mut()
+        .find(|c| c.front.trim() == clean_front && c.back.trim() == clean_back)
+    {
+        if existing.notes.is_empty() && !clean_notes.is_empty() {
+            existing.notes = clean_notes.to_string();
+            save_deck(archive_root, &deck)?;
+        }
+        return Ok(deck);
+    }
+
     let next_num = deck.cards.len() + 1;
     deck.cards.push(DeckCard {
         id: format!("c-{:04}", next_num),
-        front: front.trim().to_string(),
-        back: back.trim().to_string(),
-        notes: notes.trim().to_string(),
+        front: clean_front.to_string(),
+        back: clean_back.to_string(),
+        notes: clean_notes.to_string(),
         tags: Vec::new(),
     });
 
@@ -427,5 +442,31 @@ mod tests {
         assert_eq!(csv_cards.len(), 1);
         assert_eq!(csv_cards[0].front, "What is 'the' (neuter)?");
         assert!(csv_cards[0].back.contains("das"));
+    }
+
+    #[test]
+    fn add_card_to_deck_is_idempotent_for_duplicate_front_back() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis_deck_dedupe_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let d1 = add_card_to_deck(&dir, "German — Review", "der Tisch", "the table", "").unwrap();
+        assert_eq!(d1.cards.len(), 1);
+        let d2 = add_card_to_deck(
+            &dir,
+            "German — Review",
+            " der Tisch ",
+            "the table",
+            "Masculine noun",
+        )
+        .unwrap();
+        assert_eq!(d2.cards.len(), 1);
+        assert_eq!(d2.cards[0].notes, "Masculine noun");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

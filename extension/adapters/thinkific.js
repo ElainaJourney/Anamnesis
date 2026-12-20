@@ -540,9 +540,13 @@
         apiPayload,
         apiPayload.lesson,
         apiPayload.content,
+        apiPayload.text,
+        apiPayload.html_item,
+        apiPayload.assignment,
         apiPayload.pdf,
         apiPayload.download,
-        apiPayload.multimedia
+        apiPayload.multimedia,
+        apiPayload.video
       ].filter((c) => c && typeof c === 'object');
 
       for (const obj of containers) {
@@ -894,6 +898,8 @@
     return {
       manifest: manifest,
       importBundle: buildImportBundleFromSyllabus({
+        id: manifest.id,
+        title: manifest.title,
         platform: 'thinkific',
         url: window.location.origin + '/courses/take/' + (courseObj.slug || courseSlug),
         modules: modules
@@ -912,22 +918,31 @@
   function buildImportBundleFromSyllabus(opts) {
     const modules = Array.isArray(opts.modules) ? opts.modules : [];
     const items = [];
+    const seenItemIds = new Set();
     const collections = modules.map((mod) => {
       const lessonIds = (mod.lessons || []).map((lesson) => {
+        const rawId = String(lesson.id || 'lesson');
+        let itemId = seenItemIds.has(rawId) ? (mod.id + '__' + rawId) : rawId;
+        let suffix = 2;
+        while (seenItemIds.has(itemId)) {
+          itemId = mod.id + '__' + rawId + '_' + suffix++;
+        }
+        seenItemIds.add(itemId);
         items.push({
-          id: lesson.id,
+          id: itemId,
           kind: 'lesson',
-          title: lesson.title || lesson.id,
+          title: lesson.title || rawId,
+          sourceUrl: lesson.sourceUrl || null,
           body: null,
           media: [],
           exercises: [],
           activity: null
         });
-        return lesson.id;
+        return itemId;
       });
       return { id: mod.id, title: mod.title, level: null, items: lessonIds };
     });
-    return {
+    const out = {
       schemaVersion: 1,
       source: { platform: opts.platform || 'thinkific', url: opts.url || '', contentHash: null },
       concepts: [],
@@ -936,6 +951,9 @@
       exercises: [],
       media: []
     };
+    if (opts.id) out.id = String(opts.id);
+    if (opts.title) out.title = String(opts.title);
+    return out;
   }
 
   /** Identify synthetic/ghost module IDs created by fallback DOM scrapes (e.g. `27_Module_27`). */
@@ -1251,6 +1269,8 @@
     return {
       manifest: manifest,
       importBundle: buildImportBundleFromSyllabus({
+        id: manifest.id,
+        title: manifest.title,
         platform: 'thinkific',
         url: window.location.href,
         modules: modules
@@ -2021,37 +2041,103 @@
   /** Try Thinkific's same-origin content endpoints for a given syllabus lesson item. */
   async function fetchThinkificLessonApi(lessonMeta) {
     const type = String(lessonMeta.contentableType || '').toLowerCase();
+    const srcUrl = String(lessonMeta.sourceUrl || '').toLowerCase();
     const cid = lessonMeta.contentableId || lessonMeta.contentId;
+    const altId =
+      lessonMeta.contentId && String(lessonMeta.contentId) !== String(cid)
+        ? lessonMeta.contentId
+        : null;
     const candidates = [];
 
-    if (type.includes('quiz') || type.includes('survey')) {
-      candidates.push('/api/course_player/v2/quizzes/' + cid);
-      if (lessonMeta.contentId && String(lessonMeta.contentId) !== String(cid)) {
-        candidates.push('/api/course_player/v2/quizzes/' + lessonMeta.contentId);
-      }
+    const pushFor = (prefix, id) => {
+      if (id) candidates.push(prefix + id);
+    };
+
+    const isQuiz = type.includes('quiz') || type.includes('survey') || srcUrl.includes('/quizzes/');
+    const isPdf = type.includes('pdf') || srcUrl.includes('/pdfs/');
+    const isDownload = type.includes('download') || srcUrl.includes('/downloads/');
+    const isMultimedia = type.includes('multimedia') || srcUrl.includes('/multimedia/');
+    const isVideo = type.includes('video') || srcUrl.includes('/videos/');
+    const isAssignment = type.includes('assignment') || srcUrl.includes('/assignments/');
+    const isText =
+      type.includes('text') ||
+      type.includes('html') ||
+      srcUrl.includes('/texts/') ||
+      srcUrl.includes('/html_items/');
+    const isLesson = type.includes('lesson') || srcUrl.includes('/lessons/');
+
+    if (isQuiz) {
+      pushFor('/api/course_player/v2/quizzes/', cid);
+      pushFor('/api/course_player/v2/quizzes/', altId);
     }
-    if (type.includes('pdf')) candidates.push('/api/course_player/v2/pdfs/' + cid);
-    if (type.includes('download')) candidates.push('/api/course_player/v2/downloads/' + cid);
-    if (type.includes('multimedia')) candidates.push('/api/course_player/v2/multimedia/' + cid);
-    if (type.includes('video')) candidates.push('/api/course_player/v2/videos/' + cid);
-    if (type.includes('text') || type.includes('lesson')) candidates.push('/api/course_player/v2/lessons/' + cid);
+    if (isPdf) {
+      pushFor('/api/course_player/v2/pdfs/', cid);
+      pushFor('/api/course_player/v2/pdfs/', altId);
+    }
+    if (isDownload) {
+      pushFor('/api/course_player/v2/downloads/', cid);
+      pushFor('/api/course_player/v2/downloads/', altId);
+    }
+    if (isMultimedia) {
+      pushFor('/api/course_player/v2/multimedia/', cid);
+      pushFor('/api/course_player/v2/multimedia/', altId);
+    }
+    if (isVideo) {
+      pushFor('/api/course_player/v2/videos/', cid);
+      pushFor('/api/course_player/v2/videos/', altId);
+    }
+    if (isAssignment) {
+      pushFor('/api/course_player/v2/assignments/', cid);
+      pushFor('/api/course_player/v2/assignments/', altId);
+    }
+    if (isText) {
+      pushFor('/api/course_player/v2/texts/', cid);
+      pushFor('/api/course_player/v2/texts/', altId);
+      pushFor('/api/course_player/v2/html_items/', cid);
+      pushFor('/api/course_player/v2/html_items/', altId);
+    }
+    if (isLesson || isText) {
+      pushFor('/api/course_player/v2/lessons/', cid);
+      pushFor('/api/course_player/v2/lessons/', altId);
+    }
     if (lessonMeta.contentId) candidates.push('/api/course_player/v2/contents/' + lessonMeta.contentId);
 
     for (const endpoint of [...new Set(candidates)]) {
       try {
         const data = await fetchJsonSameOrigin(endpoint);
         if (data) {
-          // If `/contents/<id>` returned a content envelope pointing to a quiz `contentable_id`,
-          // follow it straight to `/api/course_player/v2/quizzes/<contentable_id>`!
+          // If `/contents/<id>` returned a content envelope pointing to a `contentable_id`,
+          // follow it to the concrete resource endpoint for ALL Thinkific lesson types,
+          // merging envelope-level attachments/fields with the resolved payload.
           const innerContent = data.content || data;
-          if (
-            endpoint.includes('/contents/') &&
-            innerContent &&
-            /quiz|survey/i.test(String(innerContent.contentable_type || '')) &&
-            innerContent.contentable_id
-          ) {
-            const quizJson = await fetchJsonSameOrigin('/api/course_player/v2/quizzes/' + innerContent.contentable_id).catch(() => null);
-            if (quizJson) return quizJson;
+          if (endpoint.includes('/contents/') && innerContent && innerContent.contentable_id) {
+            const innerType = String(innerContent.contentable_type || '').toLowerCase();
+            const targetId = innerContent.contentable_id;
+            const followUps = [];
+            if (innerType.includes('quiz') || innerType.includes('survey')) {
+              followUps.push('/api/course_player/v2/quizzes/' + targetId);
+            } else if (innerType.includes('text') || innerType.includes('html')) {
+              followUps.push('/api/course_player/v2/texts/' + targetId);
+              followUps.push('/api/course_player/v2/html_items/' + targetId);
+            } else if (innerType.includes('pdf')) {
+              followUps.push('/api/course_player/v2/pdfs/' + targetId);
+            } else if (innerType.includes('download')) {
+              followUps.push('/api/course_player/v2/downloads/' + targetId);
+            } else if (innerType.includes('multimedia')) {
+              followUps.push('/api/course_player/v2/multimedia/' + targetId);
+            } else if (innerType.includes('video')) {
+              followUps.push('/api/course_player/v2/videos/' + targetId);
+            } else if (innerType.includes('assignment')) {
+              followUps.push('/api/course_player/v2/assignments/' + targetId);
+            } else if (innerType.includes('lesson')) {
+              followUps.push('/api/course_player/v2/lessons/' + targetId);
+            }
+            for (const followUrl of followUps) {
+              const resolved = await fetchJsonSameOrigin(followUrl).catch(() => null);
+              if (resolved && typeof resolved === 'object') {
+                return Object.assign({}, data, resolved);
+              }
+            }
           }
           return data;
         }
@@ -2117,17 +2203,19 @@
 
       const lessonDir = mod.id + '/' + lesson.id;
       const lessonObj =
-        (apiPayload && (apiPayload.lesson || apiPayload.content || apiPayload.pdf || apiPayload.download || apiPayload.multimedia || apiPayload.video || apiPayload)) ||
+        (apiPayload && (apiPayload.lesson || apiPayload.content || apiPayload.text || apiPayload.html_item || apiPayload.assignment || apiPayload.pdf || apiPayload.download || apiPayload.multimedia || apiPayload.video || apiPayload)) ||
         {};
       const htmlBody =
         lessonObj.html_text ||
         lessonObj.html_content ||
         lessonObj.content_html ||
+        lessonObj.content_text ||
         lessonObj.body_html ||
         lessonObj.description_html ||
         lessonObj.body ||
         lessonObj.description ||
         lessonObj.text ||
+        (apiPayload && apiPayload.text && (apiPayload.text.html_text || apiPayload.text.html_content || apiPayload.text.body)) ||
         (apiPayload && apiPayload.content && (apiPayload.content.html_text || apiPayload.content.description)) ||
         '';
       const externalSourceUrl = lessonObj.source_url || lessonObj.url || meta.contentUrl || '';

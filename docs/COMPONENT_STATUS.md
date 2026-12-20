@@ -21,17 +21,23 @@ Legend: **implemented** = present and wired; **partial** = some paths work, some
 
 | Module | Status | Note |
 | :--- | :--- | :--- |
-| `analysis` (catalogue & overlap) | implemented | Tier 1 deterministic, read-only |
-| `pdf` (text extraction) | implemented | text-layer PDFs; OCR out of scope |
-| `spec` (course/quiz/markdown) | implemented | read-only content reader |
+| `analysis` (catalogue & overlap) | implemented | Tier 1 deterministic + provenance tiers |
+| `content` (Content Model v2) | implemented | exercise envelope, kind registry, activity scene graph (`Scene::Beat` & `BeatAnchor`) |
+| `import_bundle` (adapter contract) | implemented | validation + merge-aware SPEC writer |
+| `pdf` (text extraction) | implemented | panic-isolated text-layer PDFs; OCR out of scope |
+| `worksheet` (PDF exercise parser) | partial | Tier 1 prototype (exercises, items, blanks, choices, solutions) |
+| `spec` (course/quiz/markdown) | implemented | read-only content reader + lesson tombstones |
 | `events` (events.jsonl, streaks, progress) | implemented | deduped append |
 | `fsrs` | implemented | lightweight FSRS-inspired |
 | `decks` | implemented | Anki `.txt`/`.csv`; `.apkg` aspirational |
 | `classification` (UDC) | implemented | |
-| `loci` (vault reader) | implemented | |
+| `loci` (vault reader & beat parser) | implemented | `parse_markdown_beats` (`## Scene / Dialogue` → `Activity`) |
+| `practice` (indexing & dialogue contracts) | partial | pure-Rust runtime traits, Rung-1 matcher, `CreatorSignal` log, bridge packs (`docs/PRACTICE_AND_INDEXING.md`) |
 | `migrate` (migration/relay/health) | implemented | |
 | `network` L0/L1 | implemented | config + direct TCP |
-| `network` L2 Freenet | stub | reachability probe only |
+| `network` L2 Freenet | partial | default enabled (`freenet.rs` commutative contract mirror + outbox + Smart Seed Bank; `freenet_sidecar.rs` managed sidecar + WS flush) |
+| `freenet` (contracts & seed bank) | implemented | `anm.{feed,pack,profile,video,release}.v1` mirror/outbox + 1 GB / Unlimited default Seed Bank w/ hard data cap, on-device exemption & last-seeder guard |
+| `updater` (signed update contracts) | implemented | Freenet-first + GitHub Releases `latest.json`, SemVer + SHA-256 + Ed25519 verification |
 | `network` L3 Reticulum | stub | reachability probe only |
 | `social` (identity/friends/cheers/posts) | implemented | did:key + JSONL |
 | `plugins` (registry/install/uninstall) | implemented | native VR workbenches aspirational |
@@ -47,7 +53,7 @@ Legend: **implemented** = present and wired; **partial** = some paths work, some
 | Svelte UI | implemented | |
 | iroh P2P | partial | wired; full sync roadmap |
 | System tray | aspirational | |
-| Auto-updater | aspirational | |
+| Auto-updater | implemented | `updater_service.rs` (Freenet-first + HTTPS GitHub fallback, SHA-256/Ed25519 verified `.part` download) |
 | `.apkg` import | aspirational | |
 
 ## loci-godot/
@@ -61,5 +67,4 @@ Legend: **implemented** = present and wired; **partial** = some paths work, some
 
 ## Known rough edges (cross-component)
 
-See `NEXT.md`: extension events outbox (residual error-fallback), duplicated Godot SDK, unbundled fonts,
-Freenet/Reticulum probe stubs.
+See `NEXT.md`: duplicated Godot SDK, unbundled fonts, Freenet/Reticulum probe stubs.

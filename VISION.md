@@ -93,10 +93,12 @@ We believe creative tools and educational archives belong to the public. The too
    * Build the first **Anamnesis-Native Blender Course** (starter fundamentals + deep follow-up using `requiresPlugins: ["org.anamnesis.tool.blender"]`, interactive hotkey FSRS decks, and curated `lociJourney` labs) plus an initial in-world Blender-parity `spatial-workbench` prototype in `loci-godot/`.
    * Swap procedural Godot placeholders with human-made Blender `.glb` art (starting with `garden/lantern.glb` and modular `library/wall_bay.glb` bays) following `world/loci/STYLE_GUIDE.md`.
    * Refine daily 2D Desktop & 3D *Loci* study flows (video/quiz/FSRS integration, retroactive streaks, real-world language study).
-2. **Next Milestones — Spaced Repetition, Tray Service & P2P:**
+2. **Next Milestones — Freenet Backbone, First-Run Setup, Auto-Updater & P2P:**
+   * **Freenet default infrastructure (`Level 2` backbone):** Move Freenet from a probe stub to a real sidecar/client layer so shared packs (Language Packs, Community Bridge Packs, *Loci* World/Avatar Packs), Neighborhood feeds, and session rendezvous default to Freenet (with HTTPS fallback), while live voice/VR/compute-borrow uses direct `iroh` QUIC.
+   * **First-Run 2-Bundle Setup Wizard:** Let new learners choose **Essential Local Bundle** (Tier 2 indexing/OCR + STT/TTS + Freenet), **Full Suggested Bundle** (Tier 2 + STT/TTS + Tier 3 bridging/feedback + Freenet), or **Barebones** (core player + Freenet; skips optional local indexing/voice/dialogue models; add individually anytime).
    * Built-in `.apkg` import, quiz-to-card conversion, and unified retroactive streaks.
    * Lightweight **System Tray** mode for Desktop (keeps the extension bridge and optional Freenet/Reticulum sidecars running cleanly when minimized).
-   * Built-in **Auto-Updater** (Tauri v2 updater plugin pulling signed releases from GitHub Releases so users stay up to date with zero manual reinstalling).
+   * Built-in **Auto-Updater** (Tauri v2 updater plugin pulling signed releases from GitHub Releases) plus aligned versions across `core`, `desktop`, and `packaging` **before the next release**.
    * Real `iroh` QUIC / WebRTC P2P sync plus River/Fluxer-style Neighborhoods and AT-Proto-style public feeds.
 3. **Future Phases:**
    * **HexOS / TrueNAS Docker container** (headless API + SQLite).
@@ -106,6 +108,8 @@ We believe creative tools and educational archives belong to the public. The too
    * **Open Reading & Bloom Library:** import open, human-authored readers (e.g. Bloom Library) as optional reading; derive each book's reading level from CEFR vocabulary lists + sentence-structure analysis; auto-label, search/filter, and shelve them by UDC in the central Library. In *Loci*/VR, pulling a book off the shelf downloads the (text-only) ebook, with optional **Calibre** integration to forward it to a chosen device.
    * **First-class Journaling & Writing:** daily writing/journal prompts as a long-form production activity, with opt-in `instructor`/`assistant` feedback and streak integration.
    * **Human-owned concept graph, model-suggested edges (DIY-MKG-style):** Tier 3 proposes concept-graph edges (related / prerequisite words) for review; the learner/author confirms or rejects — the model suggests *structure*, never writes content.
+   * **VR Film Studio & Open-Source Filmmaking Suite (UDC `791`):** Interactive virtual film studio inside `loci-godot/` with real & historical camera/lens physics (focal length, aperture/DoF, shutter, dolly/crane/Steadicam/handheld rigs, live studio monitors, silent/Technicolor/noir/16mm documentary/modern lighting & LUT labs, VRM actor blocking), paired with on-demand open-source tools from idea to distribution (Fountain scripts in Obsidian, Krita/Blender Grease Pencil storyboards, Blender previs, OpenStreetMap scouting, OBS Studio, Ardour sound, Kdenlive editing, Natron/Blender VFX & color, Aegisub subtitles, PeerTube/Freenet open distribution).
+   * **Effortless Open Video (Freenet + `iroh-blobs` + PeerTube/ActivityPub + Reticulum):** TikTok/YouTube-simple 1-click capture, auto-captioning (`.vtt` via ONNX STT), and sharing from *Loci* VR/flatscreen & web viewer—hosting channels, discovery feeds, transcripts, and manifests on Freenet, streaming HLS chunks over P2P `iroh-blobs` with a PeerTube/ActivityPub federation bridge, and delivering transcripts/audio-slides over slow Reticulum/LXMF links.
 
 ---
 

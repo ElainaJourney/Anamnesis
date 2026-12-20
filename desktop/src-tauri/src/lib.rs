@@ -3,8 +3,11 @@
 //! Every `#[tauri::command]` below is callable directly from JavaScript via `invoke(...)`.
 
 mod bridge_server;
+mod freenet_sidecar;
 mod p2p_iroh;
+mod updater_service;
 
+use crate::freenet_sidecar::{FreenetSidecarHandle, FreenetSidecarStatus};
 use crate::p2p_iroh::{IrohNodeStatus, IrohP2pHandle};
 
 use anamnesis_core::analysis::{
@@ -17,6 +20,7 @@ use anamnesis_core::classification::{
 use anamnesis_core::config::{
     default_config_path, load_config, save_config, LastOpenedLesson, UserConfig,
 };
+use anamnesis_core::content::{BeatAnchor, ContentSource, Exercise};
 use anamnesis_core::decks::{
     add_card_to_deck, import_anki_text_file, list_decks, DeckImportResult,
 };
@@ -24,11 +28,16 @@ use anamnesis_core::events::{
     append_events, compute_course_progress, compute_streak_summary, load_events, now_iso,
     CourseProgressSnapshot, LearningEvent, StreakSummary,
 };
+use anamnesis_core::freenet::{
+    load_seed_bank, publish_feed_post_contract, publish_profile_contract,
+    record_watched_file_for_seeding, save_seed_bank_config, save_seed_bank_settings,
+    set_seed_item_pinned, SeedBankSnapshot,
+};
 use anamnesis_core::fsrs::{derive_card_states, CardMemoryState};
 use anamnesis_core::loci::{load_loci_world, LociWorldSnapshot};
 use anamnesis_core::migrate::{
     archive_uses_downloads_relay, diagnose_archive_health, fold_extension_events_outbox,
-    inspect_migration_plan, migrate_archive, read_moved_pointer, repair_archive_issue,
+    inspect_migration_plan, migrate_archive, read_moved_pointer, repair_archive_issue_for_user,
     resolve_downloads_staging_root,
     sweep_downloads_inbox_for_user, ArchiveHealthReport, InboxSweepReport, MigrationPlan,
     MigrationReport,
@@ -37,24 +46,31 @@ use anamnesis_core::network::{
     load_network_config, probe_all_transports, save_network_config, NetworkConfig, PeerSyncOutcome,
     TransportStatus,
 };
+use anamnesis_core::pdf::{extract_pages, extract_text};
 use anamnesis_core::plugins::{
     install_catalog_plugin, install_plugin_from_course, load_plugin_registry_snapshot,
     uninstall_plugin, InstalledPluginRecord, PluginRegistrySnapshot,
+};
+use anamnesis_core::practice::{
+    append_creator_signal, load_creator_signals, match_utterance_to_beat, BeatMatchOutcome,
+    CommunityBridgeEntry, CreatorSignal, KnowledgeGap,
 };
 use anamnesis_core::profiles::{
     create_user_profile, ensure_profiles_initialized, load_saved_quiz_state, save_quiz_state,
     sync_profile_metadata, ProfilesSnapshot, SavedQuizState,
 };
 use anamnesis_core::social::{
-    create_post, decode_invite_code, load_friends, load_or_create_identity, load_posts,
-    load_social_snapshot, remove_friend, save_identity, send_cheer, upsert_friend_from_card,
-    CommunityPost, SocialSnapshot,
+    build_my_profile_card, create_post, decode_invite_code, load_friends, load_or_create_identity,
+    load_posts, load_social_snapshot, remove_friend, save_identity, send_cheer,
+    upsert_friend_from_card, CommunityPost, SocialSnapshot,
 };
 use anamnesis_core::spec::{
     list_course_summaries, list_lesson_quizzes, load_course, read_lesson_markdown, read_quiz_file,
     resolve_course_file, save_course_classification, CourseManifest, CourseSummary,
     LessonQuizEntry, QuizPayload,
 };
+use anamnesis_core::updater::{AvailableUpdate, UpdateCheckReport};
+use anamnesis_core::worksheet::{parse_worksheet_pages, worksheet_to_exercises};
 use anamnesis_core::ensure_archive_layout;
 use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
@@ -72,6 +88,7 @@ pub struct AppState {
     pub config: Arc<RwLock<UserConfig>>,
     pub config_path: PathBuf,
     pub iroh_p2p: IrohP2pHandle,
+    pub freenet: FreenetSidecarHandle,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,14 +209,19 @@ fn apply_archive_root_internal(state: &AppState, path: PathBuf) -> Result<(), St
         let mut loci_guard = state.loci_root.write().map_err(|e| e.to_string())?;
         *loci_guard = discover_loci_root(&path);
     }
-    {
+    let staging_cfg = {
         let mut cfg = state.config.write().map_err(|e| e.to_string())?;
         cfg.archive_root = path.to_string_lossy().to_string();
         cfg.active_user_id = profiles.active_user_id;
         cfg.setup_complete = true;
         save_config(&state.config_path, &cfg)?;
-    }
+        cfg.downloads_staging_folder.clone()
+    };
+    let staging = resolve_downloads_staging_root(&staging_cfg);
+    let current_user_root = PathBuf::from(&profiles.user_state_root);
+    let _ = fold_extension_events_outbox(&staging, &current_user_root);
     state.iroh_p2p.reload_for_active_user();
+    state.freenet.reload_for_active_user();
     Ok(())
 }
 
@@ -489,6 +511,7 @@ pub struct NetworkStatusSnapshot {
     pub config: NetworkConfig,
     pub transports: Vec<TransportStatus>,
     pub iroh: IrohNodeStatus,
+    pub freenet: FreenetSidecarStatus,
 }
 
 #[tauri::command]
@@ -532,6 +555,10 @@ fn update_local_identity(
     }
     id.updated_at = now_iso();
     save_identity(&user_root, &id)?;
+    if let Ok(card) = build_my_profile_card(&user_root, &id) {
+        let _ = publish_profile_contract(&user_root, &card);
+        state.freenet.trigger_flush_async();
+    }
     let fallback = fallback_local_state_dir(&state.config_path);
     sync_profile_metadata(
         &archive_root,
@@ -594,6 +621,7 @@ fn get_network_status(state: State<'_, AppState>) -> Result<NetworkStatusSnapsho
     let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
     let config = load_network_config(&user_root);
     let iroh = state.iroh_p2p.status();
+    let freenet = state.freenet.status();
     let mut transports = probe_all_transports(&config);
     for t in &mut transports {
         if t.id == "iroh" {
@@ -610,12 +638,27 @@ fn get_network_status(state: State<'_, AppState>) -> Result<NetworkStatusSnapsho
                     .clone()
                     .unwrap_or_else(|| "Starting encrypted iroh QUIC endpoint...".to_string());
             }
+        } else if t.id == "freenet" {
+            t.reachable = freenet.online;
+            if freenet.enabled && freenet.online {
+                t.summary = if freenet.mode == "managedSidecar" {
+                    "Community Network online (managed local Freenet node).".to_string()
+                } else {
+                    "Community Network online (attached to local Freenet node).".to_string()
+                };
+            } else if freenet.enabled {
+                t.summary = format!(
+                    "Active via local mirror & P2P ({} contract(s), {} queued) — syncs automatically when a Freenet node connects.",
+                    freenet.local_contracts, freenet.pending_outbox
+                );
+            }
         }
     }
     Ok(NetworkStatusSnapshot {
         config,
         transports,
         iroh,
+        freenet,
     })
 }
 
@@ -629,6 +672,7 @@ fn save_network_settings(
         save_network_config(&user_root, &new_config)?;
     }
     state.iroh_p2p.refresh_from_config();
+    state.freenet.refresh_from_config();
     get_network_status(state)
 }
 
@@ -664,9 +708,153 @@ fn get_course_series(state: State<'_, AppState>) -> Result<Vec<CourseSeries>, St
 }
 
 #[tauri::command]
-fn refresh_library_analysis(state: State<'_, AppState>) -> Result<LibraryAnalysis, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    anamnesis_core::analysis::refresh_library_analysis(&root)
+async fn refresh_library_analysis(state: State<'_, AppState>) -> Result<LibraryAnalysis, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    tokio::task::spawn_blocking(move || anamnesis_core::analysis::refresh_library_analysis(&root))
+        .await
+        .map_err(|e| format!("Analysis worker failed: {}", e))?
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorksheetExtractionPayload {
+    total_exercises: usize,
+    solved_exercises: usize,
+    exercises: Vec<Exercise>,
+}
+
+#[tauri::command]
+async fn extract_pdf_worksheet_exercises(
+    state: State<'_, AppState>,
+    course_id: String,
+    relative_pdf_path: String,
+) -> Result<WorksheetExtractionPayload, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    tokio::task::spawn_blocking(move || {
+        let abs = resolve_course_file(&root, &course_id, &relative_pdf_path)?;
+        if !abs.is_file() {
+            return Err(format!("PDF not found on disk: {}", relative_pdf_path));
+        }
+        let pages = extract_pages(&abs);
+        let ws = if !pages.is_empty() {
+            parse_worksheet_pages(&pages)
+        } else {
+            let text = extract_text(&abs);
+            if text.trim().is_empty() {
+                return Ok(WorksheetExtractionPayload {
+                    total_exercises: 0,
+                    solved_exercises: 0,
+                    exercises: Vec::new(),
+                });
+            }
+            parse_worksheet_pages(&[text])
+        };
+        let total_exercises = ws.exercises.len();
+        let solved_exercises = ws
+            .exercises
+            .iter()
+            .filter(|ex| !ex.items.is_empty() && ex.items.len() == ex.solution.len())
+            .count();
+        let source = ContentSource {
+            platform: "pdf-worksheet".to_string(),
+            url: None,
+            content_hash: None,
+        };
+        let id_prefix = format!("{}:{}", course_id, relative_pdf_path);
+        let exercises = worksheet_to_exercises(&ws, &id_prefix, &source, &[], None);
+        Ok(WorksheetExtractionPayload {
+            total_exercises,
+            solved_exercises,
+            exercises,
+        })
+    })
+    .await
+    .map_err(|e| format!("Worksheet extractor failed: {}", e))?
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BeatEvaluationResult {
+    /// `"directAnchor" | "communityBridge" | "needsBridge"`
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_scene: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    anchor_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply: Option<String>,
+    score: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+}
+
+#[tauri::command]
+fn evaluate_beat_utterance(
+    utterance: String,
+    anchors: Vec<BeatAnchor>,
+    bridges: Vec<CommunityBridgeEntry>,
+) -> BeatEvaluationResult {
+    match match_utterance_to_beat(&utterance, None, &anchors, None, &bridges) {
+        BeatMatchOutcome::DirectAnchor {
+            next_scene,
+            anchor_index,
+            score,
+        } => BeatEvaluationResult {
+            kind: "directAnchor".to_string(),
+            next_scene: Some(next_scene),
+            anchor_index: Some(anchor_index),
+            reply: None,
+            score,
+            origin: Some("tier1".to_string()),
+        },
+        BeatMatchOutcome::CommunityBridge {
+            reply,
+            next_scene,
+            score,
+            origin,
+        } => BeatEvaluationResult {
+            kind: "communityBridge".to_string(),
+            next_scene: Some(next_scene),
+            anchor_index: None,
+            reply: Some(reply),
+            score,
+            origin: Some(origin),
+        },
+        BeatMatchOutcome::NeedsBridge {
+            closest_next_scene,
+            best_score,
+        } => BeatEvaluationResult {
+            kind: "needsBridge".to_string(),
+            next_scene: closest_next_scene,
+            anchor_index: None,
+            reply: None,
+            score: best_score,
+            origin: None,
+        },
+    }
+}
+
+#[tauri::command]
+fn list_creator_signals(state: State<'_, AppState>) -> Result<Vec<CreatorSignal>, String> {
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    Ok(load_creator_signals(&user_root.join("state")))
+}
+
+#[tauri::command]
+fn log_creator_signal(
+    state: State<'_, AppState>,
+    kind: String,
+    subject_id: String,
+    activity_id: String,
+    topic: String,
+) -> Result<bool, String> {
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    let gap = KnowledgeGap {
+        kind,
+        subject_id,
+        topic,
+    };
+    append_creator_signal(&user_root.join("state"), &gap, &activity_id)
 }
 
 #[tauri::command]
@@ -721,15 +909,140 @@ fn create_social_post(
 ) -> Result<CommunityPost, String> {
     let created = {
         let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
-        create_post(&user_root, &channel, &text, udc_code.as_deref().unwrap_or(""))?
+        let post = create_post(&user_root, &channel, &text, udc_code.as_deref().unwrap_or(""))?;
+        let _ = publish_feed_post_contract(&user_root, &post);
+        post
     };
     state.iroh_p2p.trigger_all_friends_sync_async();
+    state.freenet.trigger_flush_async();
     Ok(created)
 }
 
 #[tauri::command]
 fn sync_direct_peers_now(state: State<'_, AppState>) -> Result<PeerSyncOutcome, String> {
     state.iroh_p2p.sync_all_friends_blocking()
+}
+
+#[tauri::command]
+fn get_seed_bank(state: State<'_, AppState>) -> Result<SeedBankSnapshot, String> {
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    Ok(load_seed_bank(&user_root))
+}
+
+#[tauri::command]
+fn set_seed_bank_budget(
+    state: State<'_, AppState>,
+    budget_mb: u64,
+) -> Result<SeedBankSnapshot, String> {
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    save_seed_bank_config(&user_root, budget_mb)
+}
+
+#[tauri::command]
+fn save_seed_bank_preferences(
+    state: State<'_, AppState>,
+    budget_mb: u64,
+    monthly_data_cap_mb: Option<u64>,
+) -> Result<SeedBankSnapshot, String> {
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    save_seed_bank_settings(&user_root, budget_mb, monthly_data_cap_mb)
+}
+
+#[tauri::command]
+fn complete_onboarding_setup(
+    state: State<'_, AppState>,
+    bundle: String,
+    seed_budget_mb: u64,
+    monthly_data_cap_mb: Option<u64>,
+) -> Result<AppConfigSnapshot, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?.clone();
+
+    let plugin_ids: &[&str] = match bundle.trim().to_ascii_lowercase().as_str() {
+        "full" => &[
+            "org.anamnesis.runtime.onnx",
+            "org.anamnesis.runtime.llm",
+            "org.anamnesis.network.freenet",
+        ],
+        "essential" => &["org.anamnesis.runtime.onnx", "org.anamnesis.network.freenet"],
+        "barebones" => &["org.anamnesis.network.freenet"],
+        other => return Err(format!("Unknown setup bundle: '{}'", other)),
+    };
+    for pid in plugin_ids {
+        let _ = install_catalog_plugin(&archive_root, pid)?;
+    }
+
+    // Freenet is core default infrastructure across every onboarding choice (including Barebones).
+    let mut net_cfg = load_network_config(&user_root);
+    net_cfg.freenet_enabled = true;
+    save_network_config(&user_root, &net_cfg)?;
+
+    save_seed_bank_settings(&user_root, seed_budget_mb, monthly_data_cap_mb)?;
+
+    {
+        let mut cfg = state.config.write().map_err(|e| e.to_string())?;
+        cfg.setup_complete = true;
+        save_config(&state.config_path, &cfg)?;
+    }
+    state.freenet.refresh_from_config();
+    get_app_config(state)
+}
+
+#[tauri::command]
+async fn check_for_app_update(state: State<'_, AppState>) -> Result<UpdateCheckReport, String> {
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?.clone();
+    let current = env!("CARGO_PKG_VERSION");
+    Ok(updater_service::check_updates(&user_root, current, None).await)
+}
+
+#[tauri::command]
+async fn download_app_update(
+    state: State<'_, AppState>,
+    update: AvailableUpdate,
+) -> Result<String, String> {
+    let staging = {
+        let cfg = state.config.read().map_err(|e| e.to_string())?;
+        resolve_downloads_staging_root(&cfg.downloads_staging_folder)
+    };
+    updater_service::download_update_installer(&staging, &update).await
+}
+
+#[tauri::command]
+fn toggle_seed_item_pin(
+    state: State<'_, AppState>,
+    content_hash: String,
+    pinned: bool,
+) -> Result<SeedBankSnapshot, String> {
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?;
+    set_seed_item_pinned(&user_root, &content_hash, pinned)
+}
+
+#[tauri::command]
+fn record_watched_video_seed(
+    state: State<'_, AppState>,
+    course_id: String,
+    course_title: String,
+    relative_video_path: String,
+    lesson_title: String,
+) -> Result<Option<SeedBankSnapshot>, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?.clone();
+    record_watched_file_for_seeding(
+        &user_root,
+        &archive_root,
+        &course_id,
+        &course_title,
+        &relative_video_path,
+        &lesson_title,
+    )
+}
+
+#[tauri::command]
+async fn flush_freenet_outbox_now(state: State<'_, AppState>) -> Result<FreenetSidecarStatus, String> {
+    let freenet = state.freenet.clone();
+    tokio::task::spawn_blocking(move || freenet.reconcile_and_flush())
+        .await
+        .map_err(|e| format!("Freenet sync failed: {}", e))
 }
 
 #[tauri::command]
@@ -865,13 +1178,14 @@ fn run_archive_autofix(
     }
 
     let root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?.clone();
     let staging = state
         .config
         .read()
         .map_err(|e| e.to_string())?
         .downloads_staging_folder
         .clone();
-    repair_archive_issue(&root, &staging, &fix_id)
+    repair_archive_issue_for_user(&root, &user_root, &staging, &fix_id)
 }
 
 #[tauri::command]
@@ -930,6 +1244,7 @@ fn create_learner_profile(
         save_config(&state.config_path, &cfg)?;
     }
     state.iroh_p2p.reload_for_active_user();
+    state.freenet.reload_for_active_user();
     Ok(snap)
 }
 
@@ -962,6 +1277,7 @@ fn switch_learner_profile(
         save_config(&state.config_path, &cfg)?;
     }
     state.iroh_p2p.reload_for_active_user();
+    state.freenet.reload_for_active_user();
     Ok(snap)
 }
 
@@ -998,6 +1314,7 @@ fn set_personal_state_folder(
         save_config(&state.config_path, &cfg)?;
     }
     state.iroh_p2p.reload_for_active_user();
+    state.freenet.reload_for_active_user();
     Ok(snap)
 }
 
@@ -1043,17 +1360,22 @@ pub fn run() {
             }
             PathBuf::from(&snap.user_state_root)
         }
-        Err(_) => archive_path.clone(),
+        Err(_) => {
+            let safe_fallback = fallback.join("users").join("default");
+            let _ = std::fs::create_dir_all(safe_fallback.join("state"));
+            safe_fallback
+        }
     };
 
     let staging = resolve_downloads_staging_root(&cfg.downloads_staging_folder);
     if archive_uses_downloads_relay(&archive_path, &staging) {
         let _ = sweep_downloads_inbox_for_user(&staging, &archive_path, &user_state_path);
+    } else {
+        // Fold the Firefox extension's outbox into this user's canonical events log even when the
+        // archive is the default Downloads folder (no relay), so offline extension events recorded
+        // while the Desktop App was closed are merged on next launch.
+        let _ = fold_extension_events_outbox(&staging, &user_state_path);
     }
-    // Fold the Firefox extension's outbox into this user's canonical events log even when the
-    // archive is the default Downloads folder (no relay), so offline extension events recorded
-    // while the Desktop App was closed are merged on next launch.
-    let _ = fold_extension_events_outbox(&staging, &user_state_path);
     let loci_path = discover_loci_root(&archive_path);
     let setup_archive_path = archive_path.clone();
     let setup_user_state_path = user_state_path.clone();
@@ -1065,6 +1387,9 @@ pub fn run() {
 
     // Start Level 1 zero-config encrypted `iroh` P2P endpoint keyed strictly to the active learner
     let iroh_p2p = IrohP2pHandle::start(Arc::clone(&user_state_arc));
+
+    // Start Level 2 zero-CLI Freenet sidecar / local commutative contract mirror
+    let freenet = FreenetSidecarHandle::start(Arc::clone(&archive_arc), Arc::clone(&user_state_arc));
 
     // Launch the loopback-only HTTP bridge (`127.0.0.1:47291`) for Firefox Extension & Godot
     bridge_server::start_bridge_server(
@@ -1095,6 +1420,7 @@ pub fn run() {
             config: config_arc,
             config_path,
             iroh_p2p,
+            freenet,
         })
         .invoke_handler(tauri::generate_handler![
             get_app_config,
@@ -1146,6 +1472,19 @@ pub fn run() {
             set_personal_state_folder,
             get_saved_quiz_answers,
             save_quiz_answers,
+            extract_pdf_worksheet_exercises,
+            evaluate_beat_utterance,
+            list_creator_signals,
+            log_creator_signal,
+            get_seed_bank,
+            set_seed_bank_budget,
+            save_seed_bank_preferences,
+            toggle_seed_item_pin,
+            record_watched_video_seed,
+            flush_freenet_outbox_now,
+            complete_onboarding_setup,
+            check_for_app_update,
+            download_app_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Anamnesis desktop application");

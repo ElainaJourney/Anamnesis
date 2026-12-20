@@ -25,7 +25,7 @@ export async function getAppConfig() {
       archiveRoot: '~/Downloads/Anamnesis',
       lociRoot: 'world/loci',
       bridgeUrl: 'http://127.0.0.1:47291',
-      appVersion: '0.1.0-web',
+      appVersion: '1.1.0-web',
       theme: 'dark',
       playbackRate: 1.0,
       setupComplete: true,
@@ -212,16 +212,27 @@ export async function getNetworkStatus() {
   if (!isTauriRuntime()) {
     return {
       config: {
-        activeLevel: 'directP2p',
+        activeLevel: 'freenet',
         p2pEnabled: true,
-        freenetEnabled: false,
+        freenetEnabled: true,
         freenetNodeUrl: 'http://127.0.0.1:7509',
         reticulumEnabled: false,
         reticulumBridgeUrl: 'http://127.0.0.1:47292',
         keepBackgroundTray: true
       },
       transports: [],
-      iroh: { enabled: true, online: false, nodeId: '', relayUrl: '', lastError: null }
+      iroh: { enabled: true, online: false, nodeId: '', relayUrl: '', lastError: null },
+      freenet: {
+        enabled: true,
+        mode: 'localMirror',
+        online: false,
+        gatewayUrl: 'http://127.0.0.1:7509',
+        wsUrl: 'ws://127.0.0.1:7509/v1/contract/command',
+        binaryPath: null,
+        pendingOutbox: 0,
+        localContracts: 0,
+        lastError: null
+      }
     };
   }
   return invoke('get_network_status');
@@ -235,6 +246,92 @@ export async function saveNetworkSettings(newConfig) {
 export async function syncDirectPeersNow() {
   if (!isTauriRuntime()) return { syncedPeers: 0, failedPeers: 0, receivedCheers: 0, messages: [] };
   return invoke('sync_direct_peers_now');
+}
+
+export async function getSeedBank() {
+  if (!isTauriRuntime()) {
+    return {
+      config: { enabled: true, budgetMb: 1024, monthlyDataCapMb: null },
+      totalBytes: 0,
+      onDeviceSharedBytes: 0,
+      pinnedBytes: 0,
+      budgetBytes: 1073741824,
+      uploadedBytesThisMonth: 0,
+      monthlyDataCapBytes: null,
+      dataCapReached: false,
+      lastSeederCount: 0,
+      items: []
+    };
+  }
+  return invoke('get_seed_bank');
+}
+
+export async function setSeedBankBudget(budgetMb) {
+  if (!isTauriRuntime()) return null;
+  return invoke('set_seed_bank_budget', { budgetMb });
+}
+
+export async function saveSeedBankPreferences(budgetMb, monthlyDataCapMb = null) {
+  if (!isTauriRuntime()) return null;
+  return invoke('save_seed_bank_preferences', {
+    budgetMb,
+    monthlyDataCapMb: monthlyDataCapMb === null || monthlyDataCapMb === undefined ? null : Number(monthlyDataCapMb)
+  });
+}
+
+export async function recordWatchedVideoSeed({
+  courseId,
+  courseTitle,
+  relativeVideoPath,
+  lessonTitle
+}) {
+  if (!isTauriRuntime() || !courseId || !relativeVideoPath) return null;
+  return invoke('record_watched_video_seed', {
+    courseId,
+    courseTitle: courseTitle || courseId,
+    relativeVideoPath,
+    lessonTitle: lessonTitle || ''
+  });
+}
+
+export async function completeOnboardingSetup({ bundle, seedBudgetMb, monthlyDataCapMb = null }) {
+  if (!isTauriRuntime()) return null;
+  return invoke('complete_onboarding_setup', {
+    bundle,
+    seedBudgetMb,
+    monthlyDataCapMb: monthlyDataCapMb === null || monthlyDataCapMb === undefined ? null : Number(monthlyDataCapMb)
+  });
+}
+
+export async function checkForAppUpdate() {
+  if (!isTauriRuntime()) {
+    return {
+      available: false,
+      currentVersion: '1.1.0-web',
+      latestVersion: null,
+      checkedSource: 'web-preview',
+      message: 'Up to date (web preview).',
+      update: null
+    };
+  }
+  return invoke('check_for_app_update');
+}
+
+export async function downloadAppUpdate(update) {
+  if (!isTauriRuntime()) {
+    throw new Error('Downloading installers requires the native Anamnesis Desktop app.');
+  }
+  return invoke('download_app_update', { update });
+}
+
+export async function toggleSeedItemPin(contentHash, pinned) {
+  if (!isTauriRuntime()) return null;
+  return invoke('toggle_seed_item_pin', { contentHash, pinned: Boolean(pinned) });
+}
+
+export async function flushFreenetOutboxNow() {
+  if (!isTauriRuntime()) return null;
+  return invoke('flush_freenet_outbox_now');
 }
 
 // ============================================================================
@@ -397,4 +494,44 @@ export async function getSavedQuizAnswers(quizKey) {
 export async function saveQuizAnswers(quizKey, answers, submitted) {
   if (!isTauriRuntime() || !quizKey) return null;
   return invoke('save_quiz_answers', { quizKey, answers, submitted: Boolean(submitted) });
+}
+
+// ============================================================================
+// Library Analysis Insights, PDF Worksheet Practice & Dialogue Beats Sandbox
+// ============================================================================
+
+export async function getLibraryAnalysis() {
+  if (!isTauriRuntime()) return null;
+  return invoke('get_library_analysis');
+}
+
+export async function refreshLibraryAnalysis() {
+  if (!isTauriRuntime()) {
+    throw new Error('Library analysis requires the native Anamnesis Desktop app.');
+  }
+  return invoke('refresh_library_analysis');
+}
+
+export async function extractPdfWorksheetExercises(courseId, relativePdfPath) {
+  if (!isTauriRuntime()) {
+    return { totalExercises: 0, solvedExercises: 0, exercises: [] };
+  }
+  return invoke('extract_pdf_worksheet_exercises', { courseId, relativePdfPath });
+}
+
+export async function evaluateBeatUtterance(utterance, anchors, bridges = []) {
+  if (!isTauriRuntime()) {
+    return { kind: 'needsBridge', nextScene: null, anchorIndex: null, reply: null, score: 0, origin: null };
+  }
+  return invoke('evaluate_beat_utterance', { utterance, anchors, bridges });
+}
+
+export async function listCreatorSignals() {
+  if (!isTauriRuntime()) return [];
+  return invoke('list_creator_signals');
+}
+
+export async function logCreatorSignal(kind, subjectId, activityId, topic) {
+  if (!isTauriRuntime()) return false;
+  return invoke('log_creator_signal', { kind, subjectId, activityId, topic });
 }
