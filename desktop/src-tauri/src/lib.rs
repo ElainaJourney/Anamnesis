@@ -4,15 +4,18 @@
 
 mod bridge_server;
 mod freenet_sidecar;
+mod onnx_runtime;
 mod p2p_iroh;
 mod updater_service;
 
 use crate::freenet_sidecar::{FreenetSidecarHandle, FreenetSidecarStatus};
+use crate::onnx_runtime::OnnxRuntimeStatus;
 use crate::p2p_iroh::{IrohNodeStatus, IrohP2pHandle};
 
 use anamnesis_core::analysis::{
     build_catalog, build_lesson_catalog, compute_lesson_overlaps, compute_overlaps, detect_series,
-    CourseOverlap, CourseSeries, LessonOverlap, LibraryAnalysis,
+    search_library_clips, CourseOverlap, CourseSeries, LessonOverlap, LibraryAnalysis,
+    LibraryClipHit,
 };
 use anamnesis_core::classification::{
     list_udc_wings, normalize_udc_code, search_udc_catalog, UdcClassification, UdcEntry,
@@ -52,8 +55,9 @@ use anamnesis_core::plugins::{
     uninstall_plugin, InstalledPluginRecord, PluginRegistrySnapshot,
 };
 use anamnesis_core::practice::{
-    append_creator_signal, load_creator_signals, match_utterance_to_beat, BeatMatchOutcome,
-    CommunityBridgeEntry, CreatorSignal, KnowledgeGap,
+    append_creator_signal, generated_vtt_path, load_creator_signals, match_utterance_to_beat,
+    score_pronunciation_transcript, BeatMatchOutcome, CommunityBridgeEntry, CreatorSignal,
+    KnowledgeGap, PronunciationReport,
 };
 use anamnesis_core::profiles::{
     create_user_profile, ensure_profiles_initialized, load_saved_quiz_state, save_quiz_state,
@@ -76,8 +80,12 @@ use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use tauri::{AppHandle, Manager, State};
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State, WindowEvent};
 
 /// Shared app state guarded by `RwLock` so both Tauri commands and the background
 /// `127.0.0.1:47291` companion bridge always read the same archive & Loci folders.
@@ -89,6 +97,41 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub iroh_p2p: IrohP2pHandle,
     pub freenet: FreenetSidecarHandle,
+    pub quitting_explicitly: Arc<AtomicBool>,
+}
+
+fn show_and_focus_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+fn fallback_tray_icon() -> Image<'static> {
+    let size = 16usize;
+    let mut rgba = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let dx = (x as i32 - 7).abs();
+            let dy = (y as i32 - 7).abs();
+            let i = (y * size + x) * 4;
+            if dx + dy <= 6 {
+                // Cosmic cyan diamond over deep purple rim
+                if dx + dy <= 4 {
+                    rgba[i] = 0x17;
+                    rgba[i + 1] = 0xe8;
+                    rgba[i + 2] = 0xe2;
+                } else {
+                    rgba[i] = 0x2b;
+                    rgba[i + 1] = 0x1c;
+                    rgba[i + 2] = 0x54;
+                }
+                rgba[i + 3] = 0xff;
+            }
+        }
+    }
+    Image::new_owned(rgba, size as u32, size as u32)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1046,6 +1089,101 @@ async fn flush_freenet_outbox_now(state: State<'_, AppState>) -> Result<FreenetS
 }
 
 #[tauri::command]
+async fn fetch_freenet_node_binary(state: State<'_, AppState>) -> Result<FreenetSidecarStatus, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let _ = freenet_sidecar::fetch_and_install_freenet_binary(&archive_root).await?;
+    let freenet = state.freenet.clone();
+    tokio::task::spawn_blocking(move || freenet.reconcile_and_flush())
+        .await
+        .map_err(|e| format!("Freenet startup failed: {}", e))
+}
+
+#[tauri::command]
+async fn get_onnx_runtime_status(state: State<'_, AppState>) -> Result<OnnxRuntimeStatus, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    tokio::task::spawn_blocking(move || onnx_runtime::inspect_onnx_runtime_status(&archive_root, None))
+        .await
+        .map_err(|e| format!("Failed inspecting ONNX runtime: {}", e))
+}
+
+#[tauri::command]
+async fn fetch_onnx_runtime_core(state: State<'_, AppState>) -> Result<OnnxRuntimeStatus, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    onnx_runtime::fetch_and_install_onnx_runtime_core(&archive_root).await
+}
+
+#[tauri::command]
+fn search_teacher_clips(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<LibraryClipHit>, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?;
+    Ok(search_library_clips(
+        &archive_root,
+        &query,
+        None,
+        limit.unwrap_or(16).min(50),
+    ))
+}
+
+#[tauri::command]
+fn resolve_lesson_captions_path(
+    state: State<'_, AppState>,
+    course_id: String,
+    module_id: String,
+    lesson_id: String,
+) -> Result<Option<String>, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let gen = generated_vtt_path(&archive_root, &course_id, &module_id, &lesson_id);
+    if gen.is_file() {
+        Ok(Some(gen.to_string_lossy().to_string()))
+    } else {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+fn evaluate_pronunciation(
+    state: State<'_, AppState>,
+    spoken_text: String,
+    expected_text: String,
+    language_iso: String,
+    course_id: Option<String>,
+) -> Result<PronunciationReport, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let clips: Vec<anamnesis_core::content::MediaClip> = anamnesis_core::analysis::load_text_cache(&archive_root)
+        .map(|tc| {
+            tc.lessons
+                .into_iter()
+                .filter(|l| course_id.as_deref().is_none_or(|cid| l.course_id == cid))
+                .flat_map(|l| l.clips)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(score_pronunciation_transcript(
+        &spoken_text,
+        &expected_text,
+        &language_iso,
+        &clips,
+    ))
+}
+
+#[tauri::command]
+async fn synthesize_read_aloud(
+    state: State<'_, AppState>,
+    text: String,
+    voice_id: Option<String>,
+) -> Result<Option<String>, String> {
+    let archive_root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    tokio::task::spawn_blocking(move || {
+        onnx_runtime::synthesize_speech_wav_data_url(&archive_root, &text, voice_id.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Read-aloud synthesis failed: {}", e))?
+}
+
+#[tauri::command]
 fn get_plugin_registry(state: State<'_, AppState>) -> Result<PluginRegistrySnapshot, String> {
     let root = state.archive_root.read().map_err(|e| e.to_string())?;
     Ok(load_plugin_registry_snapshot(&root))
@@ -1400,6 +1538,8 @@ pub fn run() {
         iroh_p2p.clone(),
     );
 
+    let quitting_explicitly = Arc::new(AtomicBool::new(false));
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
@@ -1411,7 +1551,71 @@ pub fn run() {
                     .asset_protocol_scope()
                     .allow_directory(&setup_user_state_path, true);
             }
+
+            // Native background System Tray (keeps :47291 bridge, iroh P2P & Freenet Seed Bank alive).
+            let _ = (|| -> tauri::Result<()> {
+                let open_item =
+                    MenuItem::with_id(app, "open", "Open Library of Loci", true, None::<&str>)?;
+                let sync_item =
+                    MenuItem::with_id(app, "sync_now", "Sync Freenet & P2P Now", true, None::<&str>)?;
+                let sep = PredefinedMenuItem::separator(app)?;
+                let quit_item =
+                    MenuItem::with_id(app, "quit", "Quit Anamnesis", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&open_item, &sync_item, &sep, &quit_item])?;
+                let icon = app
+                    .default_window_icon()
+                    .map(|img| Image::new_owned(img.rgba().to_vec(), img.width(), img.height()))
+                    .unwrap_or_else(fallback_tray_icon);
+                let _tray = TrayIconBuilder::with_id("anamnesis-tray")
+                    .icon(icon)
+                    .tooltip("Anamnesis — Companion Bridge (:47291) & Freenet Seed Bank")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            show_and_focus_main_window(tray.app_handle());
+                        }
+                    })
+                    .on_menu_event(|app, event| match event.id().as_ref() {
+                        "open" => show_and_focus_main_window(app),
+                        "sync_now" => {
+                            let st = app.state::<AppState>();
+                            st.freenet.trigger_flush_async();
+                            st.iroh_p2p.trigger_all_friends_sync_async();
+                        }
+                        "quit" => {
+                            let st = app.state::<AppState>();
+                            st.quitting_explicitly.store(true, Ordering::SeqCst);
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .build(app)?;
+                Ok(())
+            })();
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let st = window.state::<AppState>();
+                if !st.quitting_explicitly.load(Ordering::SeqCst) {
+                    let keep_tray = st
+                        .user_state_root
+                        .read()
+                        .ok()
+                        .map(|u| load_network_config(&u).keep_background_tray)
+                        .unwrap_or(true);
+                    if keep_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
         })
         .manage(AppState {
             archive_root: archive_arc,
@@ -1421,6 +1625,7 @@ pub fn run() {
             config_path,
             iroh_p2p,
             freenet,
+            quitting_explicitly,
         })
         .invoke_handler(tauri::generate_handler![
             get_app_config,
@@ -1482,6 +1687,13 @@ pub fn run() {
             toggle_seed_item_pin,
             record_watched_video_seed,
             flush_freenet_outbox_now,
+            fetch_freenet_node_binary,
+            get_onnx_runtime_status,
+            fetch_onnx_runtime_core,
+            search_teacher_clips,
+            resolve_lesson_captions_path,
+            evaluate_pronunciation,
+            synthesize_read_aloud,
             complete_onboarding_setup,
             check_for_app_update,
             download_app_update,

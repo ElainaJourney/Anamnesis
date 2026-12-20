@@ -14,6 +14,9 @@ use anamnesis_core::freenet::{
     freenet_dir, list_local_contracts, load_outbox, mark_outbox_entries_flushed, FreenetOutboxEntry,
 };
 use anamnesis_core::network::load_network_config;
+use anamnesis_core::plugins::install_catalog_plugin;
+use anamnesis_core::social::sha256_hex;
+use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -319,12 +322,11 @@ impl FreenetSidecarHandle {
 /// Locate a `freenet` executable in the on-demand plugin folder or on `PATH`.
 pub fn find_freenet_binary(archive_root: &Path) -> Option<PathBuf> {
     let exe_name = if cfg!(windows) { "freenet.exe" } else { "freenet" };
-    let plugin_candidate = archive_root
-        .join("plugins")
-        .join(FREENET_PLUGIN_ID)
-        .join(exe_name);
-    if plugin_candidate.is_file() {
-        return Some(plugin_candidate);
+    let plugin_root = archive_root.join("plugins").join(FREENET_PLUGIN_ID);
+    for candidate in [plugin_root.join("bin").join(exe_name), plugin_root.join(exe_name)] {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
@@ -335,6 +337,208 @@ pub fn find_freenet_binary(archive_root: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Pure-Rust POSIX USTAR `.tar.gz` extractor that pulls a single matching binary atomically.
+pub fn extract_named_binary_from_tar_gz(
+    tar_gz_bytes: &[u8],
+    target_names: &[&str],
+    dest_path: &Path,
+) -> Result<(), String> {
+    let mut decoder = GzDecoder::new(tar_gz_bytes);
+    let mut tar_bytes = Vec::new();
+    decoder
+        .read_to_end(&mut tar_bytes)
+        .map_err(|e| format!("Failed to decompress archive: {}", e))?;
+
+    let mut offset = 0usize;
+    while offset + 512 <= tar_bytes.len() {
+        let header = &tar_bytes[offset..offset + 512];
+        offset += 512;
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let raw_name = &header[0..100];
+        let name_end = raw_name.iter().position(|&b| b == 0).unwrap_or(raw_name.len());
+        let name = std::str::from_utf8(&raw_name[..name_end])
+            .unwrap_or("")
+            .trim();
+        let raw_size = &header[124..136];
+        let size_end = raw_size.iter().position(|&b| b == 0).unwrap_or(raw_size.len());
+        let size_str = std::str::from_utf8(&raw_size[..size_end])
+            .unwrap_or("")
+            .trim();
+        let size = usize::from_str_radix(size_str, 8)
+            .map_err(|e| format!("Invalid tar entry size for '{}': {}", name, e))?;
+        let typeflag = header[156];
+        let data_end = offset
+            .checked_add(size)
+            .ok_or_else(|| "Tar entry size overflow".to_string())?;
+        if data_end > tar_bytes.len() {
+            return Err(format!("Truncated tar archive reading '{}'", name));
+        }
+        let is_regular = typeflag == 0 || typeflag == b'0';
+        let file_name = Path::new(name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if is_regular && target_names.contains(&file_name) {
+            if let Some(parent) = dest_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create {}: {}", parent.display(), e))?;
+            }
+            let part = dest_path.with_extension("part");
+            std::fs::write(&part, &tar_bytes[offset..data_end])
+                .map_err(|e| format!("Failed to write {}: {}", part.display(), e))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755));
+            }
+            std::fs::rename(&part, dest_path).map_err(|e| {
+                let _ = std::fs::remove_file(&part);
+                format!("Failed to finalize {}: {}", dest_path.display(), e)
+            })?;
+            return Ok(());
+        }
+        let padded = (size + 511) & !511;
+        offset = offset.saturating_add(padded);
+    }
+
+    Err(format!(
+        "Could not locate expected binary ({}) inside downloaded archive.",
+        target_names.join(", ")
+    ))
+}
+
+fn freenet_release_platform_tokens() -> (&'static str, &'static str) {
+    let os_tok = match std::env::consts::OS {
+        "macos" => "apple-darwin",
+        "linux" => "unknown-linux",
+        "windows" => "pc-windows",
+        other => other,
+    };
+    let arch_tok = std::env::consts::ARCH;
+    (os_tok, arch_tok)
+}
+
+/// Download and SHA-256-verify the official `freenet-core` release binary on demand into
+/// `<archive_root>/plugins/org.anamnesis.network.freenet/bin/freenet`.
+pub async fn fetch_and_install_freenet_binary(archive_root: &Path) -> Result<PathBuf, String> {
+    let _ = install_catalog_plugin(archive_root, FREENET_PLUGIN_ID)?;
+    if let Some(existing) = find_freenet_binary(archive_root) {
+        return Ok(existing);
+    }
+
+    let (os_tok, arch_tok) = freenet_release_platform_tokens();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent(format!("Anamnesis/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("Could not initialize HTTPS client: {}", e))?;
+
+    let release_text = client
+        .get("https://api.github.com/repos/freenet/freenet-core/releases/latest")
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach Freenet releases (check internet connection): {}", e))?
+        .text()
+        .await
+        .map_err(|e| format!("Could not read Freenet release metadata: {}", e))?;
+    let release: serde_json::Value = serde_json::from_str(&release_text)
+        .map_err(|e| format!("Invalid Freenet release metadata: {}", e))?;
+
+    let tag_name = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("latest")
+        .to_string();
+    let assets = release
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "Freenet release listed no downloadable assets.".to_string())?;
+
+    let chosen = assets
+        .iter()
+        .find(|a| {
+            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+            let url = a
+                .get("browser_download_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            name.starts_with("freenet-")
+                && name.contains(os_tok)
+                && name.contains(arch_tok)
+                && (name.ends_with(".tar.gz") || name.ends_with(".tgz"))
+                && url.starts_with("https://")
+        })
+        .ok_or_else(|| {
+            format!(
+                "No pre-built Freenet archive found for {}/{} in release '{}'. You can install `freenet` manually and Anamnesis will detect it automatically.",
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                tag_name
+            )
+        })?;
+
+    let download_url = chosen
+        .get("browser_download_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing browser_download_url in Freenet release asset.".to_string())?
+        .to_string();
+    let expected_sha256 = chosen
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .map(|s| s.trim().to_ascii_lowercase());
+
+    let resp = client
+        .get(&download_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed downloading Freenet binary: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Freenet download failed with HTTP {}", resp.status()));
+    }
+    const MAX_BYTES: usize = 120 * 1024 * 1024;
+    if resp.content_length().is_some_and(|len| len as usize > MAX_BYTES) {
+        return Err("Freenet archive exceeded 120 MB safety limit.".to_string());
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading Freenet download bytes: {}", e))?;
+    if bytes.len() > MAX_BYTES {
+        return Err("Freenet archive exceeded 120 MB safety limit.".to_string());
+    }
+
+    let actual_sha = sha256_hex(&bytes);
+    if let Some(ref expected) = expected_sha256 {
+        if actual_sha != *expected {
+            return Err(format!(
+                "Freenet archive SHA-256 verification failed (expected {}, got {}).",
+                expected, actual_sha
+            ));
+        }
+    }
+
+    let exe_name = if cfg!(windows) { "freenet.exe" } else { "freenet" };
+    let bin_dir = archive_root.join("plugins").join(FREENET_PLUGIN_ID).join("bin");
+    let dest = bin_dir.join(exe_name);
+    extract_named_binary_from_tar_gz(&bytes, &["freenet", "freenet.exe"], &dest)?;
+
+    let receipt = serde_json::json!({
+        "pluginId": FREENET_PLUGIN_ID,
+        "tagName": tag_name,
+        "sourceUrl": download_url,
+        "sha256": actual_sha,
+        "installedAt": chrono::Utc::now().to_rfc3339(),
+    });
+    let _ = std::fs::write(
+        bin_dir.join("receipt.json"),
+        serde_json::to_string_pretty(&receipt).unwrap_or_default(),
+    );
+    Ok(dest)
 }
 
 fn gateway_to_ws_url(gateway_url: &str) -> String {
@@ -498,6 +702,34 @@ mod tests {
         let bin = plug_dir.join(exe_name);
         std::fs::write(&bin, b"").unwrap();
         assert_eq!(find_freenet_binary(&tmp), Some(bin));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extracts_named_binary_from_tar_gz() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+
+        let payload = b"#!/bin/sh\necho freenet-ok\n";
+        let mut tar = vec![0u8; 512];
+        let name = b"pkg/bin/freenet";
+        tar[..name.len()].copy_from_slice(name);
+        let size_octal = format!("{:011o}\0", payload.len());
+        tar[124..136].copy_from_slice(size_octal.as_bytes());
+        tar[156] = b'0';
+        tar.extend_from_slice(payload);
+        let pad = (512 - (payload.len() % 512)) % 512;
+        tar.resize(tar.len() + pad + 1024, 0);
+
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&tar).unwrap();
+        let compressed = gz.finish().unwrap();
+
+        let tmp = std::env::temp_dir().join(format!("anamnesis_tar_gz_{}", std::process::id()));
+        let dest = tmp.join("freenet");
+        let _ = std::fs::remove_dir_all(&tmp);
+        extract_named_binary_from_tar_gz(&compressed, &["freenet"], &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

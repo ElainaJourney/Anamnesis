@@ -446,6 +446,30 @@ fn lesson_source_fingerprint(
         sig.push_str(&a.asset_type);
         sig.push('|');
         sig.push_str(&a.file);
+        // Fold sidecar OCR cache state into the fingerprint so newly completed background OCR
+        // automatically refreshes this lesson's TextCache entry.
+        if (a.asset_type == "pdf" || a.file.to_ascii_lowercase().ends_with(".pdf"))
+            && !a.file.trim().is_empty()
+        {
+            let clean = a.file.trim().trim_start_matches("./");
+            let pdf_rel = format!("{}/{}/{}", module_id, lesson.id, clean);
+            if let Ok(abs) = resolve_course_file(archive_root, course_id, &pdf_rel) {
+                if abs.is_file() {
+                    if let Some(pdf_hash) = crate::practice::fast_file_sha256(&abs) {
+                        let ocr_path = crate::practice::ocr_cache_dir(archive_root)
+                            .join(format!("{}.json", pdf_hash));
+                        if let Ok(meta) = std::fs::metadata(&ocr_path) {
+                            sig.push_str(&format!("\nOCR:{}|{}", pdf_hash, meta.len()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Fold generated `.vtt` transcript cache state (never modifies read-only `courses/`).
+    let gen_vtt = crate::practice::generated_vtt_path(archive_root, course_id, module_id, &lesson.id);
+    if let Ok(meta) = std::fs::metadata(&gen_vtt) {
+        sig.push_str(&format!("\nGENVTT:{}", meta.len()));
     }
     crate::social::sha256_hex(sig.as_bytes())
 }
@@ -855,6 +879,29 @@ fn collect_lesson_signals(
             }
         }
     }
+    // Fall back to a background-generated `.vtt` transcript in `state/transcripts/` when no
+    // archived `.vtt` lived inside the read-only course folder.
+    if clips.is_empty() {
+        let gen_vtt =
+            crate::practice::generated_vtt_path(archive_root, course_id, module_id, &lesson.id);
+        if let Ok(raw_vtt) = std::fs::read_to_string(&gen_vtt) {
+            let cues = parse_vtt_cues(&raw_vtt);
+            if !cues.is_empty() {
+                clips.extend(cues_to_media_clips(&cues, &primary_media));
+                if !md_had_transcript {
+                    let vtt_text = strip_urls(&cues_to_transcript(&cues));
+                    if !vtt_text.is_empty() {
+                        for tok in ordered_tokens(&vtt_text, false) {
+                            terms.insert(tok.clone());
+                            *term_weights.entry(tok).or_default() += 1;
+                        }
+                        text.push_str(&vtt_text);
+                        text.push_str("\n\n");
+                    }
+                }
+            }
+        }
+    }
 
     for a in &lesson.assets {
         if a.asset_type == "pdf" && !a.file.is_empty() {
@@ -880,7 +927,7 @@ fn collect_lesson_signals(
             if let Ok(abs) = resolve_course_file(archive_root, course_id, &rel) {
                 if abs.is_file() {
                     let book_like = title_is_book || looks_like_book_title(clean);
-                    let (pdf_text, page_texts) = if book_like {
+                    let (mut pdf_text, mut page_texts) = if book_like {
                         let pages: Vec<String> =
                             extract_pages(&abs).iter().map(|p| strip_urls(p)).collect();
                         if pages.is_empty() {
@@ -891,6 +938,24 @@ fn collect_lesson_signals(
                     } else {
                         (extract_text(&abs), Vec::new())
                     };
+                    // Fold non-destructive OCR cache pages when a PDF had little/no text layer.
+                    if pdf_text.trim().len() < 32 {
+                        if let Some(pdf_hash) = crate::practice::fast_file_sha256(&abs) {
+                            if let Some(ocr_pages) =
+                                crate::practice::load_cached_pdf_ocr(archive_root, &pdf_hash)
+                            {
+                                let cleaned_pages: Vec<String> =
+                                    ocr_pages.iter().map(|p| strip_urls(&p.text)).collect();
+                                let joined = cleaned_pages.join("\n\n");
+                                if !joined.trim().is_empty() {
+                                    pdf_text = joined;
+                                    if book_like {
+                                        page_texts = cleaned_pages;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if !pdf_text.is_empty() {
                         for tok in ordered_tokens(&pdf_text, false) {
                             terms.insert(tok.clone());
@@ -3419,6 +3484,546 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
     Ok(analysis)
 }
 
+// ---------------------------------------------------------------------------
+// Tier 2 Embeddings Cache, Hybrid Overlap Fusion & Teacher-First Clip Search
+// ---------------------------------------------------------------------------
+
+pub const EMBEDDINGS_CACHE_SCHEMA_VERSION: u32 = 1;
+
+/// Content-addressed quantized (`i8`) embeddings cache persisted in
+/// `<archive_root>/state/embeddings-cache.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingsCache {
+    pub schema_version: u32,
+    pub model_id: String,
+    pub dim: usize,
+    /// `content_hash -> quantized unit vector (i8)`
+    #[serde(default)]
+    pub vectors: BTreeMap<String, Vec<i8>>,
+}
+
+/// Canonical path of the shared embeddings cache.
+pub fn embeddings_cache_path(archive_root: &Path) -> std::path::PathBuf {
+    archive_root.join("state").join("embeddings-cache.json")
+}
+
+/// Read `<archive_root>/state/embeddings-cache.json`, if present and valid.
+pub fn load_embeddings_cache(archive_root: &Path) -> Option<EmbeddingsCache> {
+    let raw = std::fs::read_to_string(embeddings_cache_path(archive_root)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Summary returned after running a Tier 2 embedding pass over the library.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier2PassReport {
+    pub model_id: String,
+    pub newly_embedded: usize,
+    pub total_cached_vectors: usize,
+    pub upgraded_lesson_overlaps: usize,
+}
+
+fn cosine_q8_q8(a: &[i8], b: &[i8]) -> f32 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0f32;
+    let mut na = 0.0f32;
+    let mut nb = 0.0f32;
+    for (&qa, &qb) in a.iter().zip(b.iter()) {
+        let fa = qa as f32 / 127.0;
+        let fb = qb as f32 / 127.0;
+        dot += fa * fb;
+        na += fa * fa;
+        nb += fb * fb;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom <= f32::EPSILON {
+        0.0
+    } else {
+        (dot / denom).clamp(-1.0, 1.0)
+    }
+}
+
+type LessonPairKey = ((String, String, String), (String, String, String));
+
+fn lesson_pair_key(o: &LessonOverlap) -> LessonPairKey {
+    let a = (o.course_a_id.clone(), o.module_a_id.clone(), o.lesson_a_id.clone());
+    let b = (o.course_b_id.clone(), o.module_b_id.clone(), o.lesson_b_id.clone());
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// Merge fresh `LessonOverlap` entries into `existing`, strictly preserving any record whose
+/// `origin_rank` exceeds `producer_rank` (`native = user > tier3 > tier2 > tier1`).
+fn merge_lesson_overlaps(
+    fresh: &[LessonOverlap],
+    existing: &[LessonOverlap],
+    producer_rank: u8,
+) -> Vec<LessonOverlap> {
+    let mut out = Vec::new();
+    let mut protected_pairs = HashSet::new();
+    for e in existing {
+        if origin_rank(&e.origin) > producer_rank {
+            protected_pairs.insert(lesson_pair_key(e));
+            out.push(e.clone());
+        }
+    }
+    for m in fresh {
+        if !protected_pairs.contains(&lesson_pair_key(m)) {
+            out.push(m.clone());
+        }
+    }
+    out.sort_by(|x, y| {
+        y.score
+            .cmp(&x.score)
+            .then_with(|| x.course_a_id.cmp(&y.course_a_id))
+            .then_with(|| x.lesson_a_id.cmp(&y.lesson_a_id))
+            .then_with(|| x.course_b_id.cmp(&y.course_b_id))
+            .then_with(|| x.lesson_b_id.cmp(&y.lesson_b_id))
+    });
+    out.truncate(MAX_LESSON_OVERLAPS);
+    out
+}
+
+/// Run an incremental Tier 2 multilingual embedding pass over `TextCache`, caching quantized
+/// unit vectors by `content_hash` and fusing cosine similarity with Tier 1 lexical overlaps.
+/// Strictly honors `origin_rank`: never overwrites `tier3`, `user`, or `native` records.
+pub fn run_tier2_embedding_pass(
+    archive_root: &Path,
+    provider: &dyn crate::practice::EmbeddingProvider,
+) -> Result<Tier2PassReport, String> {
+    let mut analysis = match load_library_analysis(archive_root) {
+        Some(a) => a,
+        None => refresh_library_analysis(archive_root)?,
+    };
+    let cache_text = load_text_cache(archive_root)
+        .ok_or_else(|| "Text cache missing — run library analysis first.".to_string())?;
+
+    let mut emb = load_embeddings_cache(archive_root).unwrap_or_else(|| EmbeddingsCache {
+        schema_version: EMBEDDINGS_CACHE_SCHEMA_VERSION,
+        model_id: provider.model_id().to_string(),
+        dim: 0,
+        vectors: BTreeMap::new(),
+    });
+    if emb.model_id != provider.model_id() {
+        emb.model_id = provider.model_id().to_string();
+        emb.dim = 0;
+        emb.vectors.clear();
+    }
+
+    // Gather unique `(content_hash, text)` items not yet embedded.
+    let mut to_embed: Vec<(String, String)> = Vec::new();
+    let mut seen_hashes: HashSet<String> = HashSet::new();
+    for l in &cache_text.lessons {
+        if !l.content_hash.is_empty()
+            && !emb.vectors.contains_key(&l.content_hash)
+            && seen_hashes.insert(l.content_hash.clone())
+        {
+            let truncated: String = l.text.chars().take(1800).collect();
+            to_embed.push((l.content_hash.clone(), truncated));
+        }
+    }
+    for bp in &cache_text.book_pages {
+        if !bp.content_hash.is_empty()
+            && !bp.text.trim().is_empty()
+            && !emb.vectors.contains_key(&bp.content_hash)
+            && seen_hashes.insert(bp.content_hash.clone())
+        {
+            let truncated: String = bp.text.chars().take(1800).collect();
+            to_embed.push((bp.content_hash.clone(), truncated));
+        }
+    }
+
+    let mut newly_embedded = 0usize;
+    for batch in to_embed.chunks(16) {
+        let refs: Vec<&str> = batch.iter().map(|(_, t)| t.as_str()).collect();
+        let vecs = provider.embed_texts(&refs)?;
+        if vecs.len() != batch.len() {
+            return Err(format!(
+                "EmbeddingProvider returned {} vectors for {} inputs",
+                vecs.len(),
+                batch.len()
+            ));
+        }
+        for ((hash, _), vec_f32) in batch.iter().zip(vecs.iter()) {
+            if emb.dim == 0 {
+                emb.dim = vec_f32.len();
+            }
+            emb.vectors
+                .insert(hash.clone(), crate::practice::quantize_unit_vector_q8(vec_f32));
+            newly_embedded += 1;
+        }
+    }
+
+    let emb_json = serde_json::to_string(&emb)
+        .map_err(|e| format!("Failed to serialize embeddings cache: {}", e))?;
+    write_atomic(&embeddings_cache_path(archive_root), &emb_json)?;
+
+    // Build lookup tables for Tier 2 hybrid fusion.
+    let course_info: HashMap<&str, (&str, &str)> = analysis
+        .courses
+        .iter()
+        .map(|c| (c.course_id.as_str(), (c.title.as_str(), c.source_host.as_str())))
+        .collect();
+    let existing_lex_score: HashMap<LessonPairKey, (u32, Vec<OverlapReason>)> = analysis
+        .lesson_overlaps
+        .iter()
+        .map(|o| (lesson_pair_key(o), (o.score, o.reasons.clone())))
+        .collect();
+    let lesson_title_by_key: HashMap<(&str, &str, &str), String> = analysis
+        .topic_index
+        .iter()
+        .flat_map(|t| t.lessons.iter())
+        .map(|r| {
+            (
+                (r.course_id.as_str(), r.module_id.as_str(), r.lesson_id.as_str()),
+                r.lesson_title.clone(),
+            )
+        })
+        .collect();
+
+    let mut fresh_tier2: Vec<LessonOverlap> = Vec::new();
+    for (i, a) in cache_text.lessons.iter().enumerate() {
+        let Some(va) = emb.vectors.get(&a.content_hash) else {
+            continue;
+        };
+        let (title_a, host_a) = course_info
+            .get(a.course_id.as_str())
+            .copied()
+            .unwrap_or((a.course_id.as_str(), ""));
+        for b in cache_text.lessons.iter().skip(i + 1) {
+            if a.course_id == b.course_id {
+                continue;
+            }
+            let (title_b, host_b) = course_info
+                .get(b.course_id.as_str())
+                .copied()
+                .unwrap_or((b.course_id.as_str(), ""));
+            if !host_a.is_empty() && host_a == host_b && !is_multi_creator_host(host_a) {
+                continue;
+            }
+            let Some(vb) = emb.vectors.get(&b.content_hash) else {
+                continue;
+            };
+            let cos_pct = (cosine_q8_q8(va, vb).max(0.0) * 100.0).round() as u32;
+            let key = {
+                let ka = (a.course_id.clone(), a.module_id.clone(), a.lesson_id.clone());
+                let kb = (b.course_id.clone(), b.module_id.clone(), b.lesson_id.clone());
+                if ka <= kb { (ka, kb) } else { (kb, ka) }
+            };
+            let (lex, mut reasons) = existing_lex_score
+                .get(&key)
+                .cloned()
+                .unwrap_or((0, Vec::new()));
+            let fused = if lex > 0 {
+                (lex as f32 * 0.45 + cos_pct as f32 * 0.55).round() as u32
+            } else {
+                cos_pct
+            };
+            let keep = cos_pct >= 55 || (lex > 0 && fused >= 35);
+            if !keep {
+                continue;
+            }
+            if reasons.is_empty() {
+                reasons.push(OverlapReason::SharedConcept(format!(
+                    "semantic:{}",
+                    cos_pct
+                )));
+            }
+            let lt_a = lesson_title_by_key
+                .get(&(a.course_id.as_str(), a.module_id.as_str(), a.lesson_id.as_str()))
+                .cloned()
+                .or_else(|| a.headline_text.lines().next().map(String::from))
+                .unwrap_or_else(|| a.lesson_id.clone());
+            let lt_b = lesson_title_by_key
+                .get(&(b.course_id.as_str(), b.module_id.as_str(), b.lesson_id.as_str()))
+                .cloned()
+                .or_else(|| b.headline_text.lines().next().map(String::from))
+                .unwrap_or_else(|| b.lesson_id.clone());
+            let mut score = fused;
+            if classify_lesson_role(&lt_a) == "meta" || classify_lesson_role(&lt_b) == "meta" {
+                score /= 5;
+            }
+            if score == 0 {
+                continue;
+            }
+            fresh_tier2.push(LessonOverlap {
+                course_a_id: a.course_id.clone(),
+                course_a_title: title_a.to_string(),
+                module_a_id: a.module_id.clone(),
+                lesson_a_id: a.lesson_id.clone(),
+                lesson_a_title: lt_a,
+                course_b_id: b.course_id.clone(),
+                course_b_title: title_b.to_string(),
+                module_b_id: b.module_id.clone(),
+                lesson_b_id: b.lesson_id.clone(),
+                lesson_b_title: lt_b,
+                reasons,
+                score,
+                origin: "tier2".to_string(),
+            });
+        }
+    }
+
+    let merged_overlaps = merge_lesson_overlaps(
+        &fresh_tier2,
+        &analysis.lesson_overlaps,
+        origin_rank("tier2"),
+    );
+    let upgraded_count = merged_overlaps
+        .iter()
+        .filter(|o| o.origin == "tier2")
+        .count();
+    analysis.lesson_overlaps = merged_overlaps;
+    analysis.generated_at = crate::events::now_iso();
+
+    let analysis_json = serde_json::to_string_pretty(&analysis)
+        .map_err(|e| format!("Failed to serialize analysis: {}", e))?;
+    write_atomic(&library_analysis_path(archive_root), &analysis_json)?;
+    write_atomic(&library_map_path(archive_root), &render_library_map(&analysis))?;
+
+    Ok(Tier2PassReport {
+        model_id: emb.model_id,
+        newly_embedded,
+        total_cached_vectors: emb.vectors.len(),
+        upgraded_lesson_overlaps: upgraded_count,
+    })
+}
+
+/// A searchable jump-point returned by `search_library_clips`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryClipHit {
+    /// `"video_clip" | "workbook_page" | "lesson_note"`.
+    pub kind: String,
+    pub course_id: String,
+    pub course_title: String,
+    pub module_id: String,
+    pub lesson_id: String,
+    pub lesson_title: String,
+    pub snippet: String,
+    #[serde(default)]
+    pub asset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
+    pub score: u32,
+    pub origin: String,
+}
+
+fn clip_lexical_score(q_tokens: &HashSet<String>, q_low: &str, text: &str) -> u32 {
+    if q_tokens.is_empty() {
+        return 0;
+    }
+    let t_low = text.to_lowercase();
+    let exact_bonus = if !q_low.is_empty() && t_low.contains(q_low) {
+        35u32
+    } else {
+        0
+    };
+    let t_tokens = tokens_from(text);
+    let hits = q_tokens
+        .iter()
+        .filter(|qt| t_tokens.contains(*qt) || t_low.contains(qt.as_str()))
+        .count();
+    if hits == 0 && exact_bonus == 0 {
+        return 0;
+    }
+    let cov = ((hits as f32 / q_tokens.len().max(1) as f32) * 65.0).round() as u32;
+    (cov + exact_bonus).min(100)
+}
+
+/// Teacher-first search over timestamped `.vtt` video clips, workbook/OCR pages, and lesson notes.
+/// Uses `EmbeddingsCache` cosine boost (`origin: "tier2"`) when `query_vec` is provided, and fast
+/// deterministic lexical matching (`origin: "tier1"`) otherwise.
+pub fn search_library_clips(
+    archive_root: &Path,
+    query: &str,
+    query_vec: Option<&[f32]>,
+    limit: usize,
+) -> Vec<LibraryClipHit> {
+    let q_low = query.trim().to_lowercase();
+    if q_low.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let mut q_tokens: HashSet<String> = tokens_from(&q_low);
+    if q_tokens.is_empty() {
+        for w in q_low.split(|c: char| !c.is_alphanumeric()) {
+            if w.chars().count() >= 2 {
+                q_tokens.insert(w.to_string());
+            }
+        }
+    }
+
+    let Some(cache_text) = load_text_cache(archive_root) else {
+        return Vec::new();
+    };
+    let emb = query_vec.and_then(|_| load_embeddings_cache(archive_root));
+    let analysis = load_library_analysis(archive_root);
+    let course_titles: HashMap<&str, &str> = analysis
+        .as_ref()
+        .map(|a| {
+            a.courses
+                .iter()
+                .map(|c| (c.course_id.as_str(), c.title.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut hits: Vec<LibraryClipHit> = Vec::new();
+
+    for l in &cache_text.lessons {
+        let course_title = course_titles
+            .get(l.course_id.as_str())
+            .copied()
+            .unwrap_or(l.course_id.as_str());
+        let lesson_title = l
+            .headline_text
+            .lines()
+            .next()
+            .unwrap_or(l.lesson_id.as_str());
+        let vec_boost = match (query_vec, &emb) {
+            (Some(qv), Some(ec)) => ec
+                .vectors
+                .get(&l.content_hash)
+                .map(|v| (crate::practice::cosine_similarity_q8(qv, v).max(0.0) * 100.0).round() as u32),
+            _ => None,
+        };
+
+        let mut clip_matched = false;
+        for clip in &l.clips {
+            let clip_text = clip.text.as_deref().unwrap_or("");
+            let lex = clip_lexical_score(&q_tokens, &q_low, clip_text);
+            if lex > 0 {
+                clip_matched = true;
+                let (score, origin) = match vec_boost {
+                    Some(vb) => (((lex as f32 * 0.6) + (vb as f32 * 0.4)).round() as u32, "tier2"),
+                    None => (lex, "tier1"),
+                };
+                hits.push(LibraryClipHit {
+                    kind: "video_clip".to_string(),
+                    course_id: l.course_id.clone(),
+                    course_title: course_title.to_string(),
+                    module_id: l.module_id.clone(),
+                    lesson_id: l.lesson_id.clone(),
+                    lesson_title: lesson_title.to_string(),
+                    snippet: clip_text.chars().take(200).collect(),
+                    asset: clip.asset.clone(),
+                    start_sec: Some(clip.start),
+                    end_sec: Some(clip.end),
+                    page: None,
+                    score,
+                    origin: origin.to_string(),
+                });
+            }
+        }
+
+        if !clip_matched {
+            let lex = clip_lexical_score(&q_tokens, &q_low, &format!("{} {}", l.headline_text, l.text));
+            let score_opt = match (lex, vec_boost) {
+                (lx, Some(vb)) if lx > 0 || vb >= 60 => {
+                    Some((((lx as f32 * 0.45) + (vb as f32 * 0.55)).round() as u32, "tier2"))
+                }
+                (lx, None) if lx >= 35 => Some((lx, "tier1")),
+                _ => None,
+            };
+            if let Some((score, origin)) = score_opt {
+                let snippet: String = l
+                    .text
+                    .lines()
+                    .find(|line| line.to_lowercase().contains(&q_low) || q_tokens.iter().any(|t| line.to_lowercase().contains(t.as_str())))
+                    .or_else(|| l.text.lines().find(|line| !line.trim().is_empty()))
+                    .unwrap_or("")
+                    .chars()
+                    .take(200)
+                    .collect();
+                hits.push(LibraryClipHit {
+                    kind: "lesson_note".to_string(),
+                    course_id: l.course_id.clone(),
+                    course_title: course_title.to_string(),
+                    module_id: l.module_id.clone(),
+                    lesson_id: l.lesson_id.clone(),
+                    lesson_title: lesson_title.to_string(),
+                    snippet,
+                    asset: String::new(),
+                    start_sec: None,
+                    end_sec: None,
+                    page: None,
+                    score,
+                    origin: origin.to_string(),
+                });
+            }
+        }
+    }
+
+    for bp in &cache_text.book_pages {
+        let course_title = course_titles
+            .get(bp.course_id.as_str())
+            .copied()
+            .unwrap_or(bp.course_id.as_str());
+        let (mod_id, les_id) = {
+            let mut parts = bp.book_file.splitn(3, '/');
+            (
+                parts.next().unwrap_or("").to_string(),
+                parts.next().unwrap_or("").to_string(),
+            )
+        };
+        let lex = clip_lexical_score(&q_tokens, &q_low, &bp.text);
+        let vec_boost = match (query_vec, &emb) {
+            (Some(qv), Some(ec)) => ec
+                .vectors
+                .get(&bp.content_hash)
+                .map(|v| (crate::practice::cosine_similarity_q8(qv, v).max(0.0) * 100.0).round() as u32),
+            _ => None,
+        };
+        let score_opt = match (lex, vec_boost) {
+            (lx, Some(vb)) if lx > 0 || vb >= 60 => {
+                Some((((lx as f32 * 0.45) + (vb as f32 * 0.55)).round() as u32, "tier2"))
+            }
+            (lx, None) if lx >= 35 => Some((lx, "tier1")),
+            _ => None,
+        };
+        if let Some((score, origin)) = score_opt {
+            let snippet: String = bp
+                .text
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect();
+            hits.push(LibraryClipHit {
+                kind: "workbook_page".to_string(),
+                course_id: bp.course_id.clone(),
+                course_title: course_title.to_string(),
+                module_id: mod_id,
+                lesson_id: les_id,
+                lesson_title: bp.book_file.rsplit('/').next().unwrap_or(&bp.book_file).to_string(),
+                snippet,
+                asset: bp.book_file.clone(),
+                start_sec: None,
+                end_sec: None,
+                page: Some(bp.page),
+                score,
+                origin: origin.to_string(),
+            });
+        }
+    }
+
+    hits.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| (b.kind == "video_clip").cmp(&(a.kind == "video_clip")))
+            .then_with(|| a.course_id.cmp(&b.course_id))
+    });
+    hits.truncate(limit);
+    hits
+}
+
 fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -4576,6 +5181,128 @@ mod tests {
             .find(|c| c.course_id == "german-foundations")
             .unwrap();
         assert_eq!(gf.series_position, Some(2));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct MockEmbeddingProvider;
+    impl crate::practice::EmbeddingProvider for MockEmbeddingProvider {
+        fn model_id(&self) -> &str {
+            "mock-e5-q8"
+        }
+        fn embed_texts(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts
+                .iter()
+                .map(|t| {
+                    let low = t.to_lowercase();
+                    if low.contains("accusative") || low.contains("akkusativ") {
+                        vec![1.0, 0.0, 0.0, 0.0]
+                    } else {
+                        vec![0.0, 1.0, 0.0, 0.0]
+                    }
+                })
+                .collect())
+        }
+    }
+
+    #[test]
+    fn tier2_embedding_pass_caches_vectors_upgrades_overlaps_and_never_overwrites_higher_tiers() {
+        let dir = temp_dir("tier2_fusion");
+        for (cid, host, title, text) in [
+            ("c1", "school-a.example", "German A", "Understanding the accusative object."),
+            ("c2", "school-b.example", "German B", "Den Akkusativ richtig verwenden."),
+        ] {
+            let ldir = dir.join("courses").join(cid).join("01_M").join("01_L");
+            std::fs::create_dir_all(&ldir).unwrap();
+            std::fs::write(
+                dir.join("courses").join(cid).join("course.json"),
+                format!(
+                    r#"{{"schemaVersion":1,"id":"{cid}","title":"{title}","sourceUrl":"https://{host}/{cid}","modules":[{{"id":"01_M","title":"Cases","lessons":[{{"id":"01_L","title":"Object Case"}}]}}]}}"#
+                ),
+            )
+            .unwrap();
+            std::fs::write(ldir.join("lesson.md"), text).unwrap();
+        }
+
+        // Seed a higher-ranked `user` overlap on (c1, c2) first -> Tier 2 must NOT overwrite it.
+        let mut initial = refresh_library_analysis(&dir).unwrap();
+        initial.lesson_overlaps = vec![LessonOverlap {
+            course_a_id: "c1".into(),
+            course_a_title: "German A".into(),
+            module_a_id: "01_M".into(),
+            lesson_a_id: "01_L".into(),
+            lesson_a_title: "Object Case".into(),
+            course_b_id: "c2".into(),
+            course_b_title: "German B".into(),
+            module_b_id: "01_M".into(),
+            lesson_b_id: "01_L".into(),
+            lesson_b_title: "Object Case".into(),
+            reasons: vec![OverlapReason::SharedConcept("user-confirmed".into())],
+            score: 88,
+            origin: "user".into(),
+        }];
+        std::fs::write(
+            library_analysis_path(&dir),
+            serde_json::to_string_pretty(&initial).unwrap(),
+        )
+        .unwrap();
+
+        let rep1 = run_tier2_embedding_pass(&dir, &MockEmbeddingProvider).unwrap();
+        assert_eq!(rep1.newly_embedded, 2);
+        assert_eq!(rep1.total_cached_vectors, 2);
+        let after = load_library_analysis(&dir).unwrap();
+        assert_eq!(after.lesson_overlaps[0].origin, "user");
+        assert_eq!(after.lesson_overlaps[0].score, 88);
+
+        // Second pass skips already-cached content hashes.
+        let rep2 = run_tier2_embedding_pass(&dir, &MockEmbeddingProvider).unwrap();
+        assert_eq!(rep2.newly_embedded, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_library_clips_finds_timestamped_vtt_cues_and_ocr_cached_pdfs() {
+        let dir = temp_dir("clip_search");
+        let ldir = dir.join("courses").join("german-a1").join("01_M").join("01_L");
+        std::fs::create_dir_all(&ldir).unwrap();
+        std::fs::write(
+            dir.join("courses").join("german-a1").join("course.json"),
+            r#"{"schemaVersion":1,"id":"german-a1","title":"German A1","modules":[{"id":"01_M","title":"Pronunciation","lessons":[{"id":"01_L","title":"Umlauts","assets":[{"type":"video","file":"video.mp4","status":"archived"},{"type":"pdf","file":"scan.pdf","status":"archived"}]}]}]}"#,
+        )
+        .unwrap();
+        // Store a stub scanned PDF + matching sidecar OCR cache entry + generated VTT cache.
+        let pdf_path = ldir.join("scan.pdf");
+        std::fs::write(&pdf_path, b"stub-scan-bytes").unwrap();
+        let pdf_hash = crate::practice::fast_file_sha256(&pdf_path).unwrap();
+        crate::practice::save_cached_pdf_ocr(
+            &dir,
+            &pdf_hash,
+            &[crate::practice::OcrPageRecord {
+                page: 1,
+                text: "Die Aussprache von Umlauten ist wichtig.".into(),
+                origin: "tier2".into(),
+            }],
+        )
+        .unwrap();
+        crate::practice::save_generated_vtt(
+            &dir,
+            "german-a1",
+            "01_M",
+            "01_L",
+            "WEBVTT\n\n00:01:12.000 --> 00:01:19.000\nHeute üben wir die Umlaute ä, ö und ü!\n",
+        )
+        .unwrap();
+
+        refresh_library_analysis(&dir).unwrap();
+        let cache = load_text_cache(&dir).unwrap();
+        assert!(cache.lessons[0].text.contains("Aussprache"));
+        assert_eq!(cache.lessons[0].clips.len(), 1);
+
+        let hits = search_library_clips(&dir, "Umlaute", None, 5);
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].kind, "video_clip");
+        assert_eq!(hits[0].start_sec, Some(72.0));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

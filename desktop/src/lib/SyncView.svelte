@@ -14,6 +14,7 @@
     checkForAppUpdate,
     createSocialPost,
     downloadAppUpdate,
+    fetchFreenetNodeBinary,
     flushFreenetOutboxNow,
     getNetworkStatus,
     getSeedBank,
@@ -170,6 +171,7 @@
   let transports = $state([]);
   let netNotice = $state('');
   let busySync = $state(false);
+  let fetchingFreenet = $state(false);
 
   async function loadSocialAndNetwork() {
     const [soc, net, bank] = await Promise.all([
@@ -209,6 +211,23 @@
       netNotice = 'Could not sync queued updates: ' + String(err);
     } finally {
       busySync = false;
+    }
+  }
+
+  async function handleFetchFreenet() {
+    netNotice = '';
+    fetchingFreenet = true;
+    try {
+      const st = await fetchFreenetNodeBinary();
+      if (st) freenetStatus = st;
+      await loadSocialAndNetwork();
+      netNotice = st && st.online
+        ? 'Freenet node downloaded, verified, and running in the background!'
+        : (st && st.lastError) || 'Freenet node binary installed — waiting for gateway port.';
+    } catch (err) {
+      netNotice = 'Could not download Freenet node: ' + String(err);
+    } finally {
+      fetchingFreenet = false;
     }
   }
 
@@ -935,11 +954,18 @@
             <strong>Local Mirror + P2P Active</strong> — {freenetStatus.localContracts} contract(s), {freenetStatus.pendingOutbox} queued. Syncs automatically when a node connects.
           {/if}
         </span>
-        {#if freenetStatus.pendingOutbox > 0}
-          <button type="button" class="secondary small" disabled={busySync} onclick={handleFlushFreenet}>
-            Sync Queued ({freenetStatus.pendingOutbox})
-          </button>
-        {/if}
+        <div class="composer-bar">
+          {#if !freenetStatus.online && !freenetStatus.binaryPath}
+            <button type="button" class="small" disabled={fetchingFreenet || busySync} onclick={handleFetchFreenet}>
+              {fetchingFreenet ? 'Downloading & Verifying…' : 'Download & Start Freenet Node'}
+            </button>
+          {/if}
+          {#if freenetStatus.pendingOutbox > 0}
+            <button type="button" class="secondary small" disabled={busySync || fetchingFreenet} onclick={handleFlushFreenet}>
+              Sync Queued ({freenetStatus.pendingOutbox})
+            </button>
+          {/if}
+        </div>
       </div>
     {/if}
 

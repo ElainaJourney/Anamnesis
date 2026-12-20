@@ -25,8 +25,10 @@
     recordWatchedVideoSeed,
     refreshLibraryAnalysis,
     resolveAssetPath,
+    resolveLessonCaptionsPath,
     searchUdc,
     setCourseUdc,
+    synthesizeReadAloud,
     toMediaUrl,
     updateUserPreferences
   } from './api.js';
@@ -60,6 +62,9 @@
   let videoEl = $state(null);
   let playbackRate = $state(1.0);
   let resumeHint = $state('');
+  let pendingJumpSec = $state(null);
+  let readingAloud = $state(false);
+  let activeTtsAudio = null;
   let lastSavedSecond = 0;
 
   let lessonNotes = $state('');
@@ -422,7 +427,7 @@
     if (prog) courseProgress = prog;
   }
 
-  async function openCourse(courseId, targetModuleId = null, targetLessonId = null) {
+  async function openCourse(courseId, targetModuleId = null, targetLessonId = null, jumpToSec = null) {
     statusBanner = '';
     const [manifest, prog] = await Promise.all([
       getCourse(courseId),
@@ -459,7 +464,7 @@
     }
 
     if (chosenMod && chosenLesson) {
-      await selectLesson(chosenMod, chosenLesson);
+      await selectLesson(chosenMod, chosenLesson, jumpToSec);
     }
   }
 
@@ -481,7 +486,8 @@
     return parts.join('/');
   }
 
-  async function selectLesson(mod, lesson) {
+  async function selectLesson(mod, lesson, jumpToSec = null) {
+    stopReadAloud();
     // Save current video timestamp before leaving the previous lesson
     if (videoEl && selectedCourse && activeMod && activeLesson && videoEl.currentTime > 5) {
       saveVideoPosition(Math.floor(videoEl.currentTime), true);
@@ -493,6 +499,7 @@
     activeVideoRelPath = '';
     captionUrl = '';
     resumeHint = '';
+    pendingJumpSec = typeof jumpToSec === 'number' && Number.isFinite(jumpToSec) ? jumpToSec : null;
     lastSavedSecond = 0;
     lessonNotes = '';
     renderedNotesHtml = '';
@@ -579,6 +586,11 @@
     ]);
     if (capAbs) {
       captionUrl = toMediaUrl(capAbs);
+    } else {
+      const genCapAbs = await resolveLessonCaptionsPath(courseId, mod.id, lesson.id).catch(() => null);
+      if (genCapAbs) {
+        captionUrl = toMediaUrl(genCapAbs);
+      }
     }
 
     // 2. PDF worksheets / slides (link every PDF; fall back to its source URL when not yet downloaded)
@@ -666,10 +678,63 @@
     const savedPos = (courseProgress.videoPositions && courseProgress.videoPositions[lessonKey]) || 0;
     const duration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
 
-    if (savedPos > 5 && (duration === 0 || savedPos < duration - 5)) {
+    if (pendingJumpSec !== null) {
+      const target = Math.max(0, pendingJumpSec);
+      pendingJumpSec = null;
+      videoEl.currentTime = duration > 0 ? Math.min(duration, target) : target;
+      lastSavedSecond = target;
+      resumeHint = `Jumped to ${formatSeconds(target)}`;
+    } else if (savedPos > 5 && (duration === 0 || savedPos < duration - 5)) {
       videoEl.currentTime = savedPos;
       lastSavedSecond = savedPos;
       resumeHint = `Resumed at ${formatSeconds(savedPos)}`;
+    }
+  }
+
+  function stopReadAloud() {
+    readingAloud = false;
+    if (activeTtsAudio) {
+      try {
+        activeTtsAudio.pause();
+      } catch (_) {}
+      activeTtsAudio = null;
+    }
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
+  }
+
+  async function toggleReadAloud() {
+    if (readingAloud) {
+      stopReadAloud();
+      return;
+    }
+    const plain = String(lessonNotes || '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/[#>*_`[\]()]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 4000);
+    if (!plain) return;
+    readingAloud = true;
+    // Prefer local Piper TTS (.onnx voice pack) when installed; fall back seamlessly to Web Speech.
+    const wavDataUrl = await synthesizeReadAloud(plain, null).catch(() => null);
+    if (wavDataUrl && readingAloud) {
+      activeTtsAudio = new Audio(wavDataUrl);
+      activeTtsAudio.onended = () => stopReadAloud();
+      activeTtsAudio.onerror = () => stopReadAloud();
+      activeTtsAudio.play().catch(() => stopReadAloud());
+      return;
+    }
+    if (typeof window !== 'undefined' && window.speechSynthesis && readingAloud) {
+      const utt = new SpeechSynthesisUtterance(plain);
+      utt.onend = () => stopReadAloud();
+      utt.onerror = () => stopReadAloud();
+      window.speechSynthesis.speak(utt);
+    } else {
+      stopReadAloud();
     }
   }
 
@@ -1048,7 +1113,7 @@
         refreshing={analysisRefreshing}
         error={analysisError}
         onRefreshAnalysis={handleRefreshAnalysis}
-        onOpenLesson={(cId, mId, lId) => openCourse(cId, mId, lId)}
+        onOpenLesson={(cId, mId, lId, jumpSec = null) => openCourse(cId, mId, lId, jumpSec)}
       />
     {:else if libraryViewMode === 'atlas'}
       <LociAtlas2D
@@ -1449,7 +1514,17 @@
 
         {#if renderedNotesHtml}
           <div class="card">
-            <h3>Lesson Notes</h3>
+            <div class="pdf-head">
+              <h3>Lesson Notes</h3>
+              <button
+                type="button"
+                class="small"
+                class:secondary={!readingAloud}
+                onclick={toggleReadAloud}
+              >
+                {readingAloud ? '⏹ Stop Reading' : '🔊 Read Aloud'}
+              </button>
+            </div>
             <div class="notes-md" use:delegateNotesClicks>
               {@html renderedNotesHtml}
             </div>

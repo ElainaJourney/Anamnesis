@@ -1,20 +1,75 @@
 <script>
   /**
-   * LibraryInsightsView.svelte — Interactive Tier 1 Library Analysis Inspector.
+   * LibraryInsightsView.svelte — Interactive Tier 1 / Tier 2 Library Analysis Inspector,
+   * Teacher-First Clip Search & On-Demand ONNX Runtime Status Panel.
    *
    * Reads `state/library-analysis.json` (100% offline, deterministic, zero cloud)
-   * and lets learners explore course series, 3-vote level signals, cross-course
-   * lesson matches, prerequisite concept chains, and workbook page guides.
+   * and lets learners search timestamped video clips, explore course series,
+   * 3-vote level signals, cross-course lesson matches, prerequisite chains,
+   * workbook page guides, and manage `org.anamnesis.runtime.onnx`.
    */
+  import { onMount } from 'svelte';
+  import {
+    fetchOnnxRuntimeCore,
+    getOnnxRuntimeStatus,
+    searchTeacherClips
+  } from './api.js';
+
   let {
     analysis = null,
     refreshing = false,
     error = '',
     onRefreshAnalysis = () => {},
-    onOpenLesson = (_courseId, _moduleId, _lessonId) => {}
+    onOpenLesson = (_courseId, _moduleId, _lessonId, _jumpToSec = null) => {}
   } = $props();
 
   let overlapFilter = $state('');
+  let clipQuery = $state('');
+  let clipHits = $state([]);
+  let searchingClips = $state(false);
+  let onnxStatus = $state(null);
+  let fetchingOnnx = $state(false);
+  let onnxErr = $state('');
+
+  onMount(async () => {
+    onnxStatus = await getOnnxRuntimeStatus().catch(() => null);
+  });
+
+  async function handleSearchClips(event) {
+    if (event) event.preventDefault();
+    const q = clipQuery.trim();
+    if (!q) {
+      clipHits = [];
+      return;
+    }
+    searchingClips = true;
+    try {
+      clipHits = (await searchTeacherClips(q, 16)) || [];
+    } catch (_) {
+      clipHits = [];
+    } finally {
+      searchingClips = false;
+    }
+  }
+
+  async function handleFetchOnnx() {
+    fetchingOnnx = true;
+    onnxErr = '';
+    try {
+      onnxStatus = await fetchOnnxRuntimeCore();
+    } catch (err) {
+      onnxErr = String(err || 'Could not download ONNX Runtime.');
+    } finally {
+      fetchingOnnx = false;
+    }
+  }
+
+  function formatSec(sec) {
+    const s = Math.max(0, Math.floor(Number(sec || 0)));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
 
   const filteredOverlaps = $derived.by(() => {
     const list = (analysis && analysis.lessonOverlaps) || [];
@@ -73,6 +128,85 @@
 
   {#if error}
     <div class="card error-strip">{error}</div>
+  {/if}
+
+  <!-- Teacher-First Clip & Workbook Search -->
+  <div class="card">
+    <div class="section-head wrap">
+      <div>
+        <h4>Search Teacher Clips &amp; Workbook Pages</h4>
+        <span class="muted small-text">
+          Jump straight to exact `.vtt` video timestamps, OCR-indexed PDFs, or lesson notes across your library.
+        </span>
+      </div>
+    </div>
+    <form class="clip-search-row" onsubmit={handleSearchClips}>
+      <input
+        type="text"
+        class="clip-search-input"
+        placeholder="Search any concept, phrase, or tool hotkey (e.g. accusative, noun gender, bevel)…"
+        bind:value={clipQuery}
+      />
+      <button type="submit" class="small" disabled={searchingClips}>
+        {searchingClips ? 'Searching…' : 'Search'}
+      </button>
+    </form>
+    {#if clipHits.length > 0}
+      <div class="clip-hits-list">
+        {#each clipHits as hit}
+          <button
+            type="button"
+            class="clip-hit-row"
+            onclick={() => onOpenLesson(hit.courseId, hit.moduleId, hit.lessonId, hit.startSec ?? null)}
+          >
+            <div class="clip-hit-top">
+              <strong>
+                {hit.kind === 'video_clip' ? '🎬' : hit.kind === 'workbook_page' ? '📖' : '📝'}
+                {hit.courseTitle}: {hit.lessonTitle}
+              </strong>
+              <span class="badge ok">
+                {#if hit.kind === 'video_clip' && hit.startSec !== null && hit.startSec !== undefined}
+                  {formatSec(hit.startSec)}
+                {:else if hit.kind === 'workbook_page' && hit.page}
+                  p. {hit.page}
+                {:else}
+                  Note
+                {/if}
+                · {hit.origin}
+              </span>
+            </div>
+            {#if hit.snippet}
+              <div class="muted tiny">{hit.snippet}</div>
+            {/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
+  </div>
+
+  <!-- On-Demand Shared ONNX Runtime Status -->
+  {#if onnxStatus}
+    <div class="card insights-topbar">
+      <div>
+        <h4>Shared ONNX Indexing, OCR &amp; Voice Engine</h4>
+        <p class="muted small-text">
+          {onnxStatus.onnxLibraryReady ? 'Runtime ready' : 'Not yet downloaded (0 MB extra)'} ·
+          <strong>{onnxStatus.cachedEmbeddingsCount}</strong> cached vectors ·
+          <strong>{onnxStatus.pendingPdfOcrCount}</strong> scanned PDF(s) queued for OCR ·
+          <strong>{onnxStatus.pendingVideoSttCount}</strong> uncaptioned video(s) queued for transcripts
+        </p>
+        {#if onnxErr}
+          <p class="error-strip" style="margin:0.35rem 0 0 0;">{onnxErr}</p>
+        {/if}
+      </div>
+      {#if !onnxStatus.onnxLibraryReady}
+        <button type="button" class="small secondary" disabled={fetchingOnnx} onclick={handleFetchOnnx}>
+          {fetchingOnnx ? 'Downloading…' : 'Download ONNX Runtime'}
+        </button>
+      {:else}
+        <span class="badge ok">✓ Ready</span>
+      {/if}
+    </div>
   {/if}
 
   {#if !analysis}
@@ -559,6 +693,57 @@
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
+  }
+
+  .clip-search-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.55rem;
+  }
+
+  .clip-search-input {
+    flex: 1;
+    min-width: 220px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.45rem 0.7rem;
+    font-size: 0.9rem;
+  }
+
+  .clip-hits-list {
+    margin-top: 0.65rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .clip-hit-row {
+    width: 100%;
+    text-align: left;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.55rem 0.75rem;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  .clip-hit-row:hover {
+    border-color: var(--cyan);
+  }
+
+  .clip-hit-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
   }
 
   .page-tag {

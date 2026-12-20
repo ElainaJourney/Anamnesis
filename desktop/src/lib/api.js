@@ -334,6 +334,51 @@ export async function flushFreenetOutboxNow() {
   return invoke('flush_freenet_outbox_now');
 }
 
+export async function fetchFreenetNodeBinary() {
+  if (!isTauriRuntime()) return null;
+  return invoke('fetch_freenet_node_binary');
+}
+
+export async function getOnnxRuntimeStatus() {
+  if (!isTauriRuntime()) {
+    return {
+      pluginInstalled: false,
+      onnxLibraryReady: false,
+      onnxLibraryPath: null,
+      embeddingModelReady: false,
+      piperReady: false,
+      whisperReady: false,
+      ocrModelReady: false,
+      pendingPdfOcrCount: 0,
+      pendingVideoSttCount: 0,
+      cachedEmbeddingsCount: 0,
+      embeddingModelId: null,
+      lastMessage: 'Web preview mode — ONNX status available in desktop app.'
+    };
+  }
+  return invoke('get_onnx_runtime_status');
+}
+
+export async function fetchOnnxRuntimeCore() {
+  if (!isTauriRuntime()) return null;
+  return invoke('fetch_onnx_runtime_core');
+}
+
+export async function searchTeacherClips(query, limit = 16) {
+  if (!isTauriRuntime() || !String(query || '').trim()) return [];
+  return invoke('search_teacher_clips', { query: String(query), limit });
+}
+
+export async function resolveLessonCaptionsPath(courseId, moduleId, lessonId) {
+  if (!isTauriRuntime() || !courseId || !moduleId || !lessonId) return null;
+  return invoke('resolve_lesson_captions_path', { courseId, moduleId, lessonId });
+}
+
+export async function synthesizeReadAloud(text, voiceId = null) {
+  if (!isTauriRuntime() || !String(text || '').trim()) return null;
+  return invoke('synthesize_read_aloud', { text: String(text), voiceId });
+}
+
 // ============================================================================
 // Universal Decimal Classification (UDC — Open CC BY-SA Library Taxonomy)
 // ============================================================================
