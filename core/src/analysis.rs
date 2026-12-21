@@ -6643,11 +6643,14 @@ mod tests {
 
     /// Fresh per-test scratch directory under the OS temp dir.
     fn temp_dir(name: &str) -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "anamnesis_analysis_test_{}_{}_{}",
+            "anamnesis_analysis_test_{}_{}_{}_{}",
             name,
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+            seq
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

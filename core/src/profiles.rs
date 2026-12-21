@@ -480,11 +480,14 @@ mod tests {
     use crate::events::{append_events, compute_course_progress, load_events, EventResult, EventTarget, LearningEvent};
 
     fn temp_dir(name: &str) -> PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "anamnesis_profiles_test_{}_{}_{}",
+            "anamnesis_profiles_test_{}_{}_{}_{}",
             name,
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+            seq
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

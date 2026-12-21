@@ -1213,14 +1213,15 @@ pub fn extract_llama_server_tar_gz(tar_gz_bytes: &[u8], dest_bin_dir: &Path) -> 
         }
     }
 
-    let server_bin = dest_bin_dir.join(if cfg!(windows) {
-        "llama-server.exe"
+    let (primary, fallback) = if cfg!(windows) {
+        ("llama-server.exe", "llama-server")
     } else {
-        "llama-server"
-    });
-    if !server_bin.is_file() {
-        return Err("Downloaded llama.cpp archive did not contain `llama-server`.".to_string());
-    }
+        ("llama-server", "llama-server.exe")
+    };
+    let server_bin = [dest_bin_dir.join(primary), dest_bin_dir.join(fallback)]
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| "Downloaded llama.cpp archive did not contain `llama-server`.".to_string())?;
     post_install_codesign_macos(dest_bin_dir);
     Ok(server_bin)
 }
@@ -1295,14 +1296,15 @@ fn extract_llama_server_zip(zip_bytes: &[u8], dest_bin_dir: &Path) -> Result<Pat
         cur = cur + 46 + name_len + extra_len + comment_len;
     }
 
-    let server_bin = dest_bin_dir.join(if cfg!(windows) {
-        "llama-server.exe"
+    let (primary, fallback) = if cfg!(windows) {
+        ("llama-server.exe", "llama-server")
     } else {
-        "llama-server"
-    });
-    if !server_bin.is_file() {
-        return Err("Downloaded llama.cpp ZIP did not contain `llama-server`.".to_string());
-    }
+        ("llama-server", "llama-server.exe")
+    };
+    let server_bin = [dest_bin_dir.join(primary), dest_bin_dir.join(fallback)]
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| "Downloaded llama.cpp ZIP did not contain `llama-server`.".to_string())?;
     post_install_codesign_macos(dest_bin_dir);
     Ok(server_bin)
 }
@@ -2637,6 +2639,27 @@ mod tests {
             b"FAKE_DYLIB"
         );
         let _ = fs::remove_dir_all(&dir);
+
+        // Also confirm Windows `llama-server.exe` tarballs extract cleanly on every OS.
+        let mut tar_win = Vec::new();
+        append_tar_entry(&mut tar_win, "build/bin/llama-server.exe", b'0', b"FAKE_EXE", "");
+        tar_win.extend(std::iter::repeat_n(0u8, 1024));
+        let mut gz_win = GzEncoder::new(Vec::new(), Compression::default());
+        gz_win.write_all(&tar_win).unwrap();
+        let gz_win_bytes = gz_win.finish().unwrap();
+        let dir_win = std::env::temp_dir().join(format!(
+            "anamnesis_llama_extract_win_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir_win);
+        let bin_win = extract_llama_server_tar_gz(&gz_win_bytes, &dir_win).unwrap();
+        assert!(bin_win.is_file());
+        assert_eq!(
+            bin_win.file_name().and_then(|s| s.to_str()),
+            Some("llama-server.exe")
+        );
+        let _ = fs::remove_dir_all(&dir_win);
     }
 
     #[test]
