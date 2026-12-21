@@ -30,6 +30,7 @@
 
   let {
     initialScope = null, // { udcWing, branchId, deckId, title, gameId }
+    preloadedCards = null,
     practiceVoiceStyle = '',
     onStreakUpdated = () => {},
     onExit = null
@@ -829,17 +830,37 @@
   async function loadAll() {
     loading = true;
     try {
-      const [cat, items] = await Promise.all([
-        getArcadeCatalog().catch(() => null),
-        getArcadeCards({
+      const cat = await getArcadeCatalog().catch(() => null);
+      if (cat && cat.games) catalog = cat;
+
+      if (Array.isArray(preloadedCards) && preloadedCards.length > 0) {
+        const merged = shuffle(preloadedCards);
+        const seen = new Set(merged.map((c) => c.cardKey || c.prompt));
+        if (merged.length < 6) {
+          const extra = await getArcadeCards({
+            udcWing: initialScope?.udcWing || null,
+            branchId: initialScope?.branchId || null,
+            deckId: initialScope?.deckId || null,
+            limit: 18
+          }).catch(() => []);
+          for (const item of shuffle(extra || [])) {
+            const k = item.cardKey || item.prompt;
+            if (!seen.has(k)) {
+              seen.add(k);
+              merged.push(item);
+            }
+          }
+        }
+        pool = merged;
+      } else {
+        const items = await getArcadeCards({
           udcWing: initialScope?.udcWing || null,
           branchId: initialScope?.branchId || null,
           deckId: initialScope?.deckId || null,
           limit: 36
-        }).catch(() => [])
-      ]);
-      if (cat && cat.games) catalog = cat;
-      pool = shuffle(items || []);
+        }).catch(() => []);
+        pool = shuffle(items || []);
+      }
       if (initialScope?.gameId) startGame(initialScope.gameId);
     } finally {
       loading = false;

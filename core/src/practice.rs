@@ -3149,7 +3149,12 @@ fn extract_lesson_concepts_and_line(
     if let Some(md) = md_text {
         for line in md.lines() {
             let trimmed = line.trim();
-            if is_archiver_boilerplate_text(trimmed) {
+            let low_line = trimmed.to_ascii_lowercase();
+            if is_archiver_boilerplate_text(trimmed)
+                || low_line.starts_with("**course:**")
+                || low_line.starts_with("**module:**")
+                || low_line.starts_with("**source:**")
+            {
                 continue;
             }
             if trimmed.starts_with('#') {
@@ -3162,8 +3167,14 @@ fn extract_lesson_concepts_and_line(
                 let Some(end) = after.find("**") else {
                     break;
                 };
-                let inside = &after[..end];
-                push_term(inside, &mut concepts, &mut seen);
+                let inside = after[..end].trim();
+                let inside_key = inside.trim_end_matches(':').to_ascii_lowercase();
+                if !matches!(
+                    inside_key.as_str(),
+                    "mp4" | "wistia" | "hls" | "dash" | "embed" | "course" | "module" | "source"
+                ) {
+                    push_term(inside, &mut concepts, &mut seen);
+                }
                 rest = &after[end + 2..];
             }
         }

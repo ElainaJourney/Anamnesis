@@ -1,6 +1,6 @@
 [package]
 name = "anamnesis-desktop"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Anamnesis unified offline-first desktop & mobile client (Tauri v2 + Svelte 5)."
 license = "AGPL-3.0-or-later"

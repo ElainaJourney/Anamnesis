@@ -142,6 +142,13 @@
     });
   }
 
+  async function injectKhanAcademyAdapter(tabId) {
+    await ext.scripting.executeScript({
+      target: { tabId: tabId },
+      files: ['/lib/spec.js', '/lib/html-to-md.js', '/adapters/khan-academy.js']
+    });
+  }
+
   async function savePartialSettings(patch) {
     const current = await Spec.getSettings();
     const merged = Object.assign({}, current, patch);
@@ -335,6 +342,30 @@
       return;
     }
 
+    // Case A2: Khan Academy course / video / article / exercise / CS challenge
+    if (Spec.isKhanAcademyUrl && Spec.isKhanAcademyUrl(activeTab.url)) {
+      try {
+        await injectKhanAcademyAdapter(activeTab.id);
+        const res = await sendTabMessage(activeTab.id, { type: 'KHAN_INSPECT' });
+        if (res && res.ok && res.info) {
+          platformLabel.textContent = res.info.title || 'Khan Academy Lesson';
+          urlLabel.textContent = 'Khan Academy Ready (CC BY-NC-SA 4.0)';
+          badges.appendChild(makeBadge('Khan Academy', 'ok'));
+          if (res.info.isVideo) badges.appendChild(makeBadge('Kolibri Offline Video', 'ok'));
+          if (res.info.isExercise) badges.appendChild(makeBadge('Perseus Exercises', 'ok'));
+          if (res.info.isChallenge || res.hasChallenge) badges.appendChild(makeBadge('Coding Challenge', 'ok'));
+          if (res.hasTranscript) badges.appendChild(makeBadge('Transcript', 'ok'));
+          $('thinkific-actions').classList.remove('hidden');
+          return;
+        }
+      } catch (err) {
+        platformLabel.textContent = 'Could Not Inspect Khan Academy Page';
+        urlLabel.textContent = err ? err.message : String(err);
+        $('unsupported-actions').classList.remove('hidden');
+        return;
+      }
+    }
+
     // Case B: Any http/https course page (inject Thinkific adapter via activeTab)
     try {
       await injectThinkificAdapter(activeTab.id);
@@ -466,8 +497,9 @@
         if (useAutoSubmit) {
           await resetAutoSubmitToggleAfterExport();
         }
+        const isKhan = Boolean(Spec.isKhanAcademyUrl && Spec.isKhanAcademyUrl(activeTab.url));
         const res = await sendTabMessage(activeTab.id, {
-          type: 'THINKIFIC_ARCHIVE_LESSON',
+          type: isKhan ? 'KHAN_ARCHIVE_LESSON' : 'THINKIFIC_ARCHIVE_LESSON',
           options: {
             writeToDisk: true,
             downloadVideos: settings.downloadVideosAutomatically,
@@ -526,8 +558,9 @@
         if (useAutoSubmit) {
           await resetAutoSubmitToggleAfterExport();
         }
+        const isKhan = Boolean(Spec.isKhanAcademyUrl && Spec.isKhanAcademyUrl(activeTab.url));
         const res = await sendTabMessage(activeTab.id, {
-          type: 'THINKIFIC_SCAN_FULL_COURSE',
+          type: isKhan ? 'KHAN_SCAN_FULL_COURSE' : 'THINKIFIC_SCAN_FULL_COURSE',
           options: {
             writeToDisk: true,
             downloadVideos: settings.downloadVideosAutomatically,
@@ -562,7 +595,8 @@
       setThinkificButtonsDisabled(true);
       showToast('page-toast', 'Saving course outline (course.json)...');
       try {
-        const res = await sendTabMessage(activeTab.id, { type: 'THINKIFIC_SCAN_SYLLABUS' });
+        const isKhan = Boolean(Spec.isKhanAcademyUrl && Spec.isKhanAcademyUrl(activeTab.url));
+        const res = await sendTabMessage(activeTab.id, { type: isKhan ? 'KHAN_SCAN_SYLLABUS' : 'THINKIFIC_SCAN_SYLLABUS' });
         if (res && res.ok) {
           showToast(
             'page-toast',

@@ -666,8 +666,8 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "tsv",
             &["german", "deutsch", "goethe", "vocabulary", "articles", "grammar"],
             true,
-            Some("codeberg:patrizia/anki_german_a1_vocab|patsytau/anki_german_a1_vocab"),
-            Some("wordlist"),
+            Some("codeberg:patrizia/anki_german_a1_vocab|patsytau/anki_german_a1_vocab|darigovresearch/Universal-Foreign-Language-Flashcards"),
+            Some("deu"),
             "Open CC-BY-SA-4.0 Goethe A1 vocabulary list maintained on Codeberg.",
         ),
         mk(
@@ -683,9 +683,9 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "apkg",
             &["german", "deutsch", "frequency", "vocabulary", "gender"],
             true,
-            Some("Vuizur/tatoeba-to-anki|wanderingstan/dewiktionary"),
+            Some("darigovresearch/Universal-Foreign-Language-Flashcards|Vuizur/tatoeba-to-anki|codeberg:patrizia/anki_german_a1_vocab|patsytau/anki_german_a1_vocab"),
             Some("deu"),
-            "Open Tatoeba/Wiktionary-backed beginner German deck.",
+            "Open Tatoeba/COERLL-backed beginner German deck.",
         ),
         mk(
             "spanish-top-1000",
@@ -810,7 +810,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
         mk(
             "german-goethe-a2",
             "German A2 Everyday Sentences & Core Vocabulary",
-            "Everyday A2 conversational German sentences and vocabulary from Tatoeba & Wiktionary.",
+            "Everyday A2 conversational German sentences and vocabulary from Tatoeba & COERLL.",
             "811.112.2",
             Some("de"),
             Some("A2"),
@@ -820,9 +820,9 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "apkg",
             &["german", "deutsch", "a2", "sentences", "vocabulary", "everyday"],
             true,
-            Some("Vuizur/tatoeba-to-anki|wanderingstan/dewiktionary"),
+            Some("Vuizur/tatoeba-to-anki|darigovresearch/Universal-Foreign-Language-Flashcards"),
             Some("deu"),
-            "Open Tatoeba/Wiktionary-backed A2 German progression deck.",
+            "Open Tatoeba/COERLL-backed A2 German progression deck.",
         ),
         mk(
             "german-b1-intermediate",
@@ -837,7 +837,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "apkg",
             &["german", "deutsch", "b1", "intermediate", "phrases", "clauses"],
             true,
-            Some("Vuizur/tatoeba-to-anki"),
+            Some("Vuizur/tatoeba-to-anki|darigovresearch/Universal-Foreign-Language-Flashcards"),
             Some("deu"),
             "Open Tatoeba-backed B1 German intermediate sentence deck.",
         ),
@@ -994,7 +994,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "zip",
             &["mythology", "comparative", "traditions", "folklore"],
             true,
-            Some("anki-geo/ultimate-geography"),
+            None,
             Some("mythology"),
             "Human-authored comparative world traditions reference deck (Wing 2 only).",
         ),
@@ -1012,7 +1012,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "json",
             &["economics", "political-economy", "macroeconomics", "public-goods"],
             true,
-            Some("XYQuadrat/eth-anki"),
+            None,
             Some("oekonomie"),
             "MIT-licensed ETH Zurich CrowdAnki economics deck.",
         ),
@@ -1029,7 +1029,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "json",
             &["ecology", "economics", "sustainability", "commons", "resources", "rbe"],
             true,
-            Some("XYQuadrat/eth-anki"),
+            None,
             Some("umwelt"),
             "Open MIT-licensed ecological & resource-systems CrowdAnki deck.",
         ),
@@ -1046,7 +1046,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "json",
             &["law", "civics", "human-rights", "governance", "public"],
             true,
-            Some("XYQuadrat/eth-anki"),
+            None,
             Some("recht"),
             "Open MIT-licensed law & civics CrowdAnki deck.",
         ),
@@ -1149,7 +1149,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "json",
             &["ecology", "environment", "ecosystems", "climate", "biology"],
             true,
-            Some("XYQuadrat/eth-anki"),
+            None,
             Some("oekologie"),
             "MIT-licensed ETH Zurich CrowdAnki ecology & biosphere deck.",
         ),
@@ -1201,7 +1201,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "json",
             &["cooking", "culinary", "baking", "food", "nutrition"],
             true,
-            Some("AnubisNekhet/AnkiDecks"),
+            None,
             Some("food"),
             "Open CrowdAnki culinary fundamentals deck.",
         ),
@@ -1219,7 +1219,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "json",
             &["music", "music-theory", "intervals", "chords", "scales"],
             true,
-            Some("AnubisNekhet/AnkiDecks"),
+            None,
             Some("music"),
             "Open CrowdAnki music theory & interval recognition deck.",
         ),
@@ -1236,7 +1236,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "json",
             &["cinema", "film", "filmmaking", "camera", "lighting", "photography"],
             true,
-            Some("XYQuadrat/eth-anki"),
+            None,
             Some("camera"),
             "Open CrowdAnki cinematography & optics foundations deck.",
         ),
@@ -1253,7 +1253,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "json",
             &["chess", "tactics", "endgames", "strategy", "games"],
             true,
-            Some("AnubisNekhet/AnkiDecks"),
+            None,
             Some("chess"),
             "Open CrowdAnki chess tactics & pattern training deck.",
         ),
@@ -1271,7 +1271,7 @@ pub fn open_deck_catalog() -> Vec<CatalogDeckEntry> {
             "json",
             &["history", "world-history", "civilizations", "social-history", "culture"],
             true,
-            Some("AnubisNekhet/AnkiDecks"),
+            Some("omarkohl/ultimate-history"),
             Some("history"),
             "Open CrowdAnki world & social history overview deck.",
         ),
@@ -1526,6 +1526,231 @@ pub fn recommend_beginner_decks_for_udc(
     matches.into_iter().map(|(_, e)| e).collect()
 }
 
+fn is_bengali_or_indic(ch: char) -> bool {
+    matches!(ch, '\u{0900}'..='\u{0DFF}')
+}
+
+fn is_arabic_or_hebrew(ch: char) -> bool {
+    matches!(ch, '\u{0590}'..='\u{06FF}')
+}
+
+fn is_cyrillic(ch: char) -> bool {
+    matches!(ch, '\u{0400}'..='\u{04FF}')
+}
+
+fn is_sea_script(ch: char) -> bool {
+    matches!(ch, '\u{0E00}'..='\u{109F}')
+}
+
+fn is_hangul(ch: char) -> bool {
+    matches!(ch, '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}')
+}
+
+fn is_cjk_or_kana(ch: char) -> bool {
+    matches!(ch, '\u{3040}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}')
+}
+
+fn is_foreign_non_latin_script(ch: char) -> bool {
+    is_bengali_or_indic(ch)
+        || is_arabic_or_hebrew(ch)
+        || is_cyrillic(ch)
+        || is_sea_script(ch)
+        || is_hangul(ch)
+        || is_cjk_or_kana(ch)
+}
+
+/// Validate that a language deck's actual card text matches the script of its declared
+/// `language_iso` / `udc_code` (for example, catching Bengali Tatoeba cards saved under German).
+pub fn deck_matches_expected_script(deck: &FlashcardDeck) -> bool {
+    let udc = deck.udc_code.as_deref().unwrap_or("");
+    let iso_owned = deck
+        .language_iso
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .or_else(|| {
+            crate::lang_pack::language_iso_for_udc(udc).map(|s| s.to_ascii_lowercase())
+        });
+    let Some(iso) = iso_owned.as_deref() else {
+        return true;
+    };
+    if !udc.is_empty() && !udc.starts_with("811.") {
+        return true;
+    }
+
+    let sample: Vec<&DeckCard> = deck
+        .cards
+        .iter()
+        .filter(|c| !c.front.trim().is_empty())
+        .take(40)
+        .collect();
+    if sample.is_empty() {
+        return true;
+    }
+    let total = sample.len();
+    let mismatch_limit = (total * 15).div_ceil(100).max(1);
+
+    match iso {
+        "de" | "es" | "fr" | "it" | "pt" | "nl" | "sv" | "pl" | "en" => {
+            let bad = sample
+                .iter()
+                .filter(|c| {
+                    c.front.chars().any(is_foreign_non_latin_script)
+                        || c.back.chars().any(is_foreign_non_latin_script)
+                })
+                .count();
+            bad < mismatch_limit
+        }
+        "ru" => {
+            let has_expected = sample
+                .iter()
+                .filter(|c| c.front.chars().any(is_cyrillic) || c.back.chars().any(is_cyrillic))
+                .count();
+            let has_wrong = sample
+                .iter()
+                .filter(|c| {
+                    c.front.chars().any(|ch| {
+                        is_bengali_or_indic(ch)
+                            || is_arabic_or_hebrew(ch)
+                            || is_sea_script(ch)
+                            || is_hangul(ch)
+                            || is_cjk_or_kana(ch)
+                    })
+                })
+                .count();
+            has_wrong < mismatch_limit && (total < 15 || has_expected >= mismatch_limit)
+        }
+        "ar" => {
+            let has_expected = sample
+                .iter()
+                .filter(|c| {
+                    c.front.chars().any(is_arabic_or_hebrew)
+                        || c.back.chars().any(is_arabic_or_hebrew)
+                })
+                .count();
+            let has_wrong = sample
+                .iter()
+                .filter(|c| {
+                    c.front.chars().any(|ch| {
+                        is_bengali_or_indic(ch)
+                            || is_cyrillic(ch)
+                            || is_sea_script(ch)
+                            || is_hangul(ch)
+                            || is_cjk_or_kana(ch)
+                    })
+                })
+                .count();
+            has_wrong < mismatch_limit && (total < 15 || has_expected >= mismatch_limit)
+        }
+        "ko" => {
+            let has_expected = sample
+                .iter()
+                .filter(|c| c.front.chars().any(is_hangul) || c.back.chars().any(is_hangul))
+                .count();
+            let has_wrong = sample
+                .iter()
+                .filter(|c| {
+                    c.front.chars().any(|ch| {
+                        is_bengali_or_indic(ch)
+                            || is_arabic_or_hebrew(ch)
+                            || is_cyrillic(ch)
+                            || is_sea_script(ch)
+                    })
+                })
+                .count();
+            has_wrong < mismatch_limit && (total < 15 || has_expected >= mismatch_limit)
+        }
+        "zh" => {
+            let has_expected = sample
+                .iter()
+                .filter(|c| c.front.chars().any(is_cjk_or_kana) || c.back.chars().any(is_cjk_or_kana))
+                .count();
+            let has_wrong = sample
+                .iter()
+                .filter(|c| {
+                    c.front.chars().any(|ch| {
+                        is_bengali_or_indic(ch)
+                            || is_arabic_or_hebrew(ch)
+                            || is_cyrillic(ch)
+                            || is_sea_script(ch)
+                            || is_hangul(ch)
+                    })
+                })
+                .count();
+            has_wrong < mismatch_limit && (total < 15 || has_expected >= mismatch_limit)
+        }
+        "ja" => {
+            let has_expected = sample
+                .iter()
+                .filter(|c| c.front.chars().any(is_cjk_or_kana) || c.back.chars().any(is_cjk_or_kana))
+                .count();
+            let has_wrong = sample
+                .iter()
+                .filter(|c| {
+                    c.front.chars().any(|ch| {
+                        is_bengali_or_indic(ch)
+                            || is_arabic_or_hebrew(ch)
+                            || is_cyrillic(ch)
+                            || is_sea_script(ch)
+                            || is_hangul(ch)
+                    })
+                })
+                .count();
+            has_wrong < mismatch_limit && (total < 15 || has_expected >= mismatch_limit)
+        }
+        _ => true,
+    }
+}
+
+fn quarantine_mismatched_deck_files(
+    deck_root: &Path,
+    archive_root: &Path,
+    user_state_root: &Path,
+    deck: &FlashcardDeck,
+) {
+    let deck_json = deck_root.join("decks").join(format!("{}.json", deck.id));
+    let _ = fs::remove_file(&deck_json);
+    let media_dir = deck_root.join("decks").join(&deck.id);
+    if media_dir.is_dir() {
+        let _ = fs::remove_dir_all(&media_dir);
+    }
+
+    let mut slugs: Vec<String> = vec![deck.id.to_lowercase()];
+    let title_slug = crate::decks::slugify(&deck.title);
+    if !title_slug.is_empty() && !slugs.contains(&title_slug) {
+        slugs.push(title_slug);
+    }
+    for cat in open_deck_catalog() {
+        if cat.title.eq_ignore_ascii_case(&deck.title) || cat.id.eq_ignore_ascii_case(&deck.id) {
+            let cat_slug = cat.id.to_lowercase();
+            if !slugs.contains(&cat_slug) {
+                slugs.push(cat_slug);
+            }
+        }
+    }
+
+    for root in [archive_root, user_state_root] {
+        for sub in [root.join("packs").join("decks"), root.join("p2p-packs")] {
+            let Ok(entries) = fs::read_dir(&sub) else {
+                continue;
+            };
+            for ent in entries.flatten() {
+                let path = ent.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let fname = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if slugs.iter().any(|sl| !sl.is_empty() && fname.contains(sl.as_str())) {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn load_all_decks(archive_root: &Path, user_state_root: &Path) -> Vec<(FlashcardDeck, bool)> {
     // Returns (deck, from_user_state_root)
     let mut seen = HashSet::new();
@@ -1537,6 +1762,10 @@ pub(crate) fn load_all_decks(archive_root: &Path, user_state_root: &Path) -> Vec
     for (root, is_user) in roots {
         if let Ok(decks) = list_decks(root) {
             for d in decks {
+                if !deck_matches_expected_script(&d) {
+                    quarantine_mismatched_deck_files(root, archive_root, user_state_root, &d);
+                    continue;
+                }
                 if seen.insert(d.id.clone()) {
                     out.push((d, is_user));
                 }
@@ -3245,6 +3474,7 @@ pub fn build_expedition_session(
                                 break 'outer;
                             }
                             if q.question_type == "context"
+                                || q.question_type.eq_ignore_ascii_case("order")
                                 || q.correct.is_empty()
                                 || crate::analysis::is_course_chatter_sentence(&q.question)
                             {
@@ -3391,6 +3621,1114 @@ pub fn build_expedition_session(
         session_id: format!("exp-{}", Utc::now().timestamp_millis()),
         branch_title,
         udc_wing: req.udc_wing.clone(),
+        anki_step_count,
+        gap_fill_step_count,
+        steps,
+    }
+}
+
+fn is_archiver_metadata_heading(heading_low: &str) -> bool {
+    heading_low.contains("captured media")
+        || heading_low.contains("media streams")
+        || heading_low.contains("lesson quizzes")
+        || heading_low.contains("linked quiz")
+        || heading_low.contains("archived quiz")
+        || heading_low.contains("resources")
+        || heading_low.contains("attachments")
+        || heading_low.contains("downloads")
+        || heading_low.contains("video transcript")
+        || heading_low.contains("transcript")
+        || heading_low.contains("license")
+        || heading_low.contains("attribution")
+        || heading_low == "source"
+}
+
+fn contains_stream_or_url_noise(raw: &str) -> bool {
+    let low = raw.to_ascii_lowercase();
+    low.contains("http://")
+        || low.contains("https://")
+        || low.contains("www.")
+        || low.contains("](")
+        || low.contains("wistia")
+        || low.contains("vimeo")
+        || low.contains("youtube")
+        || low.contains("cloudfront")
+        || low.contains("deliveries/")
+        || low.contains("iframe")
+        || low.contains(".bin")
+        || low.contains(".m3u8")
+        || low.contains(".mpd")
+        || low.contains(".mp4")
+        || low.contains(".mp3")
+        || low.contains(".m4a")
+        || low.contains(".pdf")
+        || low.contains(".vtt")
+        || low.contains(".json")
+        || low.contains(".html")
+        || low.contains("attachments/")
+        || low.contains("quiz_")
+        || low.contains("[drm-protected]")
+}
+
+fn is_valid_pedagogical_term_def(term: &str, def: &str) -> bool {
+    let t = term.trim();
+    let d = def.trim();
+    let t_len = t.chars().count();
+    let d_len = d.chars().count();
+    if !(2..=48).contains(&t_len)
+        || !(4..=130).contains(&d_len)
+        || t.eq_ignore_ascii_case(d)
+        || !t.chars().any(char::is_alphabetic)
+        || !d.chars().any(char::is_alphabetic)
+    {
+        return false;
+    }
+    if crate::practice::is_archiver_boilerplate_text(t)
+        || crate::practice::is_archiver_boilerplate_text(d)
+        || contains_stream_or_url_noise(t)
+        || contains_stream_or_url_noise(d)
+    {
+        return false;
+    }
+    let t_low = t.to_ascii_lowercase();
+    !matches!(
+        t_low.as_str(),
+        "course" | "module" | "source" | "mp4" | "hls" | "dash" | "wistia" | "embed"
+            | "video" | "audio" | "pdf" | "download" | "link" | "url" | "answer"
+            | "teacher notes"
+    )
+}
+
+/// Strip licensing/attribution boilerplate, header metadata, and archiver-generated sections
+/// (such as `## Captured Media Streams`, `## Lesson Quizzes`, `## Resources`, and
+/// `## Video Transcript`) from `lesson.md` before mining concepts, definitions, or summaries.
+fn strip_lesson_boilerplate(raw_md: &str) -> String {
+    let mut skip_section = false;
+    let mut kept = Vec::new();
+    for line in raw_md.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            let heading = trimmed.trim_start_matches('#').trim().to_ascii_lowercase();
+            skip_section = is_archiver_metadata_heading(&heading);
+            if skip_section {
+                continue;
+            }
+            kept.push(line);
+            continue;
+        }
+        if skip_section {
+            continue;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if low.starts_with("**course:**")
+            || low.starts_with("**module:**")
+            || low.starts_with("**source:**")
+            || low.starts_with("**unit ")
+            || low.starts_with("course:")
+            || low.starts_with("module:")
+            || low.starts_with("source:")
+            || low.starts_with("interactive thinkific quiz archived below")
+            || low.contains("fast.wistia.")
+            || low.contains("embed-ssl.wistia.")
+            || low.contains("[drm-protected]")
+            || low.contains("quiz_0")
+            || low.contains("quiz.json")
+            || low.contains("quiz.html")
+            || low.contains("download lesson media")
+            || low.contains("download interactive lab")
+            || low.contains("download pdf workbook")
+            || low.contains("sourced from [")
+            || low.contains("independent open-source player")
+            || low.contains("cc by-nc-sa")
+            || low.contains("cc-by-nc-sa")
+            || low.contains("cc by-sa")
+            || low.contains("cc by 4.0")
+            || low.contains("available for free at www.khanacademy.org")
+            || low.contains("openstax.org")
+            || low.contains("open subject roadmap")
+        {
+            continue;
+        }
+        if (low.contains("http://") || low.contains("https://"))
+            && (low.starts_with("- ")
+                || low.starts_with("* ")
+                || low.contains("source")
+                || low.contains("embed")
+                || low.contains("stream")
+                || low.contains("deliveries/")
+                || low.contains(".bin"))
+        {
+            continue;
+        }
+        kept.push(line);
+    }
+    kept.join("\n")
+}
+
+/// Extract clean transcript sentences from an embedded `## Video Transcript` section in `lesson.md`
+/// when no standalone `.vtt` file exists on disk.
+fn extract_md_transcript_sentences(raw_md: &str) -> Vec<String> {
+    let mut in_transcript = false;
+    let mut block_lines = Vec::new();
+    for line in raw_md.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            let heading = trimmed.trim_start_matches('#').trim().to_ascii_lowercase();
+            in_transcript = heading.contains("transcript");
+            continue;
+        }
+        if in_transcript && !trimmed.is_empty() {
+            block_lines.push(trimmed);
+        }
+    }
+    if block_lines.is_empty() {
+        return Vec::new();
+    }
+    let joined = block_lines.join(" ");
+    let mut out = Vec::new();
+    for part in joined.split(['.', '!', '?']) {
+        let clean = part.trim();
+        let wc = word_count(clean);
+        if (5..=22).contains(&wc)
+            && !contains_stream_or_url_noise(clean)
+            && !crate::analysis::is_course_chatter_sentence(clean)
+            && !crate::practice::is_archiver_boilerplate_text(clean)
+            && !out.contains(&clean.to_string())
+        {
+            out.push(clean.to_string());
+        }
+        if out.len() >= 24 {
+            break;
+        }
+    }
+    out
+}
+
+fn lesson_inline_meta_word(tok: &str) -> bool {
+    matches!(
+        tok,
+        "welcome" | "video" | "videos" | "lesson" | "lessons" | "click" | "below"
+            | "worksheet" | "download" | "today" | "watching"
+    )
+}
+
+fn looks_like_english_explanation(phrase: &str) -> bool {
+    let en_markers = [
+        "the", "this", "that", "with", "from", "what", "when", "where", "which", "have", "will",
+        "your", "about", "there", "their", "going", "every", "into", "sentence", "german",
+        "english",
+    ];
+    phrase
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| en_markers.contains(&w.to_ascii_lowercase().as_str()))
+}
+
+fn lesson_inline_stopwords(tok: &str) -> bool {
+    matches!(
+        tok,
+        "the" | "and" | "for" | "with" | "from" | "into" | "that" | "this" | "your" | "their"
+            | "about" | "how" | "why" | "what" | "when" | "where" | "which" | "using" | "unit"
+            | "lesson" | "module" | "chapter" | "course" | "intro" | "introduction" | "basics"
+            | "overview" | "part" | "notes" | "study" | "learn" | "learning" | "practice"
+            | "review" | "key" | "concepts" | "khan" | "academy" | "mit" | "ocw" | "openstax"
+            | "phet" | "coerll" | "pdf" | "video" | "audio" | "guide" | "example" | "examples"
+    )
+}
+
+fn extract_inline_tokens(raw: &str) -> HashSet<String> {
+    raw.split(|c: char| !c.is_alphanumeric())
+        .map(|s| s.to_lowercase())
+        .filter(|s| s.chars().count() >= 3 && !lesson_inline_stopwords(s))
+        .collect()
+}
+
+fn replace_word_case_insensitive(sentence: &str, target: &str) -> Option<String> {
+    let s_low = sentence.to_lowercase();
+    let t_low = target.to_lowercase();
+    if t_low.chars().count() < 3 {
+        return None;
+    }
+    let idx = s_low.find(&t_low)?;
+    let before_ok = idx == 0
+        || !sentence[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric);
+    let end = idx + t_low.len();
+    if end > sentence.len() {
+        return None;
+    }
+    let after_ok = end == sentence.len()
+        || !sentence[end..]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphanumeric);
+    if !before_ok || !after_ok {
+        return None;
+    }
+    Some(format!("{}_______{}", &sentence[..idx], &sentence[end..]))
+}
+
+/// Extract clean key concepts & summary paragraph from stripped `lesson.md`.
+fn parse_lesson_md_summary_and_concepts(cleaned_md: &str) -> (String, Vec<String>, Vec<(String, String)>) {
+    let mut in_concepts = false;
+    let mut summary_lines = Vec::new();
+    let mut concepts = Vec::new();
+    let mut def_pairs: Vec<(String, String)> = Vec::new();
+    let mut seen_terms: HashSet<String> = HashSet::new();
+    let mut seen_defs: HashSet<String> = HashSet::new();
+
+    for raw_line in cleaned_md.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('#') {
+            in_concepts = line.to_ascii_lowercase().contains("key concepts");
+            continue;
+        }
+        if line.starts_with("**Unit ") {
+            continue;
+        }
+        if line.starts_with('|') && !line.contains("---") {
+            let cols: Vec<&str> = line
+                .trim_matches('|')
+                .split('|')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .collect();
+            if cols.len() >= 2
+                && !cols[0].eq_ignore_ascii_case("term")
+                && !cols[0].eq_ignore_ascii_case("concept")
+            {
+                let term = cols[0].replace("**", "").trim().to_string();
+                let def = cols[1].replace("**", "").trim().to_string();
+                if is_valid_pedagogical_term_def(&term, &def)
+                    && seen_terms.insert(term.to_ascii_lowercase())
+                    && seen_defs.insert(def.to_ascii_lowercase())
+                {
+                    def_pairs.push((term, def));
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            let r = rest.trim();
+            if in_concepts {
+                let c_clean = r.replace("**", "").trim().to_string();
+                if !c_clean.is_empty()
+                    && c_clean.len() <= 60
+                    && !contains_stream_or_url_noise(&c_clean)
+                    && !crate::practice::is_archiver_boilerplate_text(&c_clean)
+                {
+                    concepts.push(c_clean);
+                }
+                continue;
+            }
+            // Extract `- **Term** — definition` or `- **Term**: definition`
+            if let Some(after_bold) = r.strip_prefix("**") {
+                if let Some((term, tail)) = after_bold.split_once("**") {
+                    let t_clean = term.trim().trim_end_matches(':').trim().to_string();
+                    let d_clean = tail
+                        .trim()
+                        .trim_start_matches([':', '—', '–', '-'])
+                        .trim()
+                        .to_string();
+                    if is_valid_pedagogical_term_def(&t_clean, &d_clean)
+                        && seen_terms.insert(t_clean.to_ascii_lowercase())
+                        && seen_defs.insert(d_clean.to_ascii_lowercase())
+                    {
+                        def_pairs.push((t_clean, d_clean));
+                        continue;
+                    }
+                }
+            }
+            continue;
+        }
+        if !line.starts_with('>')
+            && !contains_stream_or_url_noise(line)
+            && !crate::practice::is_archiver_boilerplate_text(line)
+            && !crate::analysis::is_course_chatter_sentence(line)
+        {
+            summary_lines.push(line.replace("**", "").to_string());
+        }
+    }
+
+    (summary_lines.join(" "), concepts, def_pairs)
+}
+
+fn course_max_cefr_rank(archive_root: &Path, course: &CourseManifest) -> Option<i32> {
+    let mut best: Option<i32> = None;
+    if let Some(analysis) = crate::analysis::load_library_analysis(archive_root) {
+        if let Some(ac) = analysis.courses.iter().find(|c| c.course_id == course.id) {
+            best = cefr_rank(ac.cefr_level.as_deref())
+                .or_else(|| cefr_rank(ac.inferred_level.as_deref()));
+            if ac.is_primer && best.is_none_or(|r| r > 1) {
+                best = Some(1);
+            }
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    let t_low = format!(" {} ", course.title.to_ascii_lowercase());
+    let has_a2 = t_low.contains(" a2 ") || t_low.contains("-a2") || t_low.contains("_a2");
+    let has_b1 = t_low.contains(" b1 ") || t_low.contains("-b1") || t_low.contains("_b1");
+    let has_b2 = t_low.contains(" b2 ") || t_low.contains("-b2") || t_low.contains("_b2");
+    let has_c1 = t_low.contains(" c1 ") || t_low.contains("-c1") || t_low.contains("_c1");
+    if has_c1 {
+        return Some(5);
+    }
+    if has_b2 {
+        return Some(4);
+    }
+    if has_b1 {
+        return Some(3);
+    }
+    if has_a2 {
+        return Some(2);
+    }
+    if t_low.contains("foundations")
+        || t_low.contains("unlocking")
+        || t_low.contains("primer")
+        || t_low.contains("intro")
+        || t_low.contains("beginner")
+        || t_low.contains(" a1 ")
+        || t_low.contains("-a1")
+        || t_low.contains("_a1")
+    {
+        return Some(1);
+    }
+    None
+}
+
+fn deck_cefr_rank(deck: &FlashcardDeck) -> Option<i32> {
+    for cat in open_deck_catalog() {
+        if cat.id.eq_ignore_ascii_case(&deck.id) || cat.title.eq_ignore_ascii_case(&deck.title) {
+            if let Some(r) = cefr_rank(cat.level.as_deref()) {
+                return Some(r);
+            }
+        }
+    }
+    for tok in deck
+        .title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(r) = cefr_rank(Some(tok)) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+fn language_match_stopword(tok: &str) -> bool {
+    matches!(
+        tok,
+        "german" | "deutsch" | "english" | "spanish" | "french" | "italian" | "portuguese"
+            | "dutch" | "russian" | "arabic" | "korean" | "chinese" | "mandarin" | "japanese"
+            | "language" | "languages" | "grammar" | "vocabulary" | "vocab" | "sentence"
+            | "sentences" | "word" | "words" | "noun" | "nouns" | "verb" | "verbs"
+            | "adjective" | "adjectives" | "adverb" | "adverbs" | "gender" | "genders"
+            | "article" | "articles" | "case" | "cases" | "tense" | "tenses" | "time"
+            | "good" | "make" | "first" | "everyday" | "core" | "phrases" | "phrase"
+            | "common" | "basic" | "basics" | "meaning" | "meanings" | "used" | "using"
+            | "there" | "their" | "what" | "when" | "where" | "which" | "with" | "from"
+            | "conj" | "postp" | "prep" | "pron" | "physics" | "general"
+    )
+}
+
+fn extract_inline_tokens_filtered(raw: &str, exclude_lang_meta: bool) -> HashSet<String> {
+    raw.split(|c: char| !c.is_alphanumeric())
+        .map(|s| s.to_lowercase())
+        .filter(|s| {
+            s.chars().count() >= 3
+                && !lesson_inline_stopwords(s)
+                && (!exclude_lang_meta || !language_match_stopword(s))
+        })
+        .collect()
+}
+
+/// Build an inline, lesson-scoped `ExpeditionSession` rendered directly underneath
+/// a course lesson so every lesson delivers: Learn Info → Do Activities → Next Lesson.
+///
+/// Strict Human-First Ethos:
+/// - 100% derived from real archived content (`lesson.md`, `.vtt` transcripts, `course.json`
+///   syllabus summaries, and installed user/open Anki decks).
+/// - Zero licensing/download boilerplate and zero invented factual claims.
+pub fn build_lesson_inline_activities(
+    archive_root: &Path,
+    user_state_root: &Path,
+    course_id: &str,
+    module_id: &str,
+    lesson_id: &str,
+    speech_enabled: bool,
+    max_steps: usize,
+) -> ExpeditionSession {
+    let cap = max_steps.clamp(3, 8);
+    let empty = ExpeditionSession {
+        session_id: format!("lesson-{course_id}-{module_id}-{lesson_id}"),
+        branch_title: "Lesson Practice".to_string(),
+        udc_wing: None,
+        anki_step_count: 0,
+        gap_fill_step_count: 0,
+        steps: Vec::new(),
+    };
+
+    let Ok(course) = crate::spec::load_course(archive_root, course_id) else {
+        return empty;
+    };
+    let Some(module) = course.modules.iter().find(|m| m.id == module_id) else {
+        return empty;
+    };
+    let Some(lesson) = module.lessons.iter().find(|l| l.id == lesson_id) else {
+        return empty;
+    };
+
+    let udc_code = list_course_summaries(archive_root)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|s| s.id == course_id)
+        .and_then(|s| s.classification.map(|c| c.code))
+        .or_else(|| course.classification.as_ref().map(|c| c.code.clone()))
+        .unwrap_or_else(|| "001".to_string());
+    let udc_wing = udc_code.chars().next().map(|c| c.to_string());
+    let lang_iso = crate::lang_pack::language_iso_for_udc(&udc_code)
+        .unwrap_or("en")
+        .to_string();
+
+    let lesson_dir = archive_root
+        .join("courses")
+        .join(course_id)
+        .join(module_id)
+        .join(lesson_id);
+
+    let raw_md = read_lesson_markdown(archive_root, course_id, module_id, lesson_id)
+        .unwrap_or_default();
+    let cleaned_md = strip_lesson_boilerplate(&raw_md);
+    let (md_summary, mut md_concepts, md_defs) = parse_lesson_md_summary_and_concepts(&cleaned_md);
+
+    // Collect lesson-local `.vtt` cues (captions.vtt, video.vtt, or any `.vtt` in lesson folder).
+    let mut vtt_sentences: Vec<String> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&lesson_dir) {
+        let mut vtt_paths: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("vtt"))
+            })
+            .collect();
+        vtt_paths.sort();
+        if let Some(vp) = vtt_paths.first() {
+            if let Ok(raw_vtt) = fs::read_to_string(vp) {
+                let cues = crate::vtt::parse_vtt_cues(&raw_vtt);
+                for cue in cues {
+                    let clean = cue.text.replace('\n', " ").trim().to_string();
+                    let wc = word_count(&clean);
+                    if (5..=22).contains(&wc)
+                        && !crate::analysis::is_course_chatter_sentence(&clean)
+                        && !vtt_sentences.contains(&clean)
+                    {
+                        vtt_sentences.push(clean);
+                    }
+                }
+            }
+        }
+    }
+    if vtt_sentences.is_empty() {
+        vtt_sentences = extract_md_transcript_sentences(&raw_md);
+    }
+
+    // Also include canonical framework keywords for built-in outlines if lesson.md lacks bullets.
+    if let Some(fw) = crate::curriculum::find_curriculum_framework(course_id) {
+        if let Some(u) = fw.units.iter().find(|u| u.id == module_id) {
+            if let Some(tp) = u.topics.iter().find(|t| t.id == lesson_id) {
+                for kw in tp.keywords {
+                    let s = kw.to_string();
+                    if !md_concepts.iter().any(|c| c.eq_ignore_ascii_case(&s)) {
+                        md_concepts.push(s);
+                    }
+                }
+            }
+        }
+    }
+
+    let is_wrapper = crate::analysis::is_non_pedagogical_wrapper(&module.title, &lesson.title);
+    if is_wrapper && vtt_sentences.is_empty() && md_concepts.is_empty() && md_defs.is_empty() {
+        return empty;
+    }
+
+    // Build sibling summaries & concept pool from THIS course (for grounded distractors).
+    let mut sibling_summaries: Vec<(String, String)> = Vec::new();
+    let mut sibling_concepts: Vec<String> = Vec::new();
+    for mo in &course.modules {
+        for l in &mo.lessons {
+            if mo.id == module_id && l.id == lesson_id {
+                continue;
+            }
+            if let Ok(s_raw) = read_lesson_markdown(archive_root, course_id, &mo.id, &l.id) {
+                let s_clean = strip_lesson_boilerplate(&s_raw);
+                let (s_sum, s_con, _) = parse_lesson_md_summary_and_concepts(&s_clean);
+                if !s_sum.is_empty() && s_sum.len() >= 18 {
+                    let short_sum = if s_sum.chars().count() > 140 {
+                        format!("{}…", s_sum.chars().take(137).collect::<String>())
+                    } else {
+                        s_sum
+                    };
+                    sibling_summaries.push((l.title.clone(), short_sum));
+                }
+                for sc in s_con {
+                    if !md_concepts.iter().any(|c| c.eq_ignore_ascii_case(&sc))
+                        && !sibling_concepts.iter().any(|c| c.eq_ignore_ascii_case(&sc))
+                    {
+                        sibling_concepts.push(sc);
+                    }
+                }
+            }
+            if let Some(fw) = crate::curriculum::find_curriculum_framework(course_id) {
+                if let Some(u) = fw.units.iter().find(|u| u.id == mo.id) {
+                    if let Some(tp) = u.topics.iter().find(|t| t.id == l.id) {
+                        for kw in tp.keywords {
+                            let s = kw.to_string();
+                            if !md_concepts.iter().any(|c| c.eq_ignore_ascii_case(&s))
+                                && !sibling_concepts.iter().any(|c| c.eq_ignore_ascii_case(&s))
+                            {
+                                sibling_concepts.push(s);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut lesson_tok_src = format!("{} {} {}", lesson.title, md_concepts.join(" "), md_summary);
+    for s in vtt_sentences.iter().take(16) {
+        lesson_tok_src.push(' ');
+        lesson_tok_src.push_str(s);
+    }
+    let lesson_tokens = extract_inline_tokens(&lesson_tok_src);
+
+    let events = load_events(user_state_root).unwrap_or_default();
+    let memory = derive_card_states(&events, Utc::now());
+    let loaded_decks = load_all_decks(archive_root, user_state_root);
+
+    let mut steps: Vec<ExpeditionStep> = Vec::new();
+    let mut anki_step_count = 0usize;
+    let mut gap_fill_step_count = 0usize;
+    let lesson_ref = format!("{module_id}/{lesson_id}");
+
+    // -----------------------------------------------------------------------
+    // 1. Lesson-Matched Installed Anki Cards (strict language & CEFR isolation!)
+    // -----------------------------------------------------------------------
+    let is_lang_course = udc_code.starts_with("811.");
+    let course_cefr_cap = if is_lang_course {
+        course_max_cefr_rank(archive_root, &course)
+    } else {
+        None
+    };
+    let lesson_tokens_strict = extract_inline_tokens_filtered(&lesson_tok_src, is_lang_course);
+    let anki_pack = if is_lang_course {
+        load_language_pack_for_udc(archive_root, &udc_code)
+    } else {
+        None
+    };
+    let compiled_inline_pack = anki_pack.as_ref().map(CompiledLanguagePack::new);
+    let lesson_pack_tags: HashSet<String> = if let Some(ref cpack) = compiled_inline_pack {
+        cpack
+            .match_concepts(&lesson.title, &lesson_tok_src)
+            .into_iter()
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
+    let anki_cap = (cap / 2).max(3);
+    let mut matched_cards: Vec<(i64, &FlashcardDeck, &DeckCard, f64)> = Vec::new();
+    for (deck, _) in &loaded_decks {
+        let deck_udc = deck.udc_code.as_deref().unwrap_or("001");
+        if is_lang_course {
+            if !deck_udc.starts_with(&udc_code) && !udc_code.starts_with(deck_udc) {
+                continue;
+            }
+            if !deck_matches_expected_script(deck) {
+                continue;
+            }
+            // Strict CEFR level gating: never show A2/B1/B2 decks under Primer/Intro/A1 lessons!
+            if let (Some(c_cap), Some(d_lvl)) = (course_cefr_cap, deck_cefr_rank(deck)) {
+                if d_lvl > c_cap {
+                    continue;
+                }
+            }
+        } else if !wing_matches(deck_udc, udc_wing.as_deref()) {
+            continue;
+        }
+        for card in &deck.cards {
+            let target_hay = format!(
+                "{} {} {} {} {}",
+                card.word.as_deref().unwrap_or(&card.front),
+                card.front,
+                card.cloze_text.as_deref().unwrap_or(""),
+                card.tags.join(" "),
+                card.subdeck.as_deref().unwrap_or("")
+            );
+            let overlap = if is_lang_course {
+                // Match ONLY on target-language fields and explicit topical tags/subdeck — NEVER English `card.back`!
+                let c_toks = extract_inline_tokens_filtered(&target_hay, true);
+                lesson_tokens_strict.intersection(&c_toks).count() as i64
+            } else {
+                let hay = format!("{target_hay} {}", card.back);
+                let c_toks = extract_inline_tokens(&hay);
+                lesson_tokens.intersection(&c_toks).count() as i64
+            };
+            let pack_match = if overlap == 0
+                && is_lang_course
+                && !lesson_pack_tags.is_empty()
+                && word_count(&card.front) <= 5
+            {
+                if let Some(ref cpack) = compiled_inline_pack {
+                    let c_tags = cpack.match_concepts(&target_hay, card.tags.join(" ").as_str());
+                    c_tags.iter().any(|t| lesson_pack_tags.contains(t))
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if overlap == 0 && !pack_match {
+                continue;
+            }
+            let ck = format!("deck/{}/{}", deck.id, card.id);
+            let stab = memory.get(&ck).map(|m| m.stability_days).unwrap_or(0.0);
+            let is_due = memory.get(&ck).map(|m| m.is_due).unwrap_or(true);
+            let score = overlap * 20
+                + if pack_match { 18 } else { 0 }
+                + if is_due { 15 } else { 0 }
+                + if card.audio_file.is_some() { 5 } else { 0 };
+            matched_cards.push((score, deck, card, stab));
+        }
+    }
+    matched_cards.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.3.total_cmp(&b.3)));
+
+    let siblings_by_deck: HashMap<String, Vec<&DeckCard>> = loaded_decks
+        .iter()
+        .map(|(d, _)| (d.id.clone(), d.cards.iter().collect()))
+        .collect();
+    let mut used_ck = HashSet::new();
+    let mut speak_emitted = 0usize;
+
+    for (_, deck, card, stab) in matched_cards.iter().take(anki_cap) {
+        let ck = format!("deck/{}/{}", deck.id, card.id);
+        if !used_ck.insert(ck) {
+            continue;
+        }
+        let sibs = siblings_by_deck
+            .get(&deck.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let allow_speak = speech_enabled && speak_emitted < 1 && udc_code.starts_with("811.");
+        let st = synthesize_step_for_card(deck, card, sibs, *stab, allow_speak, steps.len());
+        if st.kind == "speak.repeat" {
+            speak_emitted += 1;
+        }
+        steps.push(st);
+        anki_step_count += 1;
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Direct Lesson `.vtt` Transcript Clozes & Optional Speech Repeat
+    // -----------------------------------------------------------------------
+    if steps.len() < cap && !vtt_sentences.is_empty() {
+        let mut distractor_pool: Vec<String> = md_concepts.clone();
+        distractor_pool.extend(sibling_concepts.iter().cloned());
+        if distractor_pool.len() < 6 {
+            for s in &vtt_sentences {
+                for tok in s.split(|c: char| !c.is_alphanumeric()) {
+                    let t = tok.trim();
+                    if t.chars().count() >= 5
+                        && !lesson_inline_stopwords(&t.to_lowercase())
+                        && !distractor_pool.iter().any(|x| x.eq_ignore_ascii_case(t))
+                    {
+                        distractor_pool.push(t.to_string());
+                    }
+                }
+            }
+        }
+        let mut vtt_cloze_added = 0usize;
+        for (idx, sent) in vtt_sentences.iter().enumerate() {
+            if steps.len() >= cap || vtt_cloze_added >= 2 {
+                break;
+            }
+            let target_word = sent
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| {
+                    let lw = w.to_lowercase();
+                    w.chars().count() >= 4
+                        && !lesson_inline_stopwords(&lw)
+                        && !lesson_inline_meta_word(&lw)
+                })
+                .max_by_key(|w| w.chars().count());
+            let Some(word) = target_word else {
+                continue;
+            };
+            let Some(blanked) = replace_word_case_insensitive(sent, word) else {
+                continue;
+            };
+            let mut opts = vec![word.to_string()];
+            for d in &distractor_pool {
+                if opts.len() >= 4 {
+                    break;
+                }
+                if !d.eq_ignore_ascii_case(word)
+                    && !opts.iter().any(|o| o.eq_ignore_ascii_case(d))
+                {
+                    opts.push(d.clone());
+                }
+            }
+            if opts.len() < 4 {
+                continue;
+            }
+            deterministic_shuffle(&mut opts, &format!("lvtt:{course_id}:{lesson_id}:{idx}"));
+            steps.push(ExpeditionStep {
+                step_id: format!("les-vtt-{lesson_id}-{idx}"),
+                kind: "cloze".to_string(),
+                source_kind: "course-cloze".to_string(),
+                source_label: format!("{} · {}", course.title, lesson.title),
+                card_key: format!("lesson-vtt/{course_id}/{lesson_ref}/{idx}"),
+                course_id: course_id.to_string(),
+                lesson_id: lesson_ref.clone(),
+                udc_code: udc_code.clone(),
+                language_iso: lang_iso.clone(),
+                prompt: blanked,
+                answer: word.to_string(),
+                notes: format!("From lesson transcript: \"{sent}\""),
+                options: opts,
+                correct_options: Vec::new(),
+                tokens: Vec::new(),
+                expected_tokens: Vec::new(),
+                pairs: Vec::new(),
+                buckets: Vec::new(),
+                categorize_items: Vec::new(),
+                use_tile_input: true,
+                allow_skip_speech: true,
+                audio_path: None,
+                image_path: None,
+                question_mask_path: None,
+                answer_mask_path: None,
+                occlusion_rects: Vec::new(),
+                media_deck_id: None,
+            });
+            vtt_cloze_added += 1;
+            gap_fill_step_count += 1;
+        }
+
+        if speech_enabled && udc_code.starts_with("811.") && speak_emitted == 0 && steps.len() < cap {
+            if let Some(phrase) = vtt_sentences.iter().find(|s| {
+                (3..=10).contains(&word_count(s))
+                    && (lang_iso == "en" || !looks_like_english_explanation(s))
+            }) {
+                steps.push(ExpeditionStep {
+                    step_id: format!("les-spk-{lesson_id}"),
+                    kind: "speak.repeat".to_string(),
+                    source_kind: "course-cloze".to_string(),
+                    source_label: format!("{} · {}", course.title, lesson.title),
+                    card_key: format!("lesson-spk/{course_id}/{lesson_ref}"),
+                    course_id: course_id.to_string(),
+                    lesson_id: lesson_ref.clone(),
+                    udc_code: udc_code.clone(),
+                    language_iso: lang_iso.clone(),
+                    prompt: format!("Say aloud: {phrase}"),
+                    answer: phrase.clone(),
+                    notes: "Practice speaking this phrase from the lesson.".to_string(),
+                    options: Vec::new(),
+                    correct_options: Vec::new(),
+                    tokens: Vec::new(),
+                    expected_tokens: Vec::new(),
+                    pairs: Vec::new(),
+                    buckets: Vec::new(),
+                    categorize_items: Vec::new(),
+                    use_tile_input: false,
+                    allow_skip_speech: true,
+                    audio_path: None,
+                    image_path: None,
+                    question_mask_path: None,
+                    answer_mask_path: None,
+                    occlusion_rects: Vec::new(),
+                    media_deck_id: None,
+                });
+                gap_fill_step_count += 1;
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. Direct Lesson `lesson.md` Term-Definition Pairs & Concept Checks
+    // -----------------------------------------------------------------------
+    if steps.len() < cap && md_defs.len() >= 3 {
+        let pairs: Vec<MatchPairItem> = md_defs
+            .iter()
+            .take(5)
+            .enumerate()
+            .map(|(i, (term, def))| MatchPairItem {
+                pair_id: format!("def-{i}"),
+                card_key: format!("lesson-def/{course_id}/{lesson_ref}/{i}"),
+                left: term.clone(),
+                right: def.clone(),
+            })
+            .collect();
+        steps.push(ExpeditionStep {
+            step_id: format!("les-match-{lesson_id}"),
+            kind: "match.pairs".to_string(),
+            source_kind: "lesson-notes".to_string(),
+            source_label: format!("{} · {}", course.title, lesson.title),
+            card_key: format!("lesson-def/{course_id}/{lesson_ref}"),
+            course_id: course_id.to_string(),
+            lesson_id: lesson_ref.clone(),
+            udc_code: udc_code.clone(),
+            language_iso: lang_iso.clone(),
+            prompt: "Match each term from this lesson with its meaning".to_string(),
+            answer: format!("{} pairs matched", pairs.len()),
+            notes: String::new(),
+            options: Vec::new(),
+            correct_options: Vec::new(),
+            tokens: Vec::new(),
+            expected_tokens: Vec::new(),
+            pairs,
+            buckets: Vec::new(),
+            categorize_items: Vec::new(),
+            use_tile_input: false,
+            allow_skip_speech: true,
+            audio_path: None,
+            image_path: None,
+            question_mask_path: None,
+            answer_mask_path: None,
+            occlusion_rects: Vec::new(),
+            media_deck_id: None,
+        });
+        gap_fill_step_count += 1;
+    }
+
+    // Sentence cloze from `lesson.md` summary/body using lesson concepts + same-course distractors.
+    if steps.len() < cap && !md_concepts.is_empty() && !md_summary.is_empty() && sibling_concepts.len() >= 3 {
+        for (ci, concept) in md_concepts.iter().enumerate() {
+            if steps.len() >= cap {
+                break;
+            }
+            if let Some(blanked) = replace_word_case_insensitive(&md_summary, concept) {
+                let mut opts = vec![concept.clone()];
+                for sc in &sibling_concepts {
+                    if opts.len() >= 4 {
+                        break;
+                    }
+                    if !sc.eq_ignore_ascii_case(concept)
+                        && !opts.iter().any(|o| o.eq_ignore_ascii_case(sc))
+                    {
+                        opts.push(sc.clone());
+                    }
+                }
+                if opts.len() >= 4 {
+                    deterministic_shuffle(&mut opts, &format!("lmd:{course_id}:{lesson_id}:{ci}"));
+                    steps.push(ExpeditionStep {
+                        step_id: format!("les-cloze-{lesson_id}-{ci}"),
+                        kind: "cloze".to_string(),
+                        source_kind: "lesson-notes".to_string(),
+                        source_label: format!("{} · {}", course.title, lesson.title),
+                        card_key: format!("lesson-cloze/{course_id}/{lesson_ref}/{ci}"),
+                        course_id: course_id.to_string(),
+                        lesson_id: lesson_ref.clone(),
+                        udc_code: udc_code.clone(),
+                        language_iso: lang_iso.clone(),
+                        prompt: blanked,
+                        answer: concept.clone(),
+                        notes: md_summary.clone(),
+                        options: opts,
+                        correct_options: Vec::new(),
+                        tokens: Vec::new(),
+                        expected_tokens: Vec::new(),
+                        pairs: Vec::new(),
+                        buckets: Vec::new(),
+                        categorize_items: Vec::new(),
+                        use_tile_input: true,
+                        allow_skip_speech: true,
+                        audio_path: None,
+                        image_path: None,
+                        question_mask_path: None,
+                        answer_mask_path: None,
+                        occlusion_rects: Vec::new(),
+                        media_deck_id: None,
+                    });
+                    gap_fill_step_count += 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Course-grounded syllabus & key-concept checks so 0 MB outline lessons ALWAYS have real,
+    // immediately playable activities on open before media finishes downloading!
+    if steps.len() < 3 && sibling_summaries.len() >= 3 {
+        let short_this_sum = if md_summary.chars().count() > 140 {
+            format!("{}…", md_summary.chars().take(137).collect::<String>())
+        } else {
+            md_summary.clone()
+        };
+        if !short_this_sum.is_empty() {
+            // Check 1: Match this lesson title -> its summary description
+            let mut sum_opts = vec![short_this_sum.clone()];
+            let mut sum_pool = sibling_summaries.clone();
+            deterministic_shuffle(&mut sum_pool, &format!("sum:{course_id}:{lesson_id}"));
+            for (_, ss) in &sum_pool {
+                if sum_opts.len() >= 4 {
+                    break;
+                }
+                if !sum_opts.iter().any(|o| o.eq_ignore_ascii_case(ss)) {
+                    sum_opts.push(ss.clone());
+                }
+            }
+            if sum_opts.len() >= 4 {
+                deterministic_shuffle(&mut sum_opts, &format!("sumo:{course_id}:{lesson_id}"));
+                steps.push(ExpeditionStep {
+                    step_id: format!("les-check-sum-{lesson_id}"),
+                    kind: "choice.single".to_string(),
+                    source_kind: "lesson-notes".to_string(),
+                    source_label: format!("{} · {}", course.title, lesson.title),
+                    card_key: format!("lesson-sum/{course_id}/{lesson_ref}"),
+                    course_id: course_id.to_string(),
+                    lesson_id: lesson_ref.clone(),
+                    udc_code: udc_code.clone(),
+                    language_iso: lang_iso.clone(),
+                    prompt: format!("Which description matches \"{}\"?", lesson.title),
+                    answer: short_this_sum.clone(),
+                    notes: format!("From {} — {}.", module.title, lesson.title),
+                    options: sum_opts,
+                    correct_options: vec![short_this_sum.clone()],
+                    tokens: Vec::new(),
+                    expected_tokens: Vec::new(),
+                    pairs: Vec::new(),
+                    buckets: Vec::new(),
+                    categorize_items: Vec::new(),
+                    use_tile_input: false,
+                    allow_skip_speech: true,
+                    audio_path: None,
+                    image_path: None,
+                    question_mask_path: None,
+                    answer_mask_path: None,
+                    occlusion_rects: Vec::new(),
+                    media_deck_id: None,
+                });
+                gap_fill_step_count += 1;
+            }
+
+            // Check 2: Reverse match summary -> lesson title
+            let mut title_opts = vec![lesson.title.clone()];
+            for (stitle, _) in &sum_pool {
+                if title_opts.len() >= 4 {
+                    break;
+                }
+                if !title_opts.iter().any(|o| o.eq_ignore_ascii_case(stitle)) {
+                    title_opts.push(stitle.clone());
+                }
+            }
+            if steps.len() < cap && title_opts.len() >= 4 {
+                deterministic_shuffle(&mut title_opts, &format!("tito:{course_id}:{lesson_id}"));
+                steps.push(ExpeditionStep {
+                    step_id: format!("les-check-title-{lesson_id}"),
+                    kind: "choice.single".to_string(),
+                    source_kind: "lesson-notes".to_string(),
+                    source_label: format!("{} · {}", course.title, lesson.title),
+                    card_key: format!("lesson-title/{course_id}/{lesson_ref}"),
+                    course_id: course_id.to_string(),
+                    lesson_id: lesson_ref.clone(),
+                    udc_code: udc_code.clone(),
+                    language_iso: lang_iso.clone(),
+                    prompt: format!("Which lesson covers: \"{short_this_sum}\"?"),
+                    answer: lesson.title.clone(),
+                    notes: format!("From {} — {}.", module.title, lesson.title),
+                    options: title_opts,
+                    correct_options: vec![lesson.title.clone()],
+                    tokens: Vec::new(),
+                    expected_tokens: Vec::new(),
+                    pairs: Vec::new(),
+                    buckets: Vec::new(),
+                    categorize_items: Vec::new(),
+                    use_tile_input: false,
+                    allow_skip_speech: true,
+                    audio_path: None,
+                    image_path: None,
+                    question_mask_path: None,
+                    answer_mask_path: None,
+                    occlusion_rects: Vec::new(),
+                    media_deck_id: None,
+                });
+                gap_fill_step_count += 1;
+            }
+        }
+    }
+
+    // Check 3: Key-concept identification check from course syllabus keywords.
+    if steps.len() < cap && !md_concepts.is_empty() && sibling_concepts.len() >= 3 {
+        let mut sc_pool = sibling_concepts.clone();
+        deterministic_shuffle(&mut sc_pool, &format!("kw:{course_id}:{lesson_id}"));
+        let max_kw_checks = if steps.len() < 3 { 2 } else { 1 };
+        for (ki, kw) in md_concepts.iter().take(max_kw_checks).enumerate() {
+            if steps.len() >= cap {
+                break;
+            }
+            let mut opts = vec![kw.clone()];
+            for d in &sc_pool {
+                if opts.len() >= 4 {
+                    break;
+                }
+                if !d.eq_ignore_ascii_case(kw) && !opts.iter().any(|o| o.eq_ignore_ascii_case(d)) {
+                    opts.push(d.clone());
+                }
+            }
+            if opts.len() >= 4 {
+                deterministic_shuffle(&mut opts, &format!("kwo:{course_id}:{lesson_id}:{ki}"));
+                steps.push(ExpeditionStep {
+                    step_id: format!("les-check-kw-{lesson_id}-{ki}"),
+                    kind: "choice.single".to_string(),
+                    source_kind: "lesson-notes".to_string(),
+                    source_label: format!("{} · {}", course.title, lesson.title),
+                    card_key: format!("lesson-kw/{course_id}/{lesson_ref}/{ki}"),
+                    course_id: course_id.to_string(),
+                    lesson_id: lesson_ref.clone(),
+                    udc_code: udc_code.clone(),
+                    language_iso: lang_iso.clone(),
+                    prompt: format!(
+                        "Which key concept belongs directly to \"{}\"?",
+                        lesson.title
+                    ),
+                    answer: kw.clone(),
+                    notes: format!("Key concepts in this lesson: {}", md_concepts.join(", ")),
+                    options: opts,
+                    correct_options: vec![kw.clone()],
+                    tokens: Vec::new(),
+                    expected_tokens: Vec::new(),
+                    pairs: Vec::new(),
+                    buckets: Vec::new(),
+                    categorize_items: Vec::new(),
+                    use_tile_input: false,
+                    allow_skip_speech: true,
+                    audio_path: None,
+                    image_path: None,
+                    question_mask_path: None,
+                    answer_mask_path: None,
+                    occlusion_rects: Vec::new(),
+                    media_deck_id: None,
+                });
+                gap_fill_step_count += 1;
+            }
+        }
+    }
+
+    ExpeditionSession {
+        session_id: format!("les-{course_id}-{module_id}-{lesson_id}"),
+        branch_title: lesson.title.clone(),
+        udc_wing,
         anki_step_count,
         gap_fill_step_count,
         steps,
@@ -3682,12 +5020,15 @@ fn lesson_modality_label(lesson: &crate::spec::CourseLesson) -> String {
     let has_vid = lesson.assets.iter().any(|a| a.asset_type == "video" || a.file.ends_with(".mp4"));
     let has_aud = lesson.assets.iter().any(|a| a.asset_type == "audio" || a.file.ends_with(".mp3") || a.file.ends_with(".m4a"));
     let has_pdf = lesson.assets.iter().any(|a| a.asset_type == "pdf" || a.file.ends_with(".pdf"));
+    let has_quiz = lesson.assets.iter().any(|a| a.asset_type == "quiz" || a.file.ends_with("quiz.json"));
     if has_vid {
         "video".to_string()
     } else if has_aud {
         "audio".to_string()
     } else if has_pdf {
         "pdf".to_string()
+    } else if has_quiz || lesson.title.contains('✏') || lesson.title.contains('📝') {
+        "quiz".to_string()
     } else {
         "reading".to_string()
     }
@@ -3726,10 +5067,11 @@ pub fn map_pack_concept_to_family(tag: &str) -> Option<(&'static str, &'static s
     match tail {
         "alphabet-pronunciation" => Some(("pronunciation", "Pronunciation & Alphabet", "🗣️", "Alphabet & Sounds".into(), 0)),
         "noun-gender" => Some(("nouns_gender", "Nouns & Gender", "🏷️", "Noun Gender".into(), 0)),
-        "noun-plurals" => Some(("nouns_gender", "Nouns & Gender", "🏷️", "Noun Plurals".into(), 0)),
+        "noun-plurals" => Some(("nouns_gender", "Nouns & Gender", "🏷️", "Noun Plurals".into(), 1)),
         "cases-overview" => Some(("cases", "Cases", "🧭", "Case Structure".into(), 0)),
         "nominative" => Some(("cases", "Cases", "🧭", "Nominative Case".into(), 0)),
         "accusative" => Some(("cases", "Cases", "🧭", "Accusative Case".into(), 0)),
+        "declensions" => Some(("cases", "Cases", "🧭", "Declension Patterns".into(), 2)),
         "dative" => Some(("cases", "Cases", "🧭", "Dative Case".into(), 2)),
         "genitive" => Some(("cases", "Cases", "🧭", "Genitive Case".into(), 3)),
         "present-conjugation" => Some(("verbs", "Verbs & Tenses", "⚡", "Present Conjugation".into(), 0)),
@@ -3739,7 +5081,7 @@ pub fn map_pack_concept_to_family(tag: &str) -> Option<(&'static str, &'static s
         "past-tense" => Some(("verbs", "Verbs & Tenses", "⚡", "Past Tense".into(), 2)),
         "word-order" => Some(("sentence_structure", "Sentence Structure", "🔗", "Word Order".into(), 0)),
         "questions" => Some(("sentence_structure", "Sentence Structure", "🔗", "Questions".into(), 0)),
-        "negation" => Some(("sentence_structure", "Sentence Structure", "🔗", "Negation".into(), 0)),
+        "negation" => Some(("sentence_structure", "Sentence Structure", "🔗", "Negation".into(), 1)),
         "subordinate-clauses" => Some(("sentence_structure", "Sentence Structure", "🔗", "Subordinate Clauses".into(), 2)),
         "relative-clauses" => Some(("sentence_structure", "Sentence Structure", "🔗", "Relative Clauses".into(), 3)),
         "personal-pronouns" => Some(("pronouns", "Pronouns", "👤", "Personal Pronouns".into(), 0)),
@@ -4157,9 +5499,12 @@ pub fn build_concept_cartography_map(
         icon: String,
         sub_labels: Vec<String>,
         prog_depth: f32,
+        rel_pos: f32,
         stage_bucket: u8,
         band_hint: u8,
         label_origin: String,
+        syllabus_index: usize,
+        is_short_primer: bool,
     }
 
     let mut assigned_lessons: Vec<AssignedLesson> = Vec::new();
@@ -4200,6 +5545,37 @@ pub fn build_concept_cartography_map(
         let mut seen_i = 0usize;
 
         for mo in &course.modules {
+            // Compute a module-level anchor tag when a module teaches one cohesive topic
+            // so sub-lessons whose titles don't repeat the module keyword (e.g. "M2, L9: Mono Pathways #2")
+            // stay with their module instead of getting pulled into another stage by body-text noise.
+            let module_anchor_tag: Option<String> = if course.modules.len() >= 2 {
+                pack_opt.as_ref().and_then(|pack| {
+                    if let Some(top_mod) = pack.match_concepts_ranked(&mo.title, "").into_iter().next() {
+                        return Some(top_mod);
+                    }
+                    let mut counts: HashMap<String, usize> = HashMap::new();
+                    let mut titled_total = 0usize;
+                    for ml in &mo.lessons {
+                        if ml.is_removed()
+                            || crate::analysis::is_non_pedagogical_wrapper(&mo.title, &ml.title)
+                        {
+                            continue;
+                        }
+                        if let Some(tag) = pack.match_concepts_ranked(&ml.title, "").into_iter().next() {
+                            *counts.entry(tag).or_insert(0) += 1;
+                            titled_total += 1;
+                        }
+                    }
+                    counts
+                        .into_iter()
+                        .max_by_key(|(_, c)| *c)
+                        .filter(|(_, c)| *c >= 2 && c * 2 >= titled_total)
+                        .map(|(t, _)| t)
+                })
+            } else {
+                None
+            };
+
             for l in &mo.lessons {
                 if l.is_removed() || crate::analysis::is_non_pedagogical_wrapper(&mo.title, &l.title)
                 {
@@ -4209,7 +5585,10 @@ pub fn build_concept_cartography_map(
                 let completed = done_set.contains(&format!("{}/{}", mo.id, l.id));
                 let book_pages = book_page_lookup.get(&key).cloned();
                 let rel_pos = seen_i as f32 / flat_total as f32;
+                let cur_syllabus_index = seen_i;
                 seen_i += 1;
+                let is_short_primer = is_primer && flat_total <= 20;
+                let modality = lesson_modality_label(l);
 
                 let cached = cache_by_lesson.get(&key).copied();
                 let headline_text = if let Some(c) = cached {
@@ -4237,44 +5616,52 @@ pub fn build_concept_cartography_map(
                     }
                 }
 
-                let (mut prog_depth, base_band): (f32, u8) = if is_primer {
-                    (0.15 + rel_pos * 0.55, 0)
+                let (mut prog_depth, base_band): (f32, u8) = if is_short_primer {
+                    (0.00 + rel_pos * 0.40, 0)
+                } else if is_primer {
+                    (0.05 + rel_pos * 1.15, if rel_pos < 0.55 { 0 } else { 1 })
                 } else {
                     match effective_level.trim().to_ascii_uppercase().as_str() {
-                        "A1" => (0.5 + rel_pos * 1.1, if rel_pos < 0.55 { 0 } else { 1 }),
-                        "A2" => (1.75 + rel_pos * 0.9, 2),
-                        "B1" => (2.75 + rel_pos * 0.9, 3),
-                        "B2" | "C1" | "C2" => (3.6 + rel_pos * 0.8, 3),
+                        "A1" => (0.05 + rel_pos * 1.15, if rel_pos < 0.55 { 0 } else { 1 }),
+                        "A2" => (1.35 + rel_pos * 1.00, 2),
+                        "B1" => (2.45 + rel_pos * 0.90, 3),
+                        "B2" | "C1" | "C2" => (3.40 + rel_pos * 0.80, 3),
                         _ => {
-                            let d = (series_pos.saturating_sub(1).min(3) as f32) + rel_pos * 2.4;
+                            let d = (series_pos.saturating_sub(1).min(3) as f32) * 1.2 + rel_pos * 1.15;
                             (d, (d as u8).min(3))
                         }
                     }
                 };
 
-                // Match lesson-specific pack concepts FIRST so a specific lesson title beats a
-                // broad module heading, then cached headline text, then body density / quiz tags.
+                // Match lesson-specific pack concepts FIRST using specificity ranking, then the
+                // module's cohesive anchor tag (keeping sub-lessons inside their module), then
+                // full headline text, then body text.
                 let mut matched_tags: Vec<String> = Vec::new();
                 let mut has_pack_headline_match = false;
                 if let Some(pack) = pack_opt.as_ref() {
-                    let lesson_hits = pack.match_concepts(&l.title, "");
+                    let lesson_hits = pack.match_concepts_ranked(&l.title, "");
                     if !lesson_hits.is_empty() {
                         has_pack_headline_match = true;
                         matched_tags.extend(lesson_hits);
+                    } else if let Some(ref mtag) = module_anchor_tag {
+                        has_pack_headline_match = true;
+                        matched_tags.push(mtag.clone());
                     } else {
-                        let head_hits = pack.match_concepts(&headline_text, "");
+                        let head_hits = pack.match_concepts_ranked(&headline_text, "");
                         if !head_hits.is_empty() {
                             has_pack_headline_match = true;
                             matched_tags.extend(head_hits);
                         } else {
-                            matched_tags.extend(pack.match_concepts(&headline_text, &body_text));
+                            matched_tags.extend(pack.match_concepts_ranked(&headline_text, &body_text));
                         }
                     }
                 }
-                if let Some(c) = cached {
-                    for ct in &c.concepts {
-                        if !matched_tags.contains(ct) {
-                            matched_tags.push(ct.clone());
+                if matched_tags.is_empty() {
+                    if let Some(c) = cached {
+                        for ct in &c.concepts {
+                            if !matched_tags.contains(ct) {
+                                matched_tags.push(ct.clone());
+                            }
                         }
                     }
                 }
@@ -4347,7 +5734,20 @@ pub fn build_concept_cartography_map(
                             spine_band,
                             "tier1".to_string(),
                         )
-                    // 3. Tier 3 persisted territory label (`origin_rank == 3`).
+                    // 3. Explicit headline/module pack match beats stale Tier 3 cluster labels
+                    //    (e.g. a lesson titled "Cases" must never be stuck in Sentence Structure).
+                    } else if let Some((fk, ft, ic, subs, bh)) =
+                        chosen.as_ref().filter(|_| has_pack_headline_match).cloned()
+                    {
+                        (
+                            fk.to_string(),
+                            ft.to_string(),
+                            ic.to_string(),
+                            subs,
+                            bh,
+                            "tier1".to_string(),
+                        )
+                    // 4. Tier 3 persisted territory label (`origin_rank == 3`).
                     } else if let Some(cl) = tier3_label {
                         let ic = if cl.icon.is_empty() { "🧭" } else { cl.icon.as_str() };
                         (
@@ -4358,7 +5758,7 @@ pub fn build_concept_cartography_map(
                             base_band,
                             cl.origin.clone(),
                         )
-                    // 4. Tier 1 language/subject pack match.
+                    // 5. Tier 1 body-only language/subject pack match.
                     } else if let Some((fk, ft, ic, subs, bh)) = chosen {
                         (
                             fk.to_string(),
@@ -4513,7 +5913,7 @@ pub fn build_concept_cartography_map(
                         base_band.max(1)
                     }
                 } else if is_primer {
-                    0
+                    band_hint.min(2)
                 } else {
                     base_band.max(band_hint.min(2)).min(3)
                 };
@@ -4525,7 +5925,7 @@ pub fn build_concept_cartography_map(
                         module_id: mo.id.clone(),
                         lesson_id: l.id.clone(),
                         lesson_title: l.title.clone(),
-                        modality: lesson_modality_label(l),
+                        modality,
                         level: effective_level,
                         is_primer,
                         completed,
@@ -4538,9 +5938,12 @@ pub fn build_concept_cartography_map(
                     icon,
                     sub_labels,
                     prog_depth,
+                    rel_pos,
                     stage_bucket,
                     band_hint,
                     label_origin,
+                    syllabus_index: cur_syllabus_index,
+                    is_short_primer,
                 });
             }
         }
@@ -4580,9 +5983,12 @@ pub fn build_concept_cartography_map(
                     grp.iter().map(|x| x.prog_depth).sum::<f32>() / grp.len().max(1) as f32;
                 let prev_hint = prev.iter().map(|x| x.band_hint).max().unwrap_or(0);
                 let cur_hint = grp.iter().map(|x| x.band_hint).max().unwrap_or(0);
+                let late_vs_early = grp.iter().any(|x| x.rel_pos >= 0.45)
+                    && prev.iter().all(|x| x.rel_pos < 0.25);
                 if (prev.len() == 1 || grp.len() == 1)
                     && prev_hint == cur_hint
-                    && (cur_depth - prev_depth).abs() < 0.55
+                    && (cur_depth - prev_depth).abs() < 0.25
+                    && !late_vs_early
                 {
                     prev.extend(grp);
                     continue;
@@ -4619,15 +6025,46 @@ pub fn build_concept_cartography_map(
                 .unwrap_or("tier1")
                 .to_string();
 
+            let mut course_tile_order: HashMap<String, (u8, f32)> = HashMap::new();
+            for al in &grp {
+                let primer_rank = if al.is_short_primer { 0u8 } else { 1u8 };
+                let entry = course_tile_order
+                    .entry(al.src.course_id.clone())
+                    .or_insert((primer_rank, al.prog_depth));
+                if primer_rank < entry.0 {
+                    entry.0 = primer_rank;
+                }
+                if al.prog_depth < entry.1 {
+                    entry.1 = al.prog_depth;
+                }
+            }
+
             let mut related: Vec<String> = Vec::new();
             let mut source_courses: Vec<String> = Vec::new();
             let mut lesson_srcs: Vec<ConceptLessonSource> = Vec::new();
             grp.sort_by(|a, b| {
-                b.src
-                    .is_primer
-                    .cmp(&a.src.is_primer)
-                    .then_with(|| a.prog_depth.total_cmp(&b.prog_depth))
+                let a_wrap = crate::analysis::is_non_pedagogical_wrapper(
+                    &a.src.module_id,
+                    &a.src.lesson_title,
+                );
+                let b_wrap = crate::analysis::is_non_pedagogical_wrapper(
+                    &b.src.module_id,
+                    &b.src.lesson_title,
+                );
+                let ao = course_tile_order
+                    .get(&a.src.course_id)
+                    .copied()
+                    .unwrap_or((1, a.prog_depth));
+                let bo = course_tile_order
+                    .get(&b.src.course_id)
+                    .copied()
+                    .unwrap_or((1, b.prog_depth));
+                a_wrap
+                    .cmp(&b_wrap)
+                    .then_with(|| ao.0.cmp(&bo.0))
+                    .then_with(|| ao.1.total_cmp(&bo.1))
                     .then_with(|| a.src.course_title.cmp(&b.src.course_title))
+                    .then_with(|| a.syllabus_index.cmp(&b.syllabus_index))
             });
             for al in &grp {
                 for s in &al.sub_labels {
@@ -4695,8 +6132,27 @@ pub fn build_concept_cartography_map(
                 ring_tier: 0,
                 sector_offset: 0.5,
                 order_score: {
-                    let base = (if is_primer_foundation { 0.0 } else { 10.0 })
-                        + mean_depth * 20.0
+                    let min_entry = course_tile_order
+                        .values()
+                        .map(|&(_, d)| d)
+                        .fold(f32::INFINITY, f32::min);
+                    let mean_entry = if course_tile_order.is_empty() {
+                        mean_depth
+                    } else {
+                        course_tile_order.values().map(|&(_, d)| d).sum::<f32>()
+                            / course_tile_order.len() as f32
+                    };
+                    let entry_depth = if min_entry.is_finite() {
+                        min_entry * 0.65 + mean_entry * 0.35
+                    } else {
+                        mean_depth
+                    };
+                    let consensus_bonus = if stage_num == 1 {
+                        (source_courses.len().saturating_sub(1).min(2) as f32) * 0.5
+                    } else {
+                        0.0
+                    };
+                    let base = (entry_depth * 20.0 - consensus_bonus).max(0.0)
                         + (stage_num as f32 - 1.0) * 14.0;
                     // Keep started Stage-1 foundations anchored near the inner mainland so they
                     // never drift into outer rings behind unstarted concepts.
@@ -5899,6 +7355,7 @@ pub fn build_arcade_card_pool(
                                 break 'outer;
                             }
                             if q.question_type == "context"
+                                || q.question_type.eq_ignore_ascii_case("order")
                                 || q.question_type.eq_ignore_ascii_case("checkbox")
                                 || q.correct.is_empty()
                                 || q.correct.len() > 1
@@ -6627,10 +8084,26 @@ mod tests {
                 entry.id
             );
             assert!(
-                !entry.download_url.trim().is_empty() || entry.github_repo.is_some(),
-                "catalog deck '{}' is missing both download_url and github_repo",
+                !entry.freenet_contract_key.trim().is_empty(),
+                "catalog deck '{}' must have a freenet_contract_key",
                 entry.id
             );
+            let has_direct_or_repo =
+                !entry.download_url.trim().is_empty() || entry.github_repo.is_some();
+            if entry.udc_code.starts_with("811.") {
+                assert!(
+                    has_direct_or_repo,
+                    "language catalog deck '{}' must specify download_url or github_repo",
+                    entry.id
+                );
+            } else {
+                assert!(
+                    has_direct_or_repo
+                        || (!entry.topics.is_empty() && entry.asset_hint.is_some()),
+                    "catalog deck '{}' must specify download_url/github_repo or topics+asset_hint for Tier 4 Open-Commons search",
+                    entry.id
+                );
+            }
         }
     }
 
@@ -6824,5 +8297,511 @@ mod tests {
             "new course should be assessed and placed into wing 5 automatically"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inline_lesson_activities_generate_real_checks_for_zero_mb_outline_without_boilerplate() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis_inline_outline_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).unwrap();
+
+        crate::curriculum::materialize_curriculum_outline(&dir, "ka-calculus", None).unwrap();
+        let session = build_lesson_inline_activities(
+            &dir,
+            &dir,
+            "ka-calculus",
+            "u1-limits",
+            "t1-limits",
+            false,
+            6,
+        );
+        assert!(
+            session.steps.len() >= 3,
+            "Expected >= 3 inline activities for ka-calculus outline lesson, got {}",
+            session.steps.len()
+        );
+        for st in &session.steps {
+            let low = format!("{} {} {}", st.prompt, st.answer, st.notes).to_ascii_lowercase();
+            assert!(!low.contains("cc by-nc-sa"), "Boilerplate leaked into prompt/answer: {low}");
+            assert!(!low.contains("download lesson media"), "Download notice leaked: {low}");
+            assert!(!low.contains("independent open-source player"), "Attribution leaked: {low}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inline_lesson_activities_match_german_deck_and_vtt_without_cross_subject_leak() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis_inline_de_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).unwrap();
+        let ldir = dir.join("courses/de-a1/m1/l1");
+        fs::create_dir_all(&ldir).unwrap();
+        fs::write(
+            dir.join("courses/de-a1/course.json"),
+            r#"{"schemaVersion":1,"id":"de-a1","title":"German A1","classification":{"system":"udc","code":"811.112.2","label":"German"},"modules":[{"id":"m1","title":"Bakery","lessons":[{"id":"l1","title":"Ordering Bread at the Bakery"}]}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            ldir.join("lesson.md"),
+            "# Ordering Bread\n- **das Brötchen**: bread roll\n- **bitte**: please\n- **danke**: thank you\n",
+        )
+        .unwrap();
+        fs::write(
+            ldir.join("captions.vtt"),
+            "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nIch möchte ein Brötchen bitte bestellen.\n\n00:00:05.000 --> 00:00:08.000\nDas Brötchen kostet einen Euro in der Bäckerei.\n",
+        )
+        .unwrap();
+
+        // Add one matching German deck and one unrelated Physics deck.
+        let de_deck = FlashcardDeck {
+            id: "de-bakery".to_string(),
+            title: "German Bakery".to_string(),
+            udc_code: Some("811.112.2".to_string()),
+            language_iso: Some("de".to_string()),
+            cards: vec![DeckCard {
+                id: "c1".to_string(),
+                front: "das Brötchen".to_string(),
+                back: "bread roll".to_string(),
+                tags: vec!["bakery".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let phys_deck = FlashcardDeck {
+            id: "phys-waves".to_string(),
+            title: "Physics Waves".to_string(),
+            udc_code: Some("53".to_string()),
+            language_iso: Some("en".to_string()),
+            cards: vec![DeckCard {
+                id: "p1".to_string(),
+                front: "wavelength".to_string(),
+                back: "distance between crests".to_string(),
+                tags: vec!["bakery".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::decks::save_deck(&dir, &de_deck).unwrap();
+        crate::decks::save_deck(&dir, &phys_deck).unwrap();
+
+        let session = build_lesson_inline_activities(&dir, &dir, "de-a1", "m1", "l1", true, 6);
+        assert!(session.anki_step_count >= 1);
+        assert!(
+            session.steps.iter().all(|s| !s.prompt.contains("wavelength")),
+            "Physics card leaked into German lesson!"
+        );
+        assert!(
+            session.steps.iter().any(|s| s.kind == "match.pairs" || s.kind == "cloze" || s.kind == "speak.repeat"),
+            "Expected varied inline steps, got {:?}",
+            session.steps.iter().map(|s| &s.kind).collect::<Vec<_>>()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quarantines_bengali_deck_masquerading_as_german() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis_quarantine_bengali_de_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).unwrap();
+        let poisoned = FlashcardDeck {
+            id: "german-goethe-a2".to_string(),
+            title: "German A2 Everyday Sentences & Core Vocabulary".to_string(),
+            source: "anki-apkg".to_string(),
+            udc_code: Some("811.112.2".to_string()),
+            language_iso: Some("de".to_string()),
+            level: Some("A2".to_string()),
+            license: Some("CC-BY-SA-4.0".to_string()),
+            cards: vec![DeckCard {
+                id: "b1".to_string(),
+                front: "আর সময় নেই।".to_string(),
+                back: "There's no more time.".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(!deck_matches_expected_script(&poisoned));
+        crate::decks::save_deck(&dir, &poisoned).unwrap();
+        let pack_dir = dir.join("packs").join("decks");
+        fs::create_dir_all(&pack_dir).unwrap();
+        let cached_apkg = pack_dir.join("german-goethe-a2.apkg");
+        fs::write(&cached_apkg, b"PKfake").unwrap();
+
+        let loaded = load_all_decks(&dir, &dir);
+        assert!(loaded.is_empty(), "Poisoned Bengali deck should be quarantined");
+        assert!(
+            !dir.join("decks").join("german-goethe-a2.json").exists(),
+            "Expected poisoned deck json to be deleted"
+        );
+        assert!(!cached_apkg.exists(), "Expected poisoned cached apkg to be deleted");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inline_activities_block_a2_cards_under_intro_german_course() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis_inline_cefr_gate_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).unwrap();
+        let cdir = dir.join("courses").join("german-foundations");
+        let ldir = cdir.join("m1").join("l1");
+        fs::create_dir_all(&ldir).unwrap();
+        fs::write(
+            cdir.join("course.json"),
+            serde_json::json!({
+                "schemaVersion": 1,
+                "id": "german-foundations",
+                "title": "German Foundations",
+                "classification": { "system": "udc", "code": "811.112.2", "label": "German" },
+                "modules": [{
+                    "id": "m1",
+                    "title": "Module 1",
+                    "lessons": [{ "id": "l1", "title": "What is noun gender?", "assets": [] }]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            ldir.join("lesson.md"),
+            "German nouns have grammatical gender: der Tisch, die Lampe, das Buch.\n",
+        )
+        .unwrap();
+
+        let a2_deck = FlashcardDeck {
+            id: "german-goethe-a2".to_string(),
+            title: "German A2 Everyday Sentences & Core Vocabulary".to_string(),
+            source: "anki-apkg".to_string(),
+            udc_code: Some("811.112.2".to_string()),
+            language_iso: Some("de".to_string()),
+            level: Some("A2".to_string()),
+            license: Some("CC-BY-SA-4.0".to_string()),
+            cards: vec![DeckCard {
+                id: "a2c1".to_string(),
+                front: "Der Tisch steht neben dem Fenster.".to_string(),
+                back: "The table stands next to the window.".to_string(),
+                tags: vec!["a2".to_string(), "tisch".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let a1_deck = FlashcardDeck {
+            id: "german-goethe-a1".to_string(),
+            title: "German A1 Starter Vocabulary".to_string(),
+            source: "anki-apkg".to_string(),
+            udc_code: Some("811.112.2".to_string()),
+            language_iso: Some("de".to_string()),
+            level: Some("A1".to_string()),
+            license: Some("CC-BY-SA-4.0".to_string()),
+            cards: vec![DeckCard {
+                id: "a1c1".to_string(),
+                front: "der Tisch".to_string(),
+                back: "the table".to_string(),
+                tags: vec!["a1".to_string(), "gender".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::decks::save_deck(&dir, &a2_deck).unwrap();
+        crate::decks::save_deck(&dir, &a1_deck).unwrap();
+
+        let session = build_lesson_inline_activities(&dir, &dir, "german-foundations", "m1", "l1", false, 6);
+        assert!(
+            session.steps.iter().all(|s| !s.source_label.contains("A2")),
+            "A2 deck leaked into Intro German course: {:?}",
+            session.steps.iter().map(|s| &s.source_label).collect::<Vec<_>>()
+        );
+        assert!(
+            session.steps.iter().any(|s| s.source_label.contains("A1")),
+            "Expected matching A1 card in Intro German course"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inline_activities_strip_captured_media_streams_and_wistia_metadata() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis_strip_wistia_md_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).unwrap();
+        let cdir = dir.join("courses").join("unlocking-german-grammar");
+        let ldir = cdir.join("m1").join("l1");
+        fs::create_dir_all(&ldir).unwrap();
+        fs::write(
+            cdir.join("course.json"),
+            serde_json::json!({
+                "schemaVersion": 1,
+                "id": "unlocking-german-grammar",
+                "title": "Unlocking German Grammar",
+                "classification": { "system": "udc", "code": "811.112.2", "label": "German" },
+                "modules": [{
+                    "id": "m1",
+                    "title": "Module 1",
+                    "lessons": [{ "id": "l1", "title": "Nouns & Slots", "assets": [] }]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            ldir.join("lesson.md"),
+            "# Nouns & Slots\n\n\
+             **Course:** Unlocking German Grammar  \n\
+             **Module:** Module 1  \n\
+             **Source:** https://example.com/courses/unlocking-german-grammar/lessons/nouns\n\n\
+             ## Captured Media Streams\n\
+             - **MP4**: https://embed-ssl.wistia.com/deliveries/10d3a063f0f5c71ed3330babc65c4dfb76cd8d11.bin\n\
+             - **WISTIA**: https://fast.wistia.net/embed/iframe/8z6ui9kcdj\n\
+             - **WISTIA**: https://fast.wistia.net/embed/iframe/c59jo3hfbubgms0mmh2g\n",
+        )
+        .unwrap();
+
+        let session =
+            build_lesson_inline_activities(&dir, &dir, "unlocking-german-grammar", "m1", "l1", true, 6);
+        assert!(
+            session.steps.is_empty(),
+            "Expected zero activities from pure stream metadata, got {:?}",
+            session.steps
+        );
+        let serialized = serde_json::to_string(&session).unwrap().to_ascii_lowercase();
+        for forbidden in ["mp4", "wistia", "https://", "deliveries/"] {
+            assert!(
+                !serialized.contains(forbidden),
+                "Leaked archiver metadata '{forbidden}' into inline activities: {serialized}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preserves_author_interleaved_syllabus_module_coherence_and_cases_title() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis_gf_order_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).unwrap();
+
+        let lessons = vec![
+            ("m1", "l1", "M1, L1: What is noun gender?", "video", "video.mp4", "# Noun Gender\nLearn der, die, das."),
+            ("m1", "l2", "M1: ✏️ Masculine endings practice", "quiz", "quiz_01/quiz.json", "Masculine endings drill."),
+            ("m1", "l3", "M1, L3: Neuter & feminine patterns", "video", "video.mp4", "# Noun Gender\nNeuter and feminine patterns."),
+            ("m1", "l4", "M1: ✏️ Combined endings practice", "quiz", "quiz_01/quiz.json", "Combined endings drill."),
+            ("m2", "l1", "M2, L1: Noun Plurals Explained", "video", "video.mp4", "# Noun Plurals\nPlural endings in German."),
+            ("m2", "l2", "M2: 📝 Noun Plurals - extra practice", "quiz", "quiz_01/quiz.json", "Extra plural practice."),
+            ("m2", "l9", "M2, L9: Mono Pathways #2", "video", "video.mp4", "masculine noun neuter noun masculine noun masculine noun masculine noun masculine noun"),
+            ("m3", "l1", "M3, L1: Understanding the 4 Cases", "video", "video.mp4", "# Four Cases\nOverview of cases."),
+            ("m4", "l6", "M4, L6: 📝 Declension patterns", "quiz", "quiz_01/quiz.json", "masculine noun masculine noun masculine noun masculine noun masculine noun masculine noun masculine noun masculine noun"),
+            ("m5", "l8", "M5, L8: 📝 Declension Patterns", "quiz", "quiz_01/quiz.json", "neuter noun neuter noun neuter noun neuter noun neuter noun neuter noun neuter noun neuter noun"),
+            ("m7", "l1", "M7, L1: Personal Pronouns Overview", "video", "video.mp4", "# Personal Pronouns\nich, du, er, sie, es."),
+            ("m7", "l8", "M7, L8: 📝 Pronouns - extra practice", "quiz", "quiz_01/quiz.json", "masculine noun masculine noun masculine noun masculine noun masculine noun masculine noun masculine noun masculine noun"),
+        ];
+
+        let cdir = dir.join("courses").join("german-foundations");
+        let mut mods_map: std::collections::BTreeMap<&str, Vec<serde_json::Value>> =
+            std::collections::BTreeMap::new();
+        for (mid, lid, title, atype, afile, md) in &lessons {
+            let ldir = cdir.join(mid).join(lid);
+            fs::create_dir_all(&ldir).unwrap();
+            fs::write(ldir.join("lesson.md"), md).unwrap();
+            mods_map.entry(mid).or_default().push(serde_json::json!({
+                "id": lid,
+                "title": title,
+                "assets": [{ "type": atype, "file": afile }]
+            }));
+        }
+        let modules: Vec<serde_json::Value> = mods_map
+            .into_iter()
+            .map(|(mid, ls)| serde_json::json!({ "id": mid, "title": mid, "lessons": ls }))
+            .collect();
+        fs::write(
+            cdir.join("course.json"),
+            serde_json::json!({
+                "schemaVersion": 1,
+                "id": "german-foundations",
+                "title": "German Foundations®",
+                "classification": { "system": "udc", "code": "811.112.2", "label": "German" },
+                "modules": modules
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Also include short primer ("Cases") + A1 course with "Short note about..." and late "Negations"
+        let pdir = dir.join("courses").join("unlocking-german");
+        fs::create_dir_all(pdir.join("m1/l1")).unwrap();
+        fs::write(pdir.join("m1/l1/lesson.md"), "# Cases\nOverview of German cases.").unwrap();
+        fs::write(
+            pdir.join("course.json"),
+            serde_json::json!({
+                "schemaVersion": 1,
+                "id": "unlocking-german",
+                "title": "Unlocking German Grammar",
+                "classification": { "system": "udc", "code": "811.112.2", "label": "German" },
+                "modules": [{ "id": "m1", "title": "Primer", "lessons": [{ "id": "l1", "title": "Cases", "assets": [{ "type": "video", "file": "video.mp4" }] }] }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let a1dir = dir.join("courses").join("speedygerman-a1");
+        let a1_lessons = [
+            ("l1", "Short note about the A1 Vocabulary"),
+            ("l2", "The German Alphabet"),
+            ("l3", "Basic Sentence Structure"),
+            ("l4", "Forming Questions"),
+            ("l5", "Daily Routines"),
+            ("l6", "Shopping in Town"),
+            ("l7", "At the Train Station"),
+            ("l8", "Ordering Coffee"),
+            ("l9", "Negations"),
+        ];
+        let mut a1_json_lessons = Vec::new();
+        for (lid, title) in a1_lessons {
+            let ldir = a1dir.join("m1").join(lid);
+            fs::create_dir_all(&ldir).unwrap();
+            fs::write(ldir.join("lesson.md"), format!("# {title}\nLesson notes.")).unwrap();
+            a1_json_lessons.push(serde_json::json!({
+                "id": lid,
+                "title": title,
+                "assets": [{ "type": "video", "file": "video.mp4" }]
+            }));
+        }
+        fs::write(
+            a1dir.join("course.json"),
+            serde_json::json!({
+                "schemaVersion": 1,
+                "id": "speedygerman-a1",
+                "title": "SpeedyGerman A1 Course",
+                "classification": { "system": "udc", "code": "811.112.2", "label": "German" },
+                "modules": [{ "id": "m1", "title": "A1", "lessons": a1_json_lessons }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let snap = build_concept_cartography_map(&dir, &dir, &dir, None);
+        let ng1 = snap
+            .nodes
+            .iter()
+            .find(|n| n.title == "Nouns & Gender 1")
+            .expect("expected Nouns & Gender 1");
+        let ng2 = snap
+            .nodes
+            .iter()
+            .find(|n| n.title == "Nouns & Gender 2")
+            .expect("expected Nouns & Gender 2");
+        let cases1 = snap
+            .nodes
+            .iter()
+            .find(|n| n.title == "Cases 1")
+            .expect("expected Cases 1");
+        let cases2 = snap
+            .nodes
+            .iter()
+            .find(|n| n.title == "Cases 2")
+            .expect("expected Cases 2");
+        let pronouns = snap
+            .nodes
+            .iter()
+            .find(|n| n.title.starts_with("Pronouns"))
+            .expect("expected Pronouns node");
+        let pron = snap
+            .nodes
+            .iter()
+            .find(|n| n.title.starts_with("Pronunciation & Alphabet"))
+            .expect("expected Pronunciation & Alphabet node");
+        let sent1 = snap
+            .nodes
+            .iter()
+            .find(|n| n.title == "Sentence Structure 1")
+            .expect("expected Sentence Structure 1");
+        let sent2 = snap
+            .nodes
+            .iter()
+            .find(|n| n.title == "Sentence Structure 2")
+            .expect("expected Sentence Structure 2");
+
+        // 1. Exact interleaved author syllabus order preserved inside Nouns & Gender 1 (`l1, l2, l3, l4`).
+        let ng1_ids: Vec<&str> = ng1.lessons.iter().map(|l| l.lesson_id.as_str()).collect();
+        assert_eq!(ng1_ids, vec!["l1", "l2", "l3", "l4"], "Author syllabus order was scrambled: {ng1_ids:?}");
+        assert!(
+            ng1.lessons.iter().all(|l| !l.lesson_title.contains("Mono Pathways") && !l.lesson_title.contains("Declension") && !l.lesson_title.contains("Pronouns")),
+            "Unexpected module leaked into Nouns & Gender 1: {:?}",
+            ng1.lessons.iter().map(|l| &l.lesson_title).collect::<Vec<_>>()
+        );
+
+        // 2. Module 2 coherence: `M2, L9: Mono Pathways #2` stays in Nouns & Gender 2 in exact order.
+        let ng2_ids: Vec<&str> = ng2.lessons.iter().map(|l| l.lesson_id.as_str()).collect();
+        assert_eq!(ng2_ids, vec!["l1", "l2", "l9"], "Expected M2 lessons intact in Nouns & Gender 2, got {ng2_ids:?}");
+
+        // 3. Bare "Cases" title lands in Cases 1 (never Sentence Structure 1).
+        assert!(cases1.lessons.iter().any(|l| l.lesson_title == "Cases"), "Expected 'Cases' in Cases 1");
+        assert!(sent1.lessons.iter().all(|l| l.lesson_title != "Cases"), "'Cases' leaked into Sentence Structure 1");
+
+        // 4. Late-course "Negations" splits into Sentence Structure 2.
+        assert!(sent2.lessons.iter().any(|l| l.lesson_title == "Negations"), "Expected 'Negations' in Sentence Structure 2");
+
+        // 5. "Short note about..." is filtered out so "The German Alphabet" is Lesson #1.
+        assert_eq!(pron.lessons[0].lesson_title, "The German Alphabet");
+
+        // 6. Declension patterns land in Cases 2 in strict syllabus order (M4, L6 before M5, L8).
+        let c2_titles: Vec<&str> = cases2.lessons.iter().map(|l| l.lesson_title.as_str()).collect();
+        assert_eq!(c2_titles.len(), 2, "Expected both Declension lessons in Cases 2, got {c2_titles:?}");
+        assert!(c2_titles[0].contains("M4, L6") && c2_titles[1].contains("M5, L8"));
+
+        // 7. Pronouns extra practice lands in Pronouns in syllabus order.
+        assert!(pronouns.lessons.iter().any(|l| l.lesson_title.contains("M7, L8")));
+        assert!(pronouns.lessons[0].lesson_title.contains("Overview"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_deck_catalog_excludes_dewiktionary_and_has_valid_german_mirrors() {
+        let catalog = open_deck_catalog();
+        for entry in &catalog {
+            if let Some(repo) = &entry.github_repo {
+                assert!(
+                    !repo.to_ascii_lowercase().contains("dewiktionary"),
+                    "Catalog entry '{}' must not reference non-deck repo dewiktionary: {repo}",
+                    entry.id
+                );
+            }
+        }
+        for id in [
+            "german-goethe-a1",
+            "german-top-1000",
+            "german-goethe-a2",
+            "german-b1-intermediate",
+        ] {
+            let entry = catalog
+                .iter()
+                .find(|e| e.id == id)
+                .unwrap_or_else(|| panic!("Missing German catalog entry '{id}'"));
+            let repo = entry
+                .github_repo
+                .as_deref()
+                .expect("German entry must have verified mirror chain");
+            assert!(
+                repo.contains("darigovresearch/Universal-Foreign-Language-Flashcards")
+                    || repo.contains("Vuizur/tatoeba-to-anki")
+                    || repo.contains("patrizia/anki_german_a1_vocab"),
+                "Unexpected German mirror chain for '{id}': {repo}"
+            );
+            assert_eq!(entry.asset_hint.as_deref(), Some("deu"));
+        }
     }
 }

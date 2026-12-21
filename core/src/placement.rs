@@ -984,6 +984,7 @@ let sit_matcher = SituationMatcher::new(&sit_catalog);
                         break;
                     }
                     if q.question_type == "context"
+                        || q.question_type.eq_ignore_ascii_case("order")
                         || q.correct.is_empty()
                         || crate::analysis::is_course_chatter_sentence(&q.question)
                     {

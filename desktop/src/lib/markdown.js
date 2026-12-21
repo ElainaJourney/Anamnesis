@@ -207,6 +207,32 @@ function renderInline(escapedText, options) {
 }
 
 /**
+ * Strip archiver-internal `## Captured Media Streams` sections (and their bullet items)
+ * from rendered lesson notes and read-aloud text without modifying `lesson.md` on disk.
+ *
+ * @param {string} markdown
+ * @returns {string}
+ */
+export function stripCapturedMediaStreams(markdown) {
+  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+  const kept = [];
+  let skipSection = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      const heading = trimmed.replace(/^#{1,6}\s+/, '').trim().toLowerCase();
+      skipSection = heading.includes('captured media') || heading.includes('media streams');
+      if (skipSection) continue;
+      kept.push(line);
+      continue;
+    }
+    if (skipSection) continue;
+    kept.push(line);
+  }
+  return kept.join('\n').trim();
+}
+
+/**
  * Convert SPEC v1.1 `lesson.md` text into safe, styled HTML.
  *
  * @param {string} markdown
@@ -214,7 +240,9 @@ function renderInline(escapedText, options) {
  * @returns {string}
  */
 export function renderLessonMarkdown(markdown, options = {}) {
-  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+  const cleaned = stripCapturedMediaStreams(markdown);
+  if (!cleaned) return '';
+  const lines = cleaned.split('\n');
   const html = [];
   let inCodeFence = false;
   let codeLines = [];

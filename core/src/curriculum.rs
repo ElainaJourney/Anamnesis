@@ -139,6 +139,10 @@ pub struct KolibriResolvedAsset {
     pub preset: String,
     pub file_size: u64,
     pub storage_url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assessment_item_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node_description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -466,6 +470,20 @@ pub fn materialize_curriculum_outline(
                     source_platform: Some(src),
                     external_url: Some(topic.source_url.to_string()),
                     status: "outline".to_string(),
+                });
+            }
+
+            if let Some(ch) = crate::challenges::builtin_challenge_for_topic(fw.id, unit.id, topic.id) {
+                if let Ok(ch_json) = serde_json::to_string_pretty(&ch) {
+                    let _ = fs::write(lesson_dir.join("challenge.json"), ch_json);
+                }
+                assets.push(LessonAsset {
+                    asset_type: "challenge".to_string(),
+                    file: "challenge.json".to_string(),
+                    html_file: None,
+                    source_platform: Some("anamnesis-builtin-challenge".to_string()),
+                    external_url: Some(topic.source_url.to_string()),
+                    status: "archived".to_string(),
                 });
             }
 
@@ -829,16 +847,19 @@ pub fn resolve_kolibri_lesson_assets_with_base(
         col_index(&node_meta.columns, "title").ok_or("content_contentnode.title missing")?;
     let cn_kind =
         col_index(&node_meta.columns, "kind").ok_or("content_contentnode.kind missing")?;
+    let cn_desc = col_index(&node_meta.columns, "description");
     let cn_parent = col_index(&node_meta.columns, "parent_id");
     let cn_avail = col_index(&node_meta.columns, "available");
 
+    #[derive(Clone)]
     struct NodeRow {
         id: String,
         title: String,
+        description: String,
         kind: String,
         parent_id: String,
     }
-    let mut topic_titles: HashMap<String, String> = HashMap::new();
+    let mut topic_tree: HashMap<String, (String, String)> = HashMap::new();
     let mut candidates: Vec<NodeRow> = Vec::new();
     reader.scan_table(node_meta.root_page, |_rid, cols| {
         let id = cols.get(cn_id).and_then(SqlVal::as_str).unwrap_or("");
@@ -853,7 +874,7 @@ pub fn resolve_kolibri_lesson_assets_with_base(
             .unwrap_or("")
             .to_string();
         if kind.eq_ignore_ascii_case("topic") {
-            topic_titles.insert(id.to_string(), title.to_string());
+            topic_tree.insert(id.to_string(), (title.to_string(), parent_id));
             return;
         }
         let available = cn_avail
@@ -864,18 +885,47 @@ pub fn resolve_kolibri_lesson_assets_with_base(
         if !available {
             return;
         }
+        let k_low = kind.to_ascii_lowercase();
         if matches!(
-            kind.to_ascii_lowercase().as_str(),
-            "video" | "document" | "audio"
+            k_low.as_str(),
+            "video" | "document" | "audio" | "exercise" | "html5"
         ) {
+            let description = cn_desc
+                .and_then(|i| cols.get(i))
+                .and_then(SqlVal::as_str)
+                .unwrap_or("")
+                .to_string();
             candidates.push(NodeRow {
                 id: id.to_string(),
                 title: title.to_string(),
-                kind: kind.to_ascii_lowercase(),
+                description,
+                kind: k_low,
                 parent_id,
             });
         }
     });
+
+    // Optional `content_assessmentmetadata` table for ordered Perseus item IDs.
+    let mut assessment_items_by_node: HashMap<String, Vec<String>> = HashMap::new();
+    if let Some(am_meta) = metas.get("content_assessmentmetadata") {
+        if let (Some(am_node), Some(am_ids)) = (
+            col_index(&am_meta.columns, "contentnode_id"),
+            col_index(&am_meta.columns, "assessment_item_ids"),
+        ) {
+            reader.scan_table(am_meta.root_page, |_rid, cols| {
+                let nid = cols.get(am_node).and_then(SqlVal::as_str).unwrap_or("");
+                let raw_ids = cols.get(am_ids).and_then(SqlVal::as_str).unwrap_or("");
+                if nid.is_empty() || raw_ids.is_empty() {
+                    return;
+                }
+                if let Ok(parsed) = serde_json::from_str::<Vec<String>>(raw_ids) {
+                    if !parsed.is_empty() {
+                        assessment_items_by_node.insert(nid.to_string(), parsed);
+                    }
+                }
+            });
+        }
+    }
 
     let lesson_tokens = tokenize_match_words(lesson_title);
     let ctx_tokens: HashSet<String> = tokenize_match_words(unit_title)
@@ -884,10 +934,241 @@ pub fn resolve_kolibri_lesson_assets_with_base(
         .collect();
     let lesson_norm = slugify(lesson_title);
 
-    let mut best_node: Option<(i32, NodeRow)> = None;
-    for node in candidates {
+    // Enrich matching with canonical topic & unit keywords when this lesson comes from a
+    // built-in framework (e.g. `"1D & 2D Motion Equations"` matching `"Projectile motion"`).
+    let mut expected_udc = String::new();
+    let mut keyword_tokens: HashSet<String> = HashSet::new();
+    let course_norm = slugify(course_title);
+    let unit_norm = slugify(unit_title);
+    for fw in canonical_curriculum_frameworks() {
+        let fw_norm = slugify(fw.title);
+        if fw_norm != course_norm
+            && !fw_norm.contains(&course_norm)
+            && !course_norm.contains(&fw_norm)
+        {
+            continue;
+        }
+        if expected_udc.is_empty() {
+            expected_udc = fw.udc_code.to_string();
+        }
+        for u in fw.units {
+            let u_norm = slugify(u.title);
+            let unit_match = unit_norm.contains(&u_norm) || u_norm.contains(&unit_norm);
+            for tp in u.topics {
+                let t_norm = slugify(tp.title);
+                if t_norm == lesson_norm
+                    || (!lesson_norm.is_empty()
+                        && (t_norm.contains(&lesson_norm) || lesson_norm.contains(&t_norm)))
+                {
+                    for kw in tp.keywords {
+                        keyword_tokens.extend(tokenize_match_words(kw));
+                    }
+                    if unit_match {
+                        for kw in u.keywords {
+                            keyword_tokens.extend(tokenize_match_words(kw));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if expected_udc.is_empty() {
+        let ct_low = course_title.to_ascii_lowercase();
+        if ct_low.contains("computer science")
+            || ct_low.contains("programming")
+            || ct_low.contains("html")
+            || ct_low.contains("sql")
+            || ct_low.contains("javascript")
+        {
+            expected_udc = "004".to_string();
+        } else if ct_low.contains("math")
+            || ct_low.contains("algebra")
+            || ct_low.contains("calculus")
+            || ct_low.contains("geometry")
+            || ct_low.contains("statistic")
+        {
+            expected_udc = "51".to_string();
+        } else if ct_low.contains("physics") {
+            expected_udc = "53".to_string();
+        } else if ct_low.contains("chemistry") {
+            expected_udc = "54".to_string();
+        } else if ct_low.contains("biology") {
+            expected_udc = "57".to_string();
+        } else if ct_low.contains("economics") || ct_low.contains("finance") {
+            expected_udc = "33".to_string();
+        }
+    }
+
+    let is_generic_kolibri_token = |t: &str| -> bool {
+        matches!(
+            t,
+            "numbers" | "number" | "base" | "bases" | "systems" | "system" | "models" | "model"
+                | "problems" | "problem" | "practice" | "review" | "intro" | "introduction"
+                | "foundations" | "foundation" | "basics" | "basic" | "concepts" | "concept"
+                | "unit" | "quiz" | "test" | "values" | "value" | "data" | "form" | "forms"
+        )
+    };
+
+    let node_matches_expected_domain = |start_parent: &str, node_title: &str| -> bool {
+        if expected_udc.is_empty() || topic_tree.is_empty() {
+            return true;
+        }
+        let mut ancestors: Vec<String> = Vec::new();
+        let mut cur = start_parent;
+        for _ in 0..14 {
+            let Some((ptitle, next_parent)) = topic_tree.get(cur) else {
+                break;
+            };
+            ancestors.push(ptitle.to_ascii_lowercase());
+            if next_parent.is_empty() || next_parent == cur {
+                break;
+            }
+            cur = next_parent;
+        }
+        if ancestors.is_empty() {
+            return true;
+        }
+        let joined = format!("{} | {}", ancestors.join(" | "), node_title.to_ascii_lowercase());
+        let has_computing = [
+            "computing",
+            "computer science",
+            "computer programming",
+            "ap®︎ computer science",
+            "ap computer science",
+            "hour of code",
+            "pixar in a box",
+            "code.org",
+            "cryptography",
+            "algorithms",
+            "internet",
+            "computers",
+        ]
+        .iter()
+        .any(|k| ancestors.iter().any(|a| a.contains(k)));
+        let has_math = [
+            "math",
+            "arithmetic",
+            "pre-algebra",
+            "algebra",
+            "geometry",
+            "trigonometry",
+            "precalculus",
+            "calculus",
+            "statistics",
+            "differential equations",
+            "linear algebra",
+            "early math",
+            "grade",
+        ]
+        .iter()
+        .any(|k| ancestors.iter().any(|a| a.contains(k)));
+        let has_science = [
+            "science",
+            "physics",
+            "chemistry",
+            "biology",
+            "cosmology",
+            "astronomy",
+            "earth",
+            "electrical engineering",
+            "organic chemistry",
+            "health and medicine",
+        ]
+        .iter()
+        .any(|k| ancestors.iter().any(|a| a.contains(k)));
+        let has_economics = [
+            "economics",
+            "finance",
+            "macroeconomics",
+            "microeconomics",
+            "capital markets",
+        ]
+        .iter()
+        .any(|k| ancestors.iter().any(|a| a.contains(k)));
+        let has_humanities = [
+            "humanities",
+            "arts and humanities",
+            "history",
+            "government",
+            "civics",
+            "art history",
+            "us history",
+            "world history",
+            "grammar",
+            "reading",
+        ]
+        .iter()
+        .any(|k| ancestors.iter().any(|a| a.contains(k)));
+
+        if expected_udc.starts_with("004") {
+            let has_non_ee_science = has_science
+                && !ancestors.iter().any(|a| a.contains("electrical engineering"));
+            has_computing && !has_math && !has_economics && !has_humanities && !has_non_ee_science
+        } else if expected_udc.starts_with("51") {
+            has_math && !has_computing && !has_humanities && !has_economics
+        } else if expected_udc.starts_with("52")
+            || expected_udc.starts_with("53")
+            || expected_udc.starts_with("54")
+            || expected_udc.starts_with("55")
+            || expected_udc.starts_with("57")
+            || expected_udc.starts_with("61")
+            || expected_udc.starts_with("621.3")
+        {
+            if !has_science {
+                return false;
+            }
+            if expected_udc.starts_with("53") {
+                return !joined.contains("biology") && !joined.contains("organic chemistry");
+            }
+            if expected_udc.starts_with("54") {
+                return !joined.contains("biology") && !joined.contains("cosmology");
+            }
+            if expected_udc.starts_with("57") {
+                return !joined.contains("physics") && !joined.contains("cosmology");
+            }
+            true
+        } else if expected_udc.starts_with("33") {
+            has_economics
+        } else if expected_udc.starts_with("342")
+            || expected_udc.starts_with('7')
+            || expected_udc.starts_with('8')
+            || expected_udc.starts_with('9')
+        {
+            has_humanities && !has_math && !has_computing && !has_science
+        } else {
+            true
+        }
+    };
+
+    let ancestor_context_score = |start_parent: &str| -> i32 {
+        let mut cur = start_parent;
+        let mut total = 0i32;
+        for _ in 0..5 {
+            let Some((ptitle, next_parent)) = topic_tree.get(cur) else {
+                break;
+            };
+            let ptoks = tokenize_match_words(ptitle);
+            total += ctx_tokens.intersection(&ptoks).count() as i32;
+            if next_parent.is_empty() || next_parent == cur {
+                break;
+            }
+            cur = next_parent;
+        }
+        total
+    };
+
+    let has_specific_overlap = |node: &NodeRow| -> bool {
         let nt = tokenize_match_words(&node.title);
-        let overlap = lesson_tokens.intersection(&nt).count() as i32;
+        lesson_tokens
+            .iter()
+            .chain(keyword_tokens.iter())
+            .any(|t| !is_generic_kolibri_token(t) && nt.contains(t))
+    };
+
+    let score_node = |node: &NodeRow| -> i32 {
+        let nt = tokenize_match_words(&node.title);
+        let title_overlap = lesson_tokens.intersection(&nt).count() as i32;
+        let kw_overlap = keyword_tokens.intersection(&nt).count() as i32;
         let node_norm = slugify(&node.title);
         let exact_bonus = if !lesson_norm.is_empty() && node_norm == lesson_norm {
             10
@@ -898,26 +1179,77 @@ pub fn resolve_kolibri_lesson_assets_with_base(
         } else {
             0
         };
-        let parent_bonus = topic_titles
-            .get(&node.parent_id)
-            .map(|pt| {
-                let ptoks = tokenize_match_words(pt);
-                ctx_tokens.intersection(&ptoks).count() as i32
-            })
-            .unwrap_or(0);
-        let kind_bonus = if node.kind == "video" { 2 } else { 0 };
-        let score = overlap * 4 + exact_bonus + parent_bonus * 2 + kind_bonus;
-        if overlap == 0 && exact_bonus == 0 {
-            continue;
+        if title_overlap == 0 && kw_overlap == 0 && exact_bonus == 0 {
+            return 0;
         }
-        if best_node.as_ref().is_none_or(|(bs, _)| score > *bs) {
-            best_node = Some((score, node));
+        let parent_bonus = ancestor_context_score(&node.parent_id);
+        let kind_bonus = match node.kind.as_str() {
+            "video" => 3,
+            "html5" => 2,
+            "exercise" => 1,
+            _ => 0,
+        };
+        title_overlap * 4 + kw_overlap * 2 + exact_bonus + parent_bonus * 2 + kind_bonus
+    };
+
+    // 0. Hard top-level Kolibri domain isolation BEFORE scoring any candidate node.
+    candidates.retain(|node| node_matches_expected_domain(&node.parent_id, &node.title));
+
+    // 1. Pick top instructional media node (video / audio / document / html5).
+    let mut best_media: Option<(i32, NodeRow)> = None;
+    let mut scored_exercises: Vec<(i32, NodeRow)> = Vec::new();
+    for node in candidates {
+        let sc = score_node(&node);
+        if node.kind == "exercise" {
+            if sc > 0 {
+                scored_exercises.push((sc, node));
+            } else {
+                // Keep reference for same-parent companion check below.
+                scored_exercises.push((0, node));
+            }
+        } else if sc > 0 && best_media.as_ref().is_none_or(|(bs, _)| sc > *bs) {
+            best_media = Some((sc, node));
         }
     }
 
-    let Some((_, matched_node)) = best_node else {
+    let mut chosen_nodes: Vec<NodeRow> = Vec::new();
+    let media_parent_id = best_media.as_ref().map(|(_, n)| n.parent_id.clone());
+    if let Some((_, media_node)) = best_media {
+        chosen_nodes.push(media_node);
+    }
+
+    // 2. Attach up to 2 companion Perseus exercises (directly matched with specific subject
+    //    terms and sc >= 8, OR sharing the matched video's exact parent topic).
+    scored_exercises.retain(|(sc, ex)| {
+        let shares_parent = media_parent_id
+            .as_ref()
+            .is_some_and(|mp| !mp.is_empty() && *mp == ex.parent_id);
+        shares_parent || (*sc >= 8 && has_specific_overlap(ex))
+    });
+    scored_exercises.sort_by(|(a_sc, a_n), (b_sc, b_n)| {
+        let a_sib = media_parent_id
+            .as_ref()
+            .is_some_and(|mp| !mp.is_empty() && *mp == a_n.parent_id);
+        let b_sib = media_parent_id
+            .as_ref()
+            .is_some_and(|mp| !mp.is_empty() && *mp == b_n.parent_id);
+        b_sib
+            .cmp(&a_sib)
+            .then_with(|| b_sc.cmp(a_sc))
+            .then_with(|| a_n.title.cmp(&b_n.title))
+    });
+    for (_, ex) in scored_exercises.into_iter().take(2) {
+        if !chosen_nodes.iter().any(|c| c.id == ex.id) {
+            chosen_nodes.push(ex);
+        }
+    }
+
+    if chosen_nodes.is_empty() {
         return Ok(Vec::new());
-    };
+    }
+
+    let chosen_map: HashMap<String, &NodeRow> =
+        chosen_nodes.iter().map(|n| (n.id.clone(), n)).collect();
 
     let lf_id = col_index(&local_meta.columns, "id").ok_or("content_localfile.id missing")?;
     let lf_ext = col_index(&local_meta.columns, "extension")
@@ -933,6 +1265,7 @@ pub fn resolve_kolibri_lesson_assets_with_base(
     let cf_size = col_index(&file_meta.columns, "file_size");
 
     struct FileLink {
+        node_id: String,
         local_id: String,
         preset: String,
         file_size: u64,
@@ -940,7 +1273,7 @@ pub fn resolve_kolibri_lesson_assets_with_base(
     let mut links: Vec<FileLink> = Vec::new();
     reader.scan_table(file_meta.root_page, |_rid, cols| {
         let nid = cols.get(cf_node).and_then(SqlVal::as_str).unwrap_or("");
-        if nid != matched_node.id {
+        if !chosen_map.contains_key(nid) {
             return;
         }
         let is_thumb = cf_thumb
@@ -966,6 +1299,7 @@ pub fn resolve_kolibri_lesson_assets_with_base(
             .unwrap_or(0)
             .max(0) as u64;
         links.push(FileLink {
+            node_id: nid.to_string(),
             local_id: local_id.to_string(),
             preset,
             file_size,
@@ -997,15 +1331,25 @@ pub fn resolve_kolibri_lesson_assets_with_base(
 
     let mut resolved = Vec::new();
     for link in links {
+        let Some(matched_node) = chosen_map.get(&link.node_id) else {
+            continue;
+        };
         let Some((ext, lf_sz)) = local_info.get(&link.local_id) else {
             continue;
         };
-        if !matches!(ext.as_str(), "mp4" | "webm" | "vtt" | "pdf" | "mp3" | "m4a") {
+        if !matches!(
+            ext.as_str(),
+            "mp4" | "webm" | "vtt" | "pdf" | "mp3" | "m4a" | "perseus" | "zip"
+        ) {
             continue;
         }
         let Some(url) = kolibri_storage_url(base_url, &link.local_id, ext) else {
             continue;
         };
+        let item_ids = assessment_items_by_node
+            .get(&matched_node.id)
+            .cloned()
+            .unwrap_or_default();
         resolved.push(KolibriResolvedAsset {
             node_id: matched_node.id.clone(),
             node_title: matched_node.title.clone(),
@@ -1015,9 +1359,12 @@ pub fn resolve_kolibri_lesson_assets_with_base(
             preset: link.preset,
             file_size: if link.file_size > 0 { link.file_size } else { *lf_sz },
             storage_url: url,
+            assessment_item_ids: item_ids,
+            node_description: matched_node.description.clone(),
         });
     }
-    // Prefer low_res/standard video first (fast download, gentle on peer bandwidth) plus captions/docs.
+    // Prefer low_res/standard video first (fast download, gentle on peer bandwidth),
+    // followed by captions, Perseus exercises, HTML5 interactive apps, PDFs, and audio.
     resolved.sort_by_key(|a| match a.extension.as_str() {
         "mp4" | "webm" => {
             if a.preset.contains("low") {
@@ -1027,8 +1374,10 @@ pub fn resolve_kolibri_lesson_assets_with_base(
             }
         }
         "vtt" => 2,
-        "pdf" => 3,
-        _ => 4,
+        "perseus" => 3,
+        "zip" => 4,
+        "pdf" => 5,
+        _ => 6,
     });
     Ok(resolved)
 }
@@ -1159,6 +1508,16 @@ const ADJACENT_BRANCH_PATHS: &[BranchPathRule] = &[
         anchor_udc_or_id: "004.43",
         target_framework_id: "blender-scripting-for-artists",
         blurb: "apply Python creatively to automate 3D scenes and author Blender add-ons",
+    },
+    BranchPathRule {
+        anchor_udc_or_id: "004.021",
+        target_framework_id: "ka-html-css-web",
+        blurb: "pair CS fundamentals with live HTML & CSS webpage building challenges",
+    },
+    BranchPathRule {
+        anchor_udc_or_id: "004.021",
+        target_framework_id: "ka-sql-databases",
+        blurb: "master relational queries, aggregation, and joins with interactive SQL challenges",
     },
     BranchPathRule {
         anchor_udc_or_id: "004.021",
@@ -2479,68 +2838,229 @@ pub fn phet_simulation_download_url(sim_slug: &str) -> Option<String> {
 }
 
 /// Find the chapter *Kurs-Paket* PDF URL inside COERLL *Deutsch im Blick* HTML index.
-pub fn resolve_dib_chapter_pdf_url(index_html: &str, chapter_num: usize) -> Option<String> {
-    if !(1..=10).contains(&chapter_num) {
-        return None;
+fn contains_whole_token_before_non_digit(hay: &str, needle: &str) -> bool {
+    let mut start = 0;
+    while let Some(rel) = hay[start..].find(needle) {
+        let abs = start + rel;
+        let end = abs + needle.len();
+        let next_ch = hay[end..].chars().next();
+        if !next_ch.is_some_and(|c| c.is_ascii_digit()) {
+            return true;
+        }
+        start = end;
     }
-    let ch_pad = format!("{chapter_num:02}");
-    let german_words = [
-        "", "eins", "zwei", "drei", "vier", "fuenf", "sechs", "sieben", "acht", "neun", "zehn",
-    ];
-    let german_umlaut = [
-        "", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn",
-    ];
-    let patterns = [
+    false
+}
+
+fn contains_whole_alpha_word(hay: &str, word: &str) -> bool {
+    let mut start = 0;
+    while let Some(rel) = hay[start..].find(word) {
+        let abs = start + rel;
+        let end = abs + word.len();
+        let prev_ok = hay[..abs]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphabetic());
+        let next_ok = hay[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphabetic());
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
+fn matches_dib_chapter(low_text: &str, n: usize) -> bool {
+    if !(1..=10).contains(&n) {
+        return false;
+    }
+    let ch_pad = format!("{n:02}");
+    let padded = [
         format!("kap{ch_pad}"),
         format!("kap_{ch_pad}"),
         format!("kap-{ch_pad}"),
         format!("kapitel{ch_pad}"),
         format!("kapitel_{ch_pad}"),
         format!("kapitel-{ch_pad}"),
+        format!("k_{ch_pad}"),
+        format!("k-{ch_pad}"),
+        format!("k{ch_pad}"),
         format!("ch{ch_pad}"),
         format!("chapter{ch_pad}"),
         format!("chapter_{ch_pad}"),
-        german_words[chapter_num].to_string(),
-        german_umlaut[chapter_num].to_string(),
     ];
+    if padded.iter().any(|p| low_text.contains(p.as_str())) {
+        return true;
+    }
+    let unpadded = [
+        format!("kap{n}"),
+        format!("kap_{n}"),
+        format!("kap-{n}"),
+        format!("kapitel {n}"),
+        format!("kapitel{n}"),
+        format!("kapitel_{n}"),
+        format!("k_{n}"),
+        format!("k-{n}"),
+        format!("k{n}"),
+        format!("ch{n}"),
+        format!("chapter {n}"),
+        format!("chapter{n}"),
+    ];
+    if unpadded
+        .iter()
+        .any(|p| contains_whole_token_before_non_digit(low_text, p.as_str()))
+    {
+        return true;
+    }
+    let german_words = [
+        "", "eins", "zwei", "drei", "vier", "fuenf", "sechs", "sieben", "acht", "neun", "zehn",
+    ];
+    let german_umlaut = [
+        "", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn",
+    ];
+    contains_whole_alpha_word(low_text, german_words[n])
+        || contains_whole_alpha_word(low_text, german_umlaut[n])
+}
 
-    let mut rest = index_html;
-    while let Some(pos) = rest.to_ascii_lowercase().find("href=") {
-        let after = &rest[pos + 5..];
-        let quote = after.chars().next()?;
-        let (href, tail) = if quote == '"' || quote == '\'' {
+/// Extract ranked HTTPS candidate PDF URLs for a *Deutsch im Blick* chapter (`1..=10`) from a
+/// COERLL chapter ToC (`toc.php?k=N`) or site index page (`siteindex.php` / `sitemap.php`).
+pub fn resolve_dib_chapter_pdf_candidates(
+    html: &str,
+    chapter_num: usize,
+    is_chapter_toc_page: bool,
+) -> Vec<String> {
+    if !(1..=10).contains(&chapter_num) {
+        return Vec::new();
+    }
+    let lower_html = html.to_ascii_lowercase();
+    let mut scored: Vec<(i32, String)> = Vec::new();
+    let mut scan_pos = 0usize;
+
+    while let Some(rel) = lower_html[scan_pos..].find("href=") {
+        let abs_href = scan_pos + rel;
+        let val_start = abs_href + 5;
+        let after = &html[val_start..];
+        let Some(quote) = after.chars().next() else {
+            break;
+        };
+        let (href, after_val_abs) = if quote == '"' || quote == '\'' {
             let inner = &after[1..];
-            let end = inner.find(quote)?;
-            (&inner[..end], &inner[end + 1..])
+            let Some(end) = inner.find(quote) else {
+                scan_pos = val_start + 1;
+                continue;
+            };
+            (&inner[..end], val_start + 1 + end + 1)
         } else {
             let end = after.find([' ', '>', '\n', '\r']).unwrap_or(after.len());
-            (&after[..end], &after[end..])
+            (&after[..end], val_start + end)
         };
-        rest = tail;
-        let low_href = href.to_ascii_lowercase();
-        if !low_href.contains(".pdf") {
-            continue;
+        scan_pos = after_val_abs;
+
+        let trimmed = href.trim();
+        let low_href = trimmed.to_ascii_lowercase();
+        let mut before_start = abs_href.saturating_sub(140);
+        while before_start < abs_href && !html.is_char_boundary(before_start) {
+            before_start += 1;
         }
-        let anchor_end = rest
+        let close_rel = html[after_val_abs..]
             .to_ascii_lowercase()
             .find("</a>")
-            .unwrap_or_else(|| rest.len().min(80));
+            .unwrap_or_else(|| html[after_val_abs..].len().min(80));
+        let mut ctx_end = (after_val_abs + close_rel + 60).min(html.len());
+        while ctx_end > after_val_abs && !html.is_char_boundary(ctx_end) {
+            ctx_end -= 1;
+        }
         let low_ctx = format!(
-            "{low_href} {}",
-            rest[..anchor_end].to_ascii_lowercase()
+            "{} {low_href} {}",
+            html[before_start..abs_href].to_ascii_lowercase(),
+            html[after_val_abs..ctx_end].to_ascii_lowercase()
         );
-        if patterns.iter().any(|p| !p.is_empty() && low_ctx.contains(p.as_str())) {
-            let trimmed = href.trim();
-            if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-                return Some(trimmed.replace("http://coerll.utexas.edu", "https://coerll.utexas.edu"));
-            }
-            if trimmed.starts_with('/') {
-                return Some(format!("https://coerll.utexas.edu{trimmed}"));
-            }
-            return Some(format!("{COERLL_DIB_URL}{}", trimmed.trim_start_matches("./")));
+
+        let is_pdf_link = low_href.contains(".pdf")
+            || ((low_href.contains("box.com/") || low_href.contains("utexas.edu/"))
+                && low_ctx.contains("pdf"));
+        if !is_pdf_link {
+            continue;
+        }
+
+        let href_matches_target = matches_dib_chapter(&low_href, chapter_num);
+        let ctx_matches_target = matches_dib_chapter(&low_ctx, chapter_num);
+        let href_matches_other = !href_matches_target
+            && (1..=10).any(|other| other != chapter_num && matches_dib_chapter(&low_href, other));
+        if href_matches_other {
+            continue;
+        }
+        if !href_matches_target && !ctx_matches_target && !is_chapter_toc_page {
+            continue;
+        }
+
+        let mut score = if is_chapter_toc_page { 20 } else { 0 };
+        if href_matches_target {
+            score += 140;
+        }
+        if ctx_matches_target {
+            score += 100;
+        }
+        if ["kurspaket", "kurs-paket", "mb]", " mb", "complete", "full"]
+            .iter()
+            .any(|k| low_ctx.contains(k) || low_href.contains(k))
+        {
+            score += 80;
+        }
+        if ["vocab", "wortschatz", "flashcard", "answer", "key"]
+            .iter()
+            .any(|k| low_href.contains(k) || low_ctx.contains(k))
+        {
+            score -= 60;
+        }
+
+        let resolved_url = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+            trimmed.replace("http://coerll.utexas.edu", "https://coerll.utexas.edu")
+        } else if trimmed.starts_with('/') {
+            format!("https://coerll.utexas.edu{trimmed}")
+        } else {
+            format!("{COERLL_DIB_URL}{}", trimmed.trim_start_matches("./"))
+        };
+        scored.push((score, resolved_url));
+    }
+
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (_, url) in scored {
+        if seen.insert(url.clone()) {
+            out.push(url);
         }
     }
-    None
+    out
+}
+
+pub fn resolve_dib_chapter_pdf_url(index_html: &str, chapter_num: usize) -> Option<String> {
+    resolve_dib_chapter_pdf_candidates(index_html, chapter_num, false)
+        .into_iter()
+        .next()
+}
+
+/// Direct HTTPS probe URLs for *Deutsch im Blick* chapter PDFs if HTML pages change layout.
+pub fn dib_direct_pdf_fallback_urls(chapter_num: usize) -> Vec<String> {
+    if !(1..=10).contains(&chapter_num) {
+        return Vec::new();
+    }
+    let ch_pad = format!("{chapter_num:02}");
+    vec![
+        format!("https://coerll.utexas.edu/dib/pdfs/kap_{ch_pad}.pdf"),
+        format!("https://coerll.utexas.edu/dib/pdfs/kap{ch_pad}.pdf"),
+        format!("https://coerll.utexas.edu/dib/pdfs/dib_kap{ch_pad}.pdf"),
+        format!("https://coerll.utexas.edu/dib/pdfs/k_{ch_pad}.pdf"),
+        format!("https://coerll.utexas.edu/dib/pdfs/k{ch_pad}.pdf"),
+        format!("https://coerll.utexas.edu/dib/pdfs/Kapitel_{ch_pad}.pdf"),
+        format!("https://coerll.utexas.edu/dib/pdfs/Kapitel{ch_pad}.pdf"),
+        format!("https://coerll.utexas.edu/dib/pdfs/kap_{chapter_num}.pdf"),
+        format!("https://coerll.utexas.edu/dib/pdfs/k_{chapter_num}.pdf"),
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -2585,7 +3105,7 @@ macro_rules! unit {
     };
 }
 
-const FRAMEWORKS: [CurriculumFramework; 57] = [
+const FRAMEWORKS: [CurriculumFramework; 59] = [
     // =======================================================================
     // WING 0 — Computing, Algorithms, 3D Design & Game Engines
     // =======================================================================
@@ -4266,22 +4786,82 @@ const FRAMEWORKS: [CurriculumFramework; 57] = [
         summary: "First-year university German course with downloadable chapter Kurs-Paket PDF workbooks covering real spoken German from greetings to culture.",
         units: &[
             unit!("u1-greetings", 1, "greetings_intro", "Willkommen & Daily Life", "👋", "Introductions, alphabet, numbers, campus, and everyday expressions.", ["german", "deutsch im blick", "greetings", "willkommen"], [
-                topic!("t1-kap1", "Kapitel 1: Willkommen! (Kurs-Paket PDF)", "Greetings, introductions, basic questions, and German sounds.", ["kapitel 1", "greetings", "willkommen"], "https://coerll.utexas.edu/dib/?page=index", "dib_kap:1"),
-                topic!("t2-kap2", "Kapitel 2: Das bin ich (Kurs-Paket PDF)", "Describing yourself, studies, hobbies, and present-tense verbs.", ["kapitel 2", "present tense", "hobbies"], "https://coerll.utexas.edu/dib/?page=index", "dib_kap:2"),
+                topic!("t1-kap1", "Kapitel 1: Willkommen! (Kurs-Paket PDF)", "Greetings, introductions, basic questions, and German sounds.", ["kapitel 1", "greetings", "willkommen"], "https://coerll.utexas.edu/dib/toc.php?k=1", "dib_kap:1"),
+                topic!("t2-kap2", "Kapitel 2: Das bin ich (Kurs-Paket PDF)", "Describing yourself, studies, hobbies, and present-tense verbs.", ["kapitel 2", "present tense", "hobbies"], "https://coerll.utexas.edu/dib/toc.php?k=2", "dib_kap:2"),
             ]),
             unit!("u2-nouns", 2, "nouns_gender", "Home, Family & Possessions", "🏷️", "Nouns, articles, gender, plurals, and describing rooms and family.", ["noun", "gender", "family", "home"], [
-                topic!("t1-kap3", "Kapitel 3: Meine Familie & Freunde (PDF)", "Family vocabulary, possessive articles, and accusative basics.", ["kapitel 3", "family", "accusative"], "https://coerll.utexas.edu/dib/?page=index", "dib_kap:3"),
-                topic!("t2-kap4", "Kapitel 4: Wie ich wohne (PDF)", "Apartments, furniture, colors, and adjectives.", ["kapitel 4", "home", "housing"], "https://coerll.utexas.edu/dib/?page=index", "dib_kap:4"),
+                topic!("t1-kap3", "Kapitel 3: Meine Familie & Freunde (PDF)", "Family vocabulary, possessive articles, and accusative basics.", ["kapitel 3", "family", "accusative"], "https://coerll.utexas.edu/dib/toc.php?k=3", "dib_kap:3"),
+                topic!("t2-kap4", "Kapitel 4: Wie ich wohne (PDF)", "Apartments, furniture, colors, and adjectives.", ["kapitel 4", "home", "housing"], "https://coerll.utexas.edu/dib/toc.php?k=4", "dib_kap:4"),
             ]),
             unit!("u3-verbs", 3, "verbs", "Food, Routines & Past Tense", "🍽️", "Dining, shopping, separable verbs, and conversational Perfekt.", ["food", "routine", "perfekt", "past tense"], [
-                topic!("t1-kap5", "Kapitel 5: Freizeit & Sport (PDF)", "Free-time activities, modal verbs, and scheduling.", ["kapitel 5", "modal verb", "leisure"], "https://coerll.utexas.edu/dib/?page=index", "dib_kap:5"),
-                topic!("t2-kap6", "Kapitel 6: Guten Appetit! (PDF)", "Ordering food, markets, groceries, and dining etiquette.", ["kapitel 6", "food", "ordering"], "https://coerll.utexas.edu/dib/?page=index", "dib_kap:6"),
+                topic!("t1-kap5", "Kapitel 5: Freizeit & Sport (PDF)", "Free-time activities, modal verbs, and scheduling.", ["kapitel 5", "modal verb", "leisure"], "https://coerll.utexas.edu/dib/toc.php?k=5", "dib_kap:5"),
+                topic!("t2-kap6", "Kapitel 6: Guten Appetit! (PDF)", "Ordering food, markets, groceries, and dining etiquette.", ["kapitel 6", "food", "ordering"], "https://coerll.utexas.edu/dib/toc.php?k=6", "dib_kap:6"),
             ]),
             unit!("u4-cases", 4, "cases", "Travel, City & Cultural Perspectives", "🧭", "Transit, directions, dative/two-way prepositions, and storytelling.", ["dative", "preposition", "travel", "directions"], [
-                topic!("t1-kap7", "Kapitel 7: Feste & Feiertage (PDF)", "Dates, celebrations, and cultural traditions.", ["kapitel 7", "dates", "holidays"], "https://coerll.utexas.edu/dib/?page=index", "dib_kap:7"),
-                topic!("t2-kap8", "Kapitel 8: Multikulturelle Gesellschaft (PDF)", "Diversity, migration, and contemporary German society.", ["kapitel 8", "society", "dative"], "https://coerll.utexas.edu/dib/?page=index", "dib_kap:8"),
-                topic!("t3-kap9", "Kapitel 9: Reisen & Orientierung (PDF)", "Trains, directions, past narratives, and travel plans.", ["kapitel 9", "travel", "directions"], "https://coerll.utexas.edu/dib/?page=index", "dib_kap:9"),
-                topic!("t4-kap10", "Kapitel 10: Medien, Umwelt & Zukunft (PDF)", "Media, ecology, and expressing opinions in German.", ["kapitel 10", "media", "environment"], "https://coerll.utexas.edu/dib/?page=index", "dib_kap:10"),
+                topic!("t1-kap7", "Kapitel 7: Feste & Feiertage (PDF)", "Dates, celebrations, and cultural traditions.", ["kapitel 7", "dates", "holidays"], "https://coerll.utexas.edu/dib/toc.php?k=7", "dib_kap:7"),
+                topic!("t2-kap8", "Kapitel 8: Multikulturelle Gesellschaft (PDF)", "Diversity, migration, and contemporary German society.", ["kapitel 8", "society", "dative"], "https://coerll.utexas.edu/dib/toc.php?k=8", "dib_kap:8"),
+                topic!("t3-kap9", "Kapitel 9: Reisen & Orientierung (PDF)", "Trains, directions, past narratives, and travel plans.", ["kapitel 9", "travel", "directions"], "https://coerll.utexas.edu/dib/toc.php?k=9", "dib_kap:9"),
+                topic!("t4-kap10", "Kapitel 10: Medien, Umwelt & Zukunft (PDF)", "Media, ecology, and expressing opinions in German.", ["kapitel 10", "media", "environment"], "https://coerll.utexas.edu/dib/toc.php?k=10", "dib_kap:10"),
+            ]),
+        ],
+    },
+
+    // =======================================================================
+    // Additional Khan Academy Computing Courses with Live Interactive Challenges
+    // =======================================================================
+    CurriculumFramework {
+        id: "ka-html-css-web",
+        title: "Intro to HTML/CSS: Making Webpages (Khan Academy)",
+        udc_code: "004.738.5",
+        udc_label: "Web Development (HTML & CSS)",
+        provider: "khan_academy",
+        instructor: "Khan Academy",
+        license: KHAN_ACADEMY_LICENSE,
+        attribution_notice: KHAN_ACADEMY_ATTRIBUTION_NOTICE,
+        attribution_url: KHAN_ACADEMY_ATTRIBUTION_URL,
+        kolibri_channel_id: Some(KHAN_ACADEMY_KOLIBRI_CHANNEL_EN),
+        requires_plugin_id: None,
+        summary: "Interactive offline HTML/CSS course covering semantic structure, selectors, colors, the box model, and accessible flexbox navigation.",
+        units: &[
+            unit!("u1-html-structure", 1, "web_html_structure", "Semantic HTML Structure", "🧱", "Headings, paragraphs, lists, and accessible document outlines.", ["html", "heading", "list", "semantic", "webpage"], [
+                topic!("t1-headings-lists", "HTML Basics: Headings, Paragraphs & Lists", "Author clear semantic page structure with h1, p, ul, and li.", ["html", "headings", "lists"], "https://www.khanacademy.org/computing/computer-programming/html-css/intro-to-html"),
+            ]),
+            unit!("u2-css-selectors", 2, "web_css_styling", "CSS Selectors & Color", "🎨", "Class selectors, colors, contrast, and typography styling.", ["css", "selector", "class", "color", "background"], [
+                topic!("t1-colors-classes", "CSS Classes, Colors & Contrast", "Style elements cleanly with class selectors and readable palettes.", ["css", "class", "color"], "https://www.khanacademy.org/computing/computer-programming/html-css/intro-to-css"),
+            ]),
+            unit!("u3-box-layout", 3, "web_layout", "Box Model & Spacing", "📦", "Content, padding, border, and margin layout spacing.", ["box model", "padding", "border", "margin", "layout"], [
+                topic!("t1-box-model", "The CSS Box Model", "Control inner breathing room, borders, and outer margins.", ["box model", "padding", "margin"], "https://www.khanacademy.org/computing/computer-programming/html-css/css-layout-properties"),
+            ]),
+            unit!("u4-flexbox-a11y", 4, "web_accessibility", "Flexbox Navigation & Accessibility", "♿", "Accessible landmarks, aria labels, and horizontal flex layouts.", ["flexbox", "navigation", "aria", "accessibility", "gap"], [
+                topic!("t1-flex-nav", "Accessible Flexbox Navigation", "Build clean keyboard-friendly navigation bars with Flexbox.", ["flexbox", "aria", "nav"], "https://www.khanacademy.org/computing/computer-programming/html-css/css-layout-properties"),
+            ]),
+        ],
+    },
+    CurriculumFramework {
+        id: "ka-sql-databases",
+        title: "Intro to SQL: Querying & Managing Data (Khan Academy)",
+        udc_code: "004.65",
+        udc_label: "Databases & SQL",
+        provider: "khan_academy",
+        instructor: "Khan Academy",
+        license: KHAN_ACADEMY_LICENSE,
+        attribution_notice: KHAN_ACADEMY_ATTRIBUTION_NOTICE,
+        attribution_url: KHAN_ACADEMY_ATTRIBUTION_URL,
+        kolibri_channel_id: Some(KHAN_ACADEMY_KOLIBRI_CHANNEL_EN),
+        requires_plugin_id: None,
+        summary: "Interactive offline SQL course with pre-seeded relational tables covering CREATE TABLE, SELECT, filtering, GROUP BY/HAVING, and JOINs.",
+        units: &[
+            unit!("u1-sql-basics", 1, "sql_basics", "Tables, INSERT & SELECT", "🗄️", "Designing relational tables, inserting rows, and querying data.", ["sql", "create table", "insert", "select", "database"], [
+                topic!("t1-create-select", "Creating Tables & Querying Data", "Define schema columns, insert rows, and inspect results with SELECT.", ["create table", "insert", "select"], "https://www.khanacademy.org/computing/computer-programming/sql/sql-basics"),
+            ]),
+            unit!("u2-sql-filter", 2, "sql_filtering", "Filtering & Sorting Queries", "🔍", "WHERE predicates, boolean AND/OR filters, and ORDER BY sorting.", ["where", "and", "or", "order by", "filter"], [
+                topic!("t1-where-order", "WHERE Filtering & ORDER BY Sorting", "Query targeted records cleanly and sort results.", ["where", "order by", "desc"], "https://www.khanacademy.org/computing/computer-programming/sql/sql-basics"),
+            ]),
+            unit!("u3-sql-aggregate", 3, "sql_aggregation", "Grouping & Aggregates", "📊", "COUNT, SUM, AVG, GROUP BY summaries, and HAVING filters.", ["group by", "having", "sum", "count", "aggregate"], [
+                topic!("t1-group-having", "GROUP BY Summaries & HAVING", "Aggregate study logs and filter grouped totals.", ["group by", "having", "sum"], "https://www.khanacademy.org/computing/computer-programming/sql/more-advanced-sql-queries"),
+            ]),
+            unit!("u4-sql-joins", 4, "sql_joins", "Relational Table JOINs", "🔗", "Connecting normalized tables with primary and foreign keys.", ["join", "inner join", "foreign key", "relational"], [
+                topic!("t1-inner-join", "Combining Tables with INNER JOIN", "Match learners with courses using foreign-key joins.", ["inner join", "foreign key", "on"], "https://www.khanacademy.org/computing/computer-programming/sql/relational-queries-in-sql"),
             ]),
         ],
     },
@@ -4981,6 +5561,27 @@ mod tests {
             Some("https://coerll.utexas.edu/dib/pdfs/dib_kap02.pdf")
         );
         assert!(resolve_dib_chapter_pdf_url(html, 11).is_none());
+
+        // Preceding context + size marker picks the full chapter workbook over vocab sheet
+        let toc_html = r#"
+          <div><h3>Kapitel Drei</h3> [<a href="pdfs/k_03.pdf">pdf, 3.6 MB</a>]</div>
+          <div><a href="pdfs/vocab_03.pdf">Wortschatz PDF</a></div>
+        "#;
+        let cands = resolve_dib_chapter_pdf_candidates(toc_html, 3, true);
+        assert_eq!(
+            cands.first().map(String::as_str),
+            Some("https://coerll.utexas.edu/dib/pdfs/k_03.pdf")
+        );
+
+        // Boundary safety: chapter 1 must NEVER match chapter 10
+        let index_html = r#"
+          <a href="pdfs/kap10.pdf">Kapitel Zehn</a>
+          <a href="pdfs/kap1.pdf">Kapitel Eins</a>
+        "#;
+        assert_eq!(
+            resolve_dib_chapter_pdf_url(index_html, 1).as_deref(),
+            Some("https://coerll.utexas.edu/dib/pdfs/kap1.pdf")
+        );
     }
 
     #[test]
@@ -5238,5 +5839,248 @@ mod tests {
         assert!(sugs.iter().all(|s| s.has_downloadable_media));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn khan_cs_web_sql_materialize_and_backfill_challenges_cleanly() {
+        let dir = temp_dir("ka_challenges");
+
+        // 1. Fresh materialization includes challenge.json and `challenge` asset for all 15 KA CS lessons.
+        let cs = materialize_curriculum_outline(&dir, "ka-computer-science", None).unwrap();
+        let mut cs_count = 0usize;
+        for m in &cs.modules {
+            for l in &m.lessons {
+                assert!(
+                    l.assets.iter().any(|a| a.asset_type == "challenge" && a.file == "challenge.json"),
+                    "Missing challenge asset on {}/{}",
+                    m.id,
+                    l.id
+                );
+                assert!(dir
+                    .join("courses/ka-computer-science")
+                    .join(&m.id)
+                    .join(&l.id)
+                    .join("challenge.json")
+                    .is_file());
+                cs_count += 1;
+            }
+        }
+        assert_eq!(cs_count, 15);
+
+        // 2. HTML/CSS and SQL courses materialize with live coding challenges.
+        for (cid, expected_lang) in [("ka-html-css-web", "html_css"), ("ka-sql-databases", "sql")] {
+            let man = materialize_curriculum_outline(&dir, cid, None).unwrap();
+            let m0 = &man.modules[0];
+            let l0 = &m0.lessons[0];
+            let ch = crate::challenges::load_or_backfill_lesson_challenge(
+                &dir.join("courses").join(cid),
+                cid,
+                &m0.id,
+                &l0.id,
+            )
+            .unwrap()
+            .expect("Expected built-in challenge");
+            assert_eq!(ch.language, expected_lang);
+        }
+
+        // 3. Backfill upgrades an existing pre-challenge `ka-computer-science` folder in place.
+        let mut legacy = cs.clone();
+        for m in &mut legacy.modules {
+            for l in &mut m.lessons {
+                l.assets.retain(|a| a.asset_type != "challenge");
+            }
+        }
+        let changed = crate::challenges::backfill_course_builtin_challenges(
+            &dir.join("courses/ka-computer-science"),
+            &mut legacy,
+        );
+        assert!(changed);
+        assert!(legacy.modules[0].lessons[0]
+            .assets
+            .iter()
+            .any(|a| a.asset_type == "challenge"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kolibri_resolver_matches_video_plus_companion_perseus_exercise_with_item_ids() {
+        let tmp = temp_dir("kolibri_multi");
+        let db_path = tmp.join("channel.sqlite3");
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                r#"
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+cur = con.cursor()
+cur.execute("CREATE TABLE content_contentnode (id TEXT, title TEXT, description TEXT, kind TEXT, parent_id TEXT, available INTEGER)")
+cur.execute("CREATE TABLE content_file (id TEXT, contentnode_id TEXT, local_file_id TEXT, preset TEXT, thumbnail INTEGER, file_size INTEGER)")
+cur.execute("CREATE TABLE content_localfile (id TEXT, extension TEXT, file_size INTEGER)")
+cur.execute("CREATE TABLE content_assessmentmetadata (id TEXT, contentnode_id TEXT, assessment_item_ids TEXT)")
+cur.executemany("INSERT INTO content_contentnode VALUES (?,?,?,?,?,?)", [
+    ("root", "Math", "", "topic", "", 1),
+    ("alg", "Algebra Foundations", "", "topic", "root", 1),
+    ("unit_lin", "Linear Equations", "", "topic", "alg", 1),
+    ("vid1", "Solving Linear Equations", "Walkthrough", "video", "unit_lin", 1),
+    ("ex1", "Practice Linear Equations", "Perseus set", "exercise", "unit_lin", 1),
+])
+vhash = "11111111111111111111111111111111"
+ehash = "22222222222222222222222222222222"
+cur.executemany("INSERT INTO content_localfile VALUES (?,?,?)", [
+    (vhash, "mp4", 500000),
+    (ehash, "perseus", 12000),
+])
+cur.executemany("INSERT INTO content_file VALUES (?,?,?,?,?,?)", [
+    ("f1", "vid1", vhash, "low_res_video", 0, 500000),
+    ("f2", "ex1", ehash, "exercise", 0, 12000),
+])
+cur.execute("INSERT INTO content_assessmentmetadata VALUES (?,?,?)", ("a1", "ex1", json.dumps(["item_b", "item_a"])))
+con.commit()
+con.close()
+"#,
+            )
+            .arg(&db_path)
+            .status();
+
+        if status.is_ok_and(|s| s.success()) {
+            let bytes = fs::read(&db_path).unwrap();
+            let resolved = resolve_kolibri_lesson_assets_from_sqlite(
+                &bytes,
+                "Pre-Algebra & Algebra 1",
+                "Unit 2: Linear Equations & Inequalities",
+                "Solving Linear Equations",
+            )
+            .unwrap();
+            assert!(
+                resolved.iter().any(|a| a.node_kind == "video" && a.extension == "mp4"),
+                "Expected video asset, got {resolved:?}"
+            );
+            let ex = resolved
+                .iter()
+                .find(|a| a.node_kind == "exercise" && a.extension == "perseus")
+                .expect("Expected companion Perseus exercise asset");
+            assert_eq!(ex.assessment_item_ids, vec!["item_b", "item_a"]);
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn kolibri_resolver_matches_via_canonical_topic_keywords() {
+        let tmp = temp_dir("kolibri_kw");
+        let db_path = tmp.join("channel.sqlite3");
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                r#"
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+cur = con.cursor()
+cur.execute("CREATE TABLE content_contentnode (id TEXT, title TEXT, description TEXT, kind TEXT, parent_id TEXT, available INTEGER)")
+cur.execute("CREATE TABLE content_file (id TEXT, contentnode_id TEXT, local_file_id TEXT, preset TEXT, thumbnail INTEGER, file_size INTEGER)")
+cur.execute("CREATE TABLE content_localfile (id TEXT, extension TEXT, file_size INTEGER)")
+cur.executemany("INSERT INTO content_contentnode VALUES (?,?,?,?,?,?)", [
+    ("root", "Physics", "", "topic", "", 1),
+    ("kin", "Kinematics", "", "topic", "root", 1),
+    ("vid_proj", "Projectile Velocity Basics", "", "video", "kin", 1),
+])
+vhash = "33333333333333333333333333333333"
+cur.execute("INSERT INTO content_localfile VALUES (?,?,?)", (vhash, "mp4", 400000))
+cur.execute("INSERT INTO content_file VALUES (?,?,?,?,?,?)", ("f1", "vid_proj", vhash, "low_res_video", 0, 400000))
+con.commit()
+con.close()
+"#,
+            )
+            .arg(&db_path)
+            .status();
+
+        if status.is_ok_and(|s| s.success()) {
+            let bytes = fs::read(&db_path).unwrap();
+            let resolved = resolve_kolibri_lesson_assets_from_sqlite(
+                &bytes,
+                "Physics: Mechanics to Modern",
+                "Unit 1: Kinematics & Motion",
+                "1D & 2D Motion Equations",
+            )
+            .unwrap();
+            assert!(
+                resolved.iter().any(|a| a.node_id == "vid_proj"),
+                "Expected keyword-matched Kolibri node `vid_proj`, got {resolved:?}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn kolibri_resolver_isolates_computing_from_math_exercises() {
+        let tmp = temp_dir("kolibri_domain_iso");
+        let db_path = tmp.join("channel.sqlite3");
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                r#"
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+cur = con.cursor()
+cur.execute("CREATE TABLE content_contentnode (id TEXT, title TEXT, description TEXT, kind TEXT, parent_id TEXT, available INTEGER)")
+cur.execute("CREATE TABLE content_file (id TEXT, contentnode_id TEXT, local_file_id TEXT, preset TEXT, thumbnail INTEGER, file_size INTEGER)")
+cur.execute("CREATE TABLE content_localfile (id TEXT, extension TEXT, file_size INTEGER)")
+cur.execute("CREATE TABLE content_assessmentmetadata (id TEXT, contentnode_id TEXT, assessment_item_ids TEXT)")
+cur.executemany("INSERT INTO content_contentnode VALUES (?,?,?,?,?,?)", [
+    ("math_root", "Math", "", "topic", "", 1),
+    ("arith", "Arithmetic", "", "topic", "math_root", 1),
+    ("math_ex", "Multiplying numbers in different bases", "", "exercise", "arith", 1),
+    ("cs_root", "Computing", "", "topic", "", 1),
+    ("cs_inet", "Computers and the Internet", "", "topic", "cs_root", 1),
+    ("cs_vid", "Bits and binary", "", "video", "cs_inet", 1),
+    ("cs_ex", "Binary numbers practice", "", "exercise", "cs_inet", 1),
+])
+mhash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+vhash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+chash = "cccccccccccccccccccccccccccccccc"
+cur.executemany("INSERT INTO content_localfile VALUES (?,?,?)", [
+    (mhash, "perseus", 10000),
+    (vhash, "mp4", 400000),
+    (chash, "perseus", 11000),
+])
+cur.executemany("INSERT INTO content_file VALUES (?,?,?,?,?,?)", [
+    ("f1", "math_ex", mhash, "exercise", 0, 10000),
+    ("f2", "cs_vid", vhash, "low_res_video", 0, 400000),
+    ("f3", "cs_ex", chash, "exercise", 0, 11000),
+])
+cur.execute("INSERT INTO content_assessmentmetadata VALUES (?,?,?)", ("a1", "cs_ex", json.dumps(["bin_1"])))
+con.commit()
+con.close()
+"#,
+            )
+            .arg(&db_path)
+            .status();
+
+        if status.is_ok_and(|s| s.success()) {
+            let bytes = fs::read(&db_path).unwrap();
+            let resolved = resolve_kolibri_lesson_assets_from_sqlite(
+                &bytes,
+                "AP Computer Science Principles",
+                "Unit 1: Binary, Bits & Information",
+                "Bits & Binary Numbers",
+            )
+            .unwrap();
+            assert!(
+                resolved.iter().all(|a| a.node_id != "math_ex"),
+                "Math exercise leaked into Computer Science lesson: {resolved:?}"
+            );
+            assert!(
+                resolved.iter().any(|a| a.node_id == "cs_vid"),
+                "Expected CS video `cs_vid`, got {resolved:?}"
+            );
+            assert!(
+                resolved.iter().any(|a| a.node_id == "cs_ex"),
+                "Expected CS exercise `cs_ex`, got {resolved:?}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

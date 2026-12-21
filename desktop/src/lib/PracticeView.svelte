@@ -359,6 +359,9 @@
       {onStreakUpdated}
     />
   {:else}
+    <div class="muted" style="font-size:0.84rem;padding:0.1rem 0.15rem 0;">
+      Spaced-repetition daily review, freeform conversations, Anki deck studio &amp; Arcade across everything you&apos;ve unlocked in your courses.
+    </div>
     <!-- Calm 3-Mode Studio Bar -->
     <div class="practice-unified-bar">
       <div class="practice-mode-bar">

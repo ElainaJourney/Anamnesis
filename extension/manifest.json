@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Anamnesis Archiver (Thinkific + Google Forms)",
-  "version": "2.0.0",
-  "description": "Offline-first course & quiz archiver for Thinkific and Google Forms. Exports Open Learning Archive SPEC v1.1 ZIP bundles, standalone interactive HTML quizzes, Markdown notes, PDFs, and bridged Google Forms.",
+  "name": "Anamnesis Archiver (Thinkific, Khan Academy & Google Forms)",
+  "version": "2.1.0",
+  "description": "Offline-first course & quiz archiver for Thinkific, Khan Academy, and Google Forms. Exports Open Learning Archive SPEC v1.2 ZIP bundles, interactive Perseus & HTML quizzes, Markdown notes, captions, PDFs, and bridged Google Forms.",
   "icons": {
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"

@@ -34,10 +34,18 @@
     session = null,
     companion = { name: 'Marta' },
     practiceVoiceStyle = '',
+    inlineLessonMode = false,
+    nextLessonTitle = '',
+    onNextLesson = null,
+    onSessionFinished = () => {},
+    onOpenLessonArcade = null,
     onExit = () => {},
     onStartAnother = () => {},
     onStreakUpdated = () => {}
   } = $props();
+
+  let focusedWithin = $state(false);
+  let completionFiredForSession = '';
 
   let queue = $state([]);
   let totalPlanned = $state(1);
@@ -125,6 +133,19 @@
     }
   }
 
+  function replayInlineSession() {
+    const steps = (session && session.steps) || [];
+    queue = [...steps];
+    totalPlanned = Math.max(1, steps.length);
+    currentIdx = 0;
+    completedCount = 0;
+    missedOnce = new Set();
+    correctFirstTry = 0;
+    finished = steps.length === 0;
+    completionFiredForSession = '';
+    resetStepState(steps[0] || null);
+  }
+
   $effect(() => {
     const steps = (session && session.steps) || [];
     queue = [...steps];
@@ -134,7 +155,17 @@
     missedOnce = new Set();
     correctFirstTry = 0;
     finished = steps.length === 0;
+    completionFiredForSession = '';
     resetStepState(steps[0] || null);
+  });
+
+  $effect(() => {
+    const steps = (session && session.steps) || [];
+    const sid = (session && session.sessionId) || 'default';
+    if (finished && steps.length > 0 && completionFiredForSession !== sid) {
+      completionFiredForSession = sid;
+      onSessionFinished();
+    }
   });
 
   function stopAudio() {
@@ -484,6 +515,7 @@
 
   function handleKeydown(e) {
     if (!activeStep || finished) return;
+    if (inlineLessonMode && !focusedWithin) return;
     const tag = (e.target && e.target.tagName) || '';
     const inInput = tag === 'INPUT' || tag === 'TEXTAREA';
 
@@ -564,39 +596,77 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<div class="exp-shell">
+<div
+  class="exp-shell"
+  class:inline-mode={inlineLessonMode}
+  role="region"
+  aria-label={inlineLessonMode ? 'Interactive Lesson Practice' : 'Expedition Practice'}
+  onpointerdown={() => (focusedWithin = true)}
+  onfocusin={() => (focusedWithin = true)}
+  onfocusout={(e) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) focusedWithin = false;
+  }}
+>
   <!-- Minimalist Session Progress Header -->
   <header class="exp-topbar">
-    <button type="button" class="secondary small" onclick={onExit}>✕ Exit</button>
+    {#if inlineLessonMode}
+      <span class="badge ok">🎯 Lesson Practice</span>
+    {:else}
+      <button type="button" class="secondary small" onclick={onExit}>✕ Exit</button>
+    {/if}
     <div class="exp-progress-track" aria-label="Expedition progress">
       <div class="exp-progress-fill" style={`width:${progressPct}%`}></div>
     </div>
-    <span class="badge">{(session && session.branchTitle) || 'Expedition'}</span>
+    <span class="badge">
+      {inlineLessonMode ? `Step ${Math.min(completedCount + 1, totalPlanned)} / ${totalPlanned}` : ((session && session.branchTitle) || 'Expedition')}
+    </span>
   </header>
 
   {#if finished}
     <section class="card exp-summary">
-      <div class="summary-kicker">Territory Charted</div>
-      <h2>Expedition Complete!</h2>
+      <div class="summary-kicker">{inlineLessonMode ? 'Lesson Practice Complete' : 'Territory Charted'}</div>
+      <h2>{inlineLessonMode ? '✓ Lesson Activities Complete!' : 'Expedition Complete!'}</h2>
       <p class="muted">
         {correctFirstTry} of {totalPlanned} cleared on the first try.
         {#if session && session.ankiStepCount > 0}
           Powered by {session.ankiStepCount} Anki step{session.ankiStepCount === 1 ? '' : 's'}
           {#if session.gapFillStepCount > 0}
-            + {session.gapFillStepCount} course gap-fill{session.gapFillStepCount === 1 ? '' : 's'}
+            + {session.gapFillStepCount} lesson check{session.gapFillStepCount === 1 ? '' : 's'}
           {/if}.
         {/if}
       </p>
       <div class="summary-actions">
-        <button type="button" onclick={onStartAnother}>Continue Next Trail ⚡</button>
-        <button type="button" class="secondary" onclick={onExit}>Pick Another Branch 🗺️</button>
+        {#if inlineLessonMode}
+          {#if onNextLesson}
+            <button type="button" onclick={onNextLesson}>
+              {nextLessonTitle ? `Next Lesson: ${nextLessonTitle} →` : 'Next Lesson →'}
+            </button>
+          {/if}
+          {#if onOpenLessonArcade}
+            <button type="button" class="secondary" onclick={onOpenLessonArcade}>
+              🕹️ Play Lesson Minigame
+            </button>
+          {/if}
+          <button type="button" class="secondary" onclick={replayInlineSession}>
+            ↻ Practice Again
+          </button>
+        {:else}
+          <button type="button" onclick={onStartAnother}>Continue Next Trail ⚡</button>
+          <button type="button" class="secondary" onclick={onExit}>Pick Another Branch 🗺️</button>
+        {/if}
       </div>
     </section>
   {:else if activeStep}
     <section class="card exp-stage">
       <div class="exp-meta">
         <span class="badge ok">
-          {activeStep.sourceKind === 'anki' ? '🗂 Anki' : activeStep.sourceKind === 'course-cloze' ? '✨ Gap Fill' : '📚 Course Quiz'}
+          {activeStep.sourceKind === 'anki'
+            ? '🗂 Anki'
+            : activeStep.sourceKind === 'course-cloze'
+              ? '✨ Transcript Fill'
+              : activeStep.sourceKind === 'lesson-notes'
+                ? '📚 Lesson Check'
+                : '📚 Course Quiz'}
           · {activeStep.sourceLabel}
         </span>
         <span class="muted small-txt">Step {Math.min(completedCount + 1, totalPlanned)} / {totalPlanned}</span>

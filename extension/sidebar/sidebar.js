@@ -447,14 +447,17 @@
     if (!currentActiveTab || !currentActiveTab.id || !currentTabHasOriginPermission) return;
     elBtnDownloadLesson.disabled = true;
     try {
+      const isKhan = Boolean(Spec.isKhanAcademyUrl && Spec.isKhanAcademyUrl(currentActiveTab.url));
       // Root-relative paths ('/...') are required in Firefox when calling executeScript from sidebar/
       await ext.scripting.executeScript({
         target: { tabId: currentActiveTab.id },
-        files: ['/lib/spec.js', '/lib/html-to-md.js', '/adapters/thinkific.js']
+        files: isKhan
+          ? ['/lib/spec.js', '/lib/html-to-md.js', '/adapters/khan-academy.js']
+          : ['/lib/spec.js', '/lib/html-to-md.js', '/adapters/thinkific.js']
       });
       const settings = await Spec.getSettings();
       const res = await ext.tabs.sendMessage(currentActiveTab.id, {
-        type: 'THINKIFIC_ARCHIVE_LESSON',
+        type: isKhan ? 'KHAN_ARCHIVE_LESSON' : 'THINKIFIC_ARCHIVE_LESSON',
         options: {
           writeToDisk: true,
           downloadVideos: settings.downloadVideosAutomatically !== false,

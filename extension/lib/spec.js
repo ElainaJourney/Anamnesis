@@ -191,6 +191,12 @@
     return /^https?:\/\/(docs\.google\.com\/forms\/|forms\.gle\/)/i.test(String(url).trim());
   }
 
+  /** True if the URL points to Khan Academy (any language subdomain). */
+  function isKhanAcademyUrl(url) {
+    if (!url) return false;
+    return /^https?:\/\/([a-z0-9-]+\.)?khanacademy\.org(\/|$)/i.test(String(url).trim());
+  }
+
   /**
    * Detect feedback, survey, evaluation, testimonial, or bug-report forms across
    * EN/DE/ES/FR/IT/PT/NL so opt-in auto-progress NEVER submits placeholder answers
@@ -807,6 +813,7 @@
     formatOrderedId: formatOrderedId,
     extractGoogleFormId: extractGoogleFormId,
     isGoogleFormsUrl: isGoogleFormsUrl,
+    isKhanAcademyUrl: isKhanAcademyUrl,
     isFeedbackOrSurveyText: isFeedbackOrSurveyText,
     normalizeQuestionKey: normalizeQuestionKey,
     normalizeQuestion: normalizeQuestion,

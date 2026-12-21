@@ -102,6 +102,7 @@ We believe creative tools and educational archives belong to the public. The too
    * Built-in **Auto-Updater** (Tauri v2 updater plugin pulling signed releases from GitHub Releases) plus aligned versions across `core`, `desktop`, and `packaging` **before the next release**.
    * **Multi-Channel Human-Made Tutorials:** Friendly, zero-jargon guides and walkthroughs published **in-app**, on **PeerTube** (mirrored over Freenet Open Video), on **GitHub**, and on **YouTube** so every learner can get help wherever they already hang out.
    * Real `iroh` QUIC / WebRTC P2P sync plus River/Fluxer-style Neighborhoods and AT-Proto-style public feeds.
+   * **Interactive STEM & CS Challenges (Khan Academy Perseus & Offline Code Sandboxes):** Ingest Kolibri `kind == "exercise"` (`.perseus` JSON widget bundles) into native Anamnesis exercises/quizzes and add an offline sandboxed JS/HTML/SQL challenge runner (`<iframe sandbox="allow-scripts">`) so Khan Academy Computer Science coding challenges carry over alongside video, document, and audio lessons.
 3. **Future Phases:**
    * **HexOS / TrueNAS Docker container** (headless API + SQLite).
    * Multi-surface clients: Watch micro-cards, Mobile PWA & AR Glasses spatial overlays, Big-Screen / Steam Deck controller-first GUI, TV / Apple TV, and OpenXR VR/AR spatial learning & creation with SlimeVR/FluxPose FBT and LucidVR/bHaptics/OWO/Woojer/ButtKicker presence gear.

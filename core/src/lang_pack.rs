@@ -268,6 +268,63 @@ impl LanguagePack {
         matched
     }
 
+    /// Deterministically match concept tags in a lesson's title/heading + body text, ranked by
+    /// match strength (headline hits before body hits, longer specific phrase matches before
+    /// short ones, specific concepts before broad `noun-gender`/`present-conjugation` fallbacks).
+    pub fn match_concepts_ranked(&self, headline_text: &str, body_text: &str) -> Vec<String> {
+        let head = normalize_phrase_haystack(headline_text);
+        let has_body = !body_text.trim().is_empty();
+        let body = if has_body {
+            normalize_phrase_haystack(body_text)
+        } else {
+            String::new()
+        };
+        let min_body_hits = if has_body {
+            (body.split_whitespace().count() / 220).clamp(5, 16)
+        } else {
+            usize::MAX
+        };
+        // (is_head, score, specificity_bonus, orig_idx, id)
+        let mut ranked: Vec<(bool, usize, u8, usize, &str)> = Vec::new();
+
+        for (idx, pattern) in self.concepts.iter().enumerate() {
+            let tail = pattern.id.rsplit(':').next().unwrap_or(pattern.id.as_str());
+            let specificity = if matches!(tail, "noun-gender" | "present-conjugation") {
+                0u8
+            } else {
+                1u8
+            };
+            let mut best_head_len = 0usize;
+            let mut body_hits = 0usize;
+            for phrase in &pattern.phrases {
+                let needle = normalize_phrase_haystack(phrase);
+                if needle.trim().is_empty() {
+                    continue;
+                }
+                if contains_whole_phrase(&head, &needle) {
+                    let len = needle.chars().count();
+                    if len > best_head_len {
+                        best_head_len = len;
+                    }
+                } else if has_body && best_head_len == 0 {
+                    body_hits += count_whole_phrase(&body, &needle);
+                }
+            }
+            if best_head_len > 0 {
+                ranked.push((true, best_head_len, specificity, idx, pattern.id.as_str()));
+            } else if has_body && body_hits >= min_body_hits {
+                ranked.push((false, body_hits, specificity, idx, pattern.id.as_str()));
+            }
+        }
+        ranked.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        ranked.into_iter().map(|(_, _, _, _, id)| id.to_string()).collect()
+    }
+
     /// Pre-compile normalized concept phrases once for fast matching across many cards/lessons.
     pub fn compile(&self) -> CompiledLanguagePack<'_> {
         CompiledLanguagePack::new(self)
@@ -821,6 +878,19 @@ fn universal_grammar_patterns(iso: &str) -> Vec<ConceptPattern> {
             ],
         },
         ConceptPattern {
+            id: format!("{iso}:grammar:cases-overview"),
+            label: "Grammatical Cases".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "grammatical cases".into(),
+                "case system".into(),
+                "case structure".into(),
+                "four cases".into(),
+                "the cases".into(),
+                "cases".into(),
+            ],
+        },
+        ConceptPattern {
             id: format!("{iso}:grammar:personal-pronouns"),
             label: "Personal Pronouns".into(),
             cefr_level: Some("A1".into()),
@@ -830,6 +900,33 @@ fn universal_grammar_patterns(iso: &str) -> Vec<ConceptPattern> {
                 "subject pronouns".into(),
                 "object pronouns".into(),
                 "possessive pronouns".into(),
+                "possessive pronoun".into(),
+                "demonstrative pronouns".into(),
+                "indefinite pronouns".into(),
+                "pronouns".into(),
+                "pronoun".into(),
+                "pronomen".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:declensions"),
+            label: "Declension Patterns".into(),
+            cefr_level: Some("A2".into()),
+            phrases: vec![
+                "declension patterns".into(),
+                "declension pattern".into(),
+                "declensions".into(),
+                "declension".into(),
+                "strong declension".into(),
+                "weak declension".into(),
+                "mixed declension".into(),
+                "strong endings".into(),
+                "weak endings".into(),
+                "mixed endings".into(),
+                "der words".into(),
+                "ein words".into(),
+                "determiners".into(),
+                "determiner".into(),
             ],
         },
         ConceptPattern {
@@ -838,6 +935,7 @@ fn universal_grammar_patterns(iso: &str) -> Vec<ConceptPattern> {
             cefr_level: Some("A1".into()),
             phrases: vec![
                 "verb conjugation".into(),
+                "conjugating verbs".into(),
                 "present tense".into(),
                 "regular verbs".into(),
                 "irregular verbs".into(),
@@ -905,6 +1003,7 @@ fn universal_grammar_patterns(iso: &str) -> Vec<ConceptPattern> {
                 "adjective agreement".into(),
                 "adjective endings".into(),
                 "adjectives".into(),
+                "adjektive".into(),
             ],
         },
         ConceptPattern {
@@ -1026,11 +1125,14 @@ fn builtin_seed_pack(iso: &str) -> Option<LanguagePack> {
                 "noun genders".into(),
                 "grammatical gender".into(),
                 "gender hierarchy".into(),
+                "gender rules".into(),
+                "der die das".into(),
                 "masculine feminine".into(),
                 "maskulin feminin".into(),
                 "feminine noun endings".into(),
-                "masculine noun".into(),
-                "neuter noun".into(),
+                "masculine noun endings".into(),
+                "neuter noun endings".into(),
+                "combined endings".into(),
             ],
         },
         ConceptPattern {
@@ -1052,7 +1154,37 @@ fn builtin_seed_pack(iso: &str) -> Option<LanguagePack> {
             phrases: vec![
                 "personal pronoun".into(),
                 "personal pronouns".into(),
+                "possessive pronouns".into(),
+                "possessive pronoun".into(),
+                "demonstrative pronouns".into(),
+                "indefinite pronouns".into(),
+                "possessivpronomen".into(),
                 "personalpronomen".into(),
+                "pronouns".into(),
+                "pronoun".into(),
+                "pronomen".into(),
+            ],
+        },
+        ConceptPattern {
+            id: "de:grammar:declensions".into(),
+            label: "Declension Patterns".into(),
+            cefr_level: Some("A2".into()),
+            phrases: vec![
+                "declension patterns".into(),
+                "declension pattern".into(),
+                "declensions".into(),
+                "declension".into(),
+                "deklination".into(),
+                "strong declension".into(),
+                "weak declension".into(),
+                "mixed declension".into(),
+                "strong endings".into(),
+                "weak endings".into(),
+                "mixed endings".into(),
+                "der words".into(),
+                "ein words".into(),
+                "determiners".into(),
+                "determiner".into(),
             ],
         },
         ConceptPattern {
@@ -1061,8 +1193,10 @@ fn builtin_seed_pack(iso: &str) -> Option<LanguagePack> {
             cefr_level: Some("A1".into()),
             phrases: vec![
                 "verb conjugation".into(),
+                "conjugating verbs".into(),
                 "present tense".into(),
                 "regular verbs".into(),
+                "irregular verbs".into(),
                 "stem changing verbs".into(),
                 "konjugation".into(),
                 "präsens".into(),
@@ -1079,9 +1213,12 @@ fn builtin_seed_pack(iso: &str) -> Option<LanguagePack> {
                 "case system".into(),
                 "case structure".into(),
                 "understanding cases".into(),
+                "the cases".into(),
+                "cases".into(),
                 "kasus".into(),
                 "vier fälle".into(),
                 "4 fälle".into(),
+                "fällen".into(),
             ],
         },
         ConceptPattern {
@@ -1190,7 +1327,10 @@ fn builtin_seed_pack(iso: &str) -> Option<LanguagePack> {
                 "wechselpräpositionen".into(),
                 "accusative prepositions".into(),
                 "dative prepositions".into(),
+                "prepositions".into(),
+                "preposition".into(),
                 "präpositionen".into(),
+                "präposition".into(),
             ],
         },
         ConceptPattern {
@@ -1225,6 +1365,8 @@ fn builtin_seed_pack(iso: &str) -> Option<LanguagePack> {
                 "adjective endings".into(),
                 "adjective declension".into(),
                 "adjektivdeklination".into(),
+                "adjectives".into(),
+                "adjektive".into(),
             ],
         },
         ConceptPattern {

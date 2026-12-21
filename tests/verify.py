@@ -56,7 +56,7 @@ def test_manifest_and_amo():
         m = json.load(f)
 
     assert m["manifest_version"] == 3
-    assert m["version"] == "2.0.0"
+    assert m["version"] == "2.1.0"
     gecko = m["browser_specific_settings"]["gecko"]
     assert gecko["id"] == "{1f57706f-8a1e-4dea-b026-f9e2b13c0782}"
     assert gecko["strict_min_version"] == "140.0"
@@ -113,7 +113,7 @@ def test_popup_csp():
 def test_firefox_sandbox_globalthis_lookup():
     """Verify content scripts read shared libs from globalThis (not only window),
     because in Firefox content scripts globalThis (sandbox) !== window (Xray)."""
-    for rel in ["adapters/thinkific.js", "adapters/thinkific-tracker.js", "adapters/google-forms.js", "popup/popup.js", "sidebar/sidebar.js", "import/import.js"]:
+    for rel in ["adapters/thinkific.js", "adapters/thinkific-tracker.js", "adapters/google-forms.js", "adapters/khan-academy.js", "popup/popup.js", "sidebar/sidebar.js", "import/import.js"]:
         with open(os.path.join(EXT_DIR, rel), "r", encoding="utf-8") as f:
             src = f.read()
         assert "globalThis.AnamnesisSpec" in src, f"{rel} must read Spec from globalThis"
@@ -778,8 +778,8 @@ def test_cross_browser_packaging():
     proc = subprocess.run([sys.executable, pkg_script], capture_output=True, text=True)
     assert proc.returncode == 0, f"package_extension.py failed:\n{proc.stdout}\n{proc.stderr}"
 
-    fx_zip = os.path.join(ROOT, "dist-release/anamnesis-firefox-extension-v2.0.0.zip")
-    cr_zip = os.path.join(ROOT, "dist-release/anamnesis-chromium-extension-v2.0.0.zip")
+    fx_zip = os.path.join(ROOT, "dist-release/anamnesis-firefox-extension-v2.1.0.zip")
+    cr_zip = os.path.join(ROOT, "dist-release/anamnesis-chromium-extension-v2.1.0.zip")
     assert os.path.isfile(fx_zip), f"Missing Firefox ZIP: {fx_zip}"
     assert os.path.isfile(cr_zip), f"Missing Chromium ZIP: {cr_zip}"
 
@@ -836,19 +836,19 @@ def test_reviewer_demo_and_update_manifest():
     # Verify update manifest target priority selection (deterministic best payload per OS/arch).
     with tempfile.TemporaryDirectory() as tmpdir:
         for fname in [
-            "Anamnesis_1.1.0_amd64.deb",
-            "Anamnesis_1.1.0_amd64.AppImage",
-            "Anamnesis_1.1.0_aarch64.app.tar.gz",
-            "Anamnesis_1.1.0_aarch64.dmg",
-            "Anamnesis_1.1.0_x64_en-US.msi",
-            "Anamnesis_1.1.0_x64-setup.exe",
+            "Anamnesis_1.2.0_amd64.deb",
+            "Anamnesis_1.2.0_amd64.AppImage",
+            "Anamnesis_1.2.0_aarch64.app.tar.gz",
+            "Anamnesis_1.2.0_aarch64.dmg",
+            "Anamnesis_1.2.0_x64_en-US.msi",
+            "Anamnesis_1.2.0_x64-setup.exe",
         ]:
             with open(os.path.join(tmpdir, fname), "wb") as f:
                 f.write(b"fake-installer-" + fname.encode("utf-8"))
         out_json = os.path.join(tmpdir, "latest.json")
         gen_script = os.path.join(ROOT, "packaging/generate_update_manifest.py")
         proc = subprocess.run(
-            [sys.executable, gen_script, "v1.1.0", tmpdir, "https://example.invalid/rel", out_json],
+            [sys.executable, gen_script, "v1.2.0", tmpdir, "https://example.invalid/rel", out_json],
             capture_output=True,
             text=True,
             env={**os.environ, "ANAMNESIS_RELEASE_SIGNING_KEY_HEX": ""},
@@ -856,7 +856,7 @@ def test_reviewer_demo_and_update_manifest():
         assert proc.returncode == 0, f"generate_update_manifest.py failed:\n{proc.stderr}"
         with open(out_json, "r", encoding="utf-8") as f:
             manifest = json.load(f)
-        assert manifest["version"] == "1.1.0"
+        assert manifest["version"] == "1.2.0"
         assert manifest["platforms"]["linux-x86_64"]["url"].endswith(".AppImage")
         assert manifest["platforms"]["darwin-aarch64"]["url"].endswith(".dmg")
         assert manifest["platforms"]["windows-x86_64"]["url"].endswith(".exe")
@@ -1127,6 +1127,54 @@ def test_thinkific_audio_retry_and_quiz_decoding():
     assert "cleanCourseId" not in bg_src[cap_start:cap_end], "Stray cleanCourseId typo in captureLinkedQuiz!"
 
 
+def test_khan_academy_adapter_in_jsc():
+    harness = f"""
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/spec.js'))});
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/html-to-md.js'))});
+    load({json.dumps(os.path.join(EXT_DIR, 'adapters/khan-academy.js'))});
+
+    function assertOk(cond, msg) {{ if (!cond) throw new Error(msg); }}
+    const Spec = globalThis.AnamnesisSpec;
+    const KA = globalThis.AnamnesisKhanAdapter;
+
+    assertOk(Spec.isKhanAcademyUrl('https://www.khanacademy.org/computing/computer-science/algorithms'), 'should match www.khanacademy.org');
+    assertOk(Spec.isKhanAcademyUrl('https://es.khanacademy.org/math/algebra'), 'should match localized subdomain');
+    assertOk(!Spec.isKhanAcademyUrl('https://evil.example/khanacademy.org'), 'must reject spoofed path');
+
+    const katexHtml = '<p>Slope is <span class="katex"><annotation encoding="application/x-tex">\\\\frac{{dy}}{{dx}}</annotation></span> and display <span class="katex-display"><span class="katex"><annotation encoding="application/x-tex">E = mc^2</annotation></span></span>.</p>';
+    const norm = KA.normalizeKatexAnnotationsInHtml(katexHtml);
+    assertOk(norm.includes('$\\\\frac{{dy}}{{dx}}$'), 'inline KaTeX annotation missing: ' + norm);
+    assertOk(norm.includes('$$E = mc^2$$'), 'display KaTeX annotation missing: ' + norm);
+
+    const vtt = KA.transcriptCuesToVtt([
+      {{ time: '0:05', text: 'Welcome to binary search.' }},
+      {{ time: '0:12', text: 'Cut the range in half.' }}
+    ]);
+    assertOk(vtt.startsWith('WEBVTT'), 'VTT header missing');
+    assertOk(vtt.includes('00:00:05.000 --> 00:00:12.000'), 'VTT cue timing missing: ' + vtt);
+    assertOk(vtt.includes('Cut the range in half.'), 'VTT cue text missing');
+
+    const sqlCh = KA.buildChallengePayload({{
+      url: 'https://www.khanacademy.org/computing/computer-programming/sql/sql-basics',
+      title: 'Store Inventory',
+      instructions: 'Select all items.',
+      starterCode: 'SELECT * FROM store;'
+    }});
+    assertOk(sqlCh && sqlCh.language === 'sql', 'SQL language inference failed');
+    const pjsCh = KA.buildChallengePayload({{
+      url: 'https://www.khanacademy.org/computing/computer-programming/programming/drawing-basics',
+      title: 'Draw a Snowman',
+      instructions: 'Draw circles.',
+      starterCode: 'ellipse(200, 200, 50, 50);'
+    }});
+    assertOk(pjsCh && pjsCh.language === 'pjs_canvas', 'ProcessingJS language inference failed');
+
+    print('khan adapter ok');
+    """
+    out = run_jsc(harness)
+    assert out == "khan adapter ok", out
+
+
 if __name__ == "__main__":
     run_test("manifest.json MV3 + AMO compliance & file references", test_manifest_and_amo)
     run_test("all extension JS files parse cleanly (JSC syntax check)", test_all_js_syntax)
@@ -1134,8 +1182,9 @@ if __name__ == "__main__":
     run_test("Firefox content-script globalThis sandbox compatibility", test_firefox_sandbox_globalthis_lookup)
     run_test("Spec, Exporter, HtmlToMd, GFormParser, and ZIP archive integrity", test_spec_exporter_markdown_parser_in_jsc)
     run_test("ImportBundle adapter contract (JSC)", test_import_bundle_in_jsc)
-    run_test("Version alignment (1.1.0) and Godot SDK byte parity", test_version_alignment_and_godot_sdk_parity)
+    run_test("Version alignment (1.2.0) and Godot SDK byte parity", test_version_alignment_and_godot_sdk_parity)
     run_test("Cross-browser packaging (Firefox AMO + Chromium MV3)", test_cross_browser_packaging)
     run_test("Reviewer demo fixture & update manifest priority", test_reviewer_demo_and_update_manifest)
     run_test("Thinkific audio, retry/checkpoint, and markdown audio preservation", test_thinkific_audio_retry_and_quiz_decoding)
+    run_test("Khan Academy adapter (URL matching, KaTeX, VTT, CS challenges)", test_khan_academy_adapter_in_jsc)
     print(f"\nAll {passed} verification suites passed!")

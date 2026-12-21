@@ -925,7 +925,32 @@ fn list_courses(state: State<'_, AppState>) -> Result<Vec<CourseSummary>, String
 #[tauri::command]
 fn get_course(state: State<'_, AppState>, course_id: String) -> Result<CourseManifest, String> {
     let root = state.archive_root.read().map_err(|e| e.to_string())?;
-    load_course(&root, &course_id)
+    let mut manifest = load_course(&root, &course_id)?;
+    let course_dir = root.join("courses").join(&course_id);
+    if anamnesis_core::challenges::backfill_course_builtin_challenges(&course_dir, &mut manifest) {
+        let _ = std::fs::write(
+            course_dir.join("course.json"),
+            serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+        );
+    }
+    Ok(manifest)
+}
+
+#[tauri::command]
+fn get_lesson_challenge(
+    state: State<'_, AppState>,
+    course_id: String,
+    module_id: String,
+    lesson_id: String,
+) -> Result<Option<anamnesis_core::challenges::CodingChallenge>, String> {
+    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let course_dir = root.join("courses").join(&course_id);
+    anamnesis_core::challenges::load_or_backfill_lesson_challenge(
+        &course_dir,
+        &course_id,
+        &module_id,
+        &lesson_id,
+    )
 }
 
 #[tauri::command]
@@ -959,6 +984,67 @@ fn get_quiz(
     read_quiz_file(&root, &course_id, &relative_quiz_path)
 }
 
+fn purge_unverified_kolibri_v2_quizzes(
+    ar: &Path,
+    ur: &Path,
+    course_id: &str,
+    module_id: &str,
+    lesson_id: &str,
+) {
+    if !course_id.starts_with("ka-") {
+        return;
+    }
+    let lesson_dir = ar
+        .join("courses")
+        .join(course_id)
+        .join(module_id)
+        .join(lesson_id);
+    if !lesson_dir.is_dir() || lesson_dir.join(".kolibri_v3.json").is_file() {
+        return;
+    }
+    let mut purged_any = false;
+    for qi in 1..=4 {
+        let qdir = lesson_dir.join(format!("quiz_{qi:02}"));
+        let qpath = qdir.join("quiz.json");
+        if !qpath.is_file() {
+            continue;
+        }
+        let is_perseus = std::fs::read_to_string(&qpath)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .is_some_and(|v| {
+                v.get("meta")
+                    .and_then(|m| m.get("sourcePlatform"))
+                    .and_then(|s| s.as_str())
+                    == Some("khan-academy-perseus")
+                    || v.get("sourcePlatform").and_then(|s| s.as_str())
+                        == Some("khan-academy-perseus")
+            });
+        if is_perseus {
+            let _ = std::fs::remove_dir_all(&qdir);
+            purged_any = true;
+        }
+    }
+    let v2_stamp = lesson_dir.join(".kolibri_v2.json");
+    if v2_stamp.is_file() {
+        let _ = std::fs::remove_file(&v2_stamp);
+        purged_any = true;
+    }
+    if purged_any {
+        let lesson_slug = deck_pack_slug(&format!("lesson-{course_id}-{module_id}-{lesson_id}"));
+        for root in [ar, ur] {
+            for ex_idx in 1..=4 {
+                let blob = root
+                    .join("p2p-packs")
+                    .join(format!("{lesson_slug}-ex{ex_idx}.perseus"));
+                if blob.is_file() {
+                    let _ = std::fs::remove_file(&blob);
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 fn get_lesson_quizzes(
     state: State<'_, AppState>,
@@ -966,7 +1052,9 @@ fn get_lesson_quizzes(
     module_id: String,
     lesson_id: String,
 ) -> Result<Vec<LessonQuizEntry>, String> {
-    let root = state.archive_root.read().map_err(|e| e.to_string())?;
+    let root = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let user_root = state.user_state_root.read().map_err(|e| e.to_string())?.clone();
+    purge_unverified_kolibri_v2_quizzes(&root, &user_root, &course_id, &module_id, &lesson_id);
     list_lesson_quizzes(&root, &course_id, &module_id, &lesson_id)
 }
 
@@ -1437,8 +1525,19 @@ fn spawn_full_course_download(
                 continue;
             };
             let (primary_file, _, _) = outline_primary_spec(&src);
-            let exists = std::fs::metadata(course_dir.join(&mo.id).join(&les.id).join(primary_file))
-                .is_ok_and(|m| m.is_file() && m.len() > 1024);
+            let lesson_dir = course_dir.join(&mo.id).join(&les.id);
+            let exists = if src.starts_with("kolibri:") {
+                lesson_dir.join(".kolibri_v3.json").is_file()
+                    && (std::fs::metadata(lesson_dir.join(primary_file))
+                        .is_ok_and(|m| m.is_file() && m.len() > 1024)
+                        || lesson_dir.join("quiz_01/quiz.json").is_file()
+                        || lesson_dir.join("simulation.html").is_file()
+                        || lesson_dir.join("document.pdf").is_file()
+                        || lesson_dir.join("challenge.json").is_file())
+            } else {
+                std::fs::metadata(lesson_dir.join(primary_file))
+                    .is_ok_and(|m| m.is_file() && m.len() > 1024)
+            };
             if exists {
                 already_done += 1;
             }
@@ -1685,6 +1784,8 @@ struct ArchivedMediaFlags {
     vtt: bool,
     pdf: bool,
     sim: bool,
+    quiz_files: Vec<String>,
+    clear_unfulfilled_video_outline: bool,
 }
 
 fn mark_outline_assets_archived(
@@ -1706,6 +1807,26 @@ fn mark_outline_assets_archived(
             || (flags.sim && a.asset_type == "simulation")
         {
             a.status = "archived".to_string();
+        }
+    }
+    if flags.clear_unfulfilled_video_outline && !flags.video {
+        les.assets
+            .retain(|a| !(a.asset_type == "video" && a.status == "outline"));
+    }
+    for qrel in flags.quiz_files {
+        if !les.assets.iter().any(|a| a.asset_type == "quiz" && a.file == qrel) {
+            les.assets.push(anamnesis_core::spec::LessonAsset {
+                asset_type: "quiz".to_string(),
+                file: qrel,
+                html_file: None,
+                source_platform: Some("khan-academy-perseus".to_string()),
+                external_url: if les.source_url.is_empty() {
+                    None
+                } else {
+                    Some(les.source_url.clone())
+                },
+                status: "archived".to_string(),
+            });
         }
     }
     if flags.vtt && !les.assets.iter().any(|a| a.asset_type == "captions") {
@@ -1799,10 +1920,27 @@ async fn hydrate_outline_lesson_media_internal(
     std::fs::create_dir_all(&lesson_dir)
         .map_err(|e| format!("Could not prepare lesson folder: {e}"))?;
 
-    // Fast-path resumability check: skip network when the primary asset is already on disk.
+    // Self-heal any poisoned v2 Perseus quizzes before checking stamp / P2P cache.
+    purge_unverified_kolibri_v2_quizzes(&ar, &ur, &course_id, &module_id, &lesson_id);
+
+    // Fast-path resumability check:
+    // - Non-Kolibri lessons skip when the primary file already exists.
+    // - Kolibri lessons skip only when `.kolibri_v3.json` is present AND at least one
+    //   asset (video, quiz, simulation, PDF, or built-in coding challenge) is on disk.
+    let is_kolibri_origin = origin_src.starts_with("kolibri:");
     let primary_path = lesson_dir.join(primary_file);
-    if std::fs::metadata(&primary_path).is_ok_and(|m| m.is_file() && m.len() > 1024) {
-        let mut files = vec![primary_file.to_string()];
+    let primary_on_disk = std::fs::metadata(&primary_path).is_ok_and(|m| m.is_file() && m.len() > 1024);
+    let kolibri_v3_stamped = lesson_dir.join(".kolibri_v3.json").is_file();
+    let has_any_kolibri_payload = primary_on_disk
+        || lesson_dir.join("quiz_01/quiz.json").is_file()
+        || lesson_dir.join("simulation.html").is_file()
+        || lesson_dir.join("document.pdf").is_file()
+        || lesson_dir.join("challenge.json").is_file();
+    if (!is_kolibri_origin && primary_on_disk) || (is_kolibri_origin && kolibri_v3_stamped && has_any_kolibri_payload) {
+        let mut files = Vec::new();
+        if primary_on_disk {
+            files.push(primary_file.to_string());
+        }
         let got_vtt = std::fs::metadata(lesson_dir.join("captions.vtt"))
             .is_ok_and(|m| m.is_file() && m.len() > 32);
         if got_vtt {
@@ -1814,16 +1952,35 @@ async fn hydrate_outline_lesson_media_internal(
         if got_pdf_side {
             files.push("document.pdf".to_string());
         }
+        let got_sim_side = primary_ext != "html"
+            && std::fs::metadata(lesson_dir.join("simulation.html"))
+                .is_ok_and(|m| m.is_file() && m.len() > 512);
+        if got_sim_side {
+            files.push("simulation.html".to_string());
+        }
+        let mut existing_quizzes = Vec::new();
+        for qi in 1..=4 {
+            let qrel = format!("quiz_{qi:02}/quiz.json");
+            if lesson_dir.join(&qrel).is_file() {
+                files.push(qrel.clone());
+                existing_quizzes.push(qrel);
+            }
+        }
+        if lesson_dir.join("challenge.json").is_file() {
+            files.push("challenge.json".to_string());
+        }
         mark_outline_assets_archived(
             &mut manifest,
             &module_id,
             &lesson_id,
             &origin_src,
             ArchivedMediaFlags {
-                video: primary_ext == "mp4",
+                video: primary_ext == "mp4" && primary_on_disk,
                 vtt: got_vtt,
-                pdf: primary_ext == "pdf" || got_pdf_side,
-                sim: primary_ext == "html",
+                pdf: (primary_ext == "pdf" && primary_on_disk) || got_pdf_side,
+                sim: (primary_ext == "html" && primary_on_disk) || got_sim_side,
+                quiz_files: existing_quizzes,
+                clear_unfulfilled_video_outline: is_kolibri_origin && !primary_on_disk,
             },
         );
         let _ = std::fs::write(
@@ -1843,49 +2000,55 @@ async fn hydrate_outline_lesson_media_internal(
     let lesson_slug = deck_pack_slug(&format!("lesson-{course_id}-{module_id}-{lesson_id}"));
 
     // Tier 1: Instant local P2P pack cache (0 ms, offline-ready).
-    if let Some(cached_primary) = find_cached_media_blob(&ar, &ur, &lesson_slug, primary_ext) {
-        let _ = std::fs::copy(&cached_primary, lesson_dir.join(primary_file));
-        let mut files = vec![primary_file.to_string()];
-        let got_video = primary_ext == "mp4";
-        let got_sim = primary_ext == "html";
-        let mut got_pdf = primary_ext == "pdf";
-        let mut got_vtt = false;
-        if let Some(cached_vtt) = find_cached_media_blob(&ar, &ur, &lesson_slug, "vtt") {
-            let _ = std::fs::copy(&cached_vtt, lesson_dir.join("captions.vtt"));
-            files.push("captions.vtt".to_string());
-            got_vtt = true;
-        }
-        if !got_pdf {
-            if let Some(cached_pdf) = find_cached_media_blob(&ar, &ur, &lesson_slug, "pdf") {
-                let _ = std::fs::copy(&cached_pdf, lesson_dir.join("document.pdf"));
-                files.push("document.pdf".to_string());
-                got_pdf = true;
+    // For Kolibri lessons without `.kolibri_v2.json`, check cached primary + proceed to pick up
+    // any companion `.perseus` exercises that weren't fetched in v1 yet.
+    if !is_kolibri_origin {
+        if let Some(cached_primary) = find_cached_media_blob(&ar, &ur, &lesson_slug, primary_ext) {
+            let _ = std::fs::copy(&cached_primary, lesson_dir.join(primary_file));
+            let mut files = vec![primary_file.to_string()];
+            let got_video = primary_ext == "mp4";
+            let got_sim = primary_ext == "html";
+            let mut got_pdf = primary_ext == "pdf";
+            let mut got_vtt = false;
+            if let Some(cached_vtt) = find_cached_media_blob(&ar, &ur, &lesson_slug, "vtt") {
+                let _ = std::fs::copy(&cached_vtt, lesson_dir.join("captions.vtt"));
+                files.push("captions.vtt".to_string());
+                got_vtt = true;
             }
+            if !got_pdf {
+                if let Some(cached_pdf) = find_cached_media_blob(&ar, &ur, &lesson_slug, "pdf") {
+                    let _ = std::fs::copy(&cached_pdf, lesson_dir.join("document.pdf"));
+                    files.push("document.pdf".to_string());
+                    got_pdf = true;
+                }
+            }
+            mark_outline_assets_archived(
+                &mut manifest,
+                &module_id,
+                &lesson_id,
+                &origin_src,
+                ArchivedMediaFlags {
+                    video: got_video,
+                    vtt: got_vtt,
+                    pdf: got_pdf,
+                    sim: got_sim,
+                    quiz_files: Vec::new(),
+                    clear_unfulfilled_video_outline: false,
+                },
+            );
+            let _ = std::fs::write(
+                &manifest_path,
+                serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+            );
+            return Ok(OutlineHydrationReport {
+                course_id,
+                module_id,
+                lesson_id,
+                downloaded_files: files,
+                delivery_source: "p2p_local_cache".to_string(),
+                message: "Loaded instantly from your local P2P pack cache.".to_string(),
+            });
         }
-        mark_outline_assets_archived(
-            &mut manifest,
-            &module_id,
-            &lesson_id,
-            &origin_src,
-            ArchivedMediaFlags {
-                video: got_video,
-                vtt: got_vtt,
-                pdf: got_pdf,
-                sim: got_sim,
-            },
-        );
-        let _ = std::fs::write(
-            &manifest_path,
-            serde_json::to_string_pretty(&manifest).unwrap_or_default(),
-        );
-        return Ok(OutlineHydrationReport {
-            course_id,
-            module_id,
-            lesson_id,
-            downloaded_files: files,
-            delivery_source: "p2p_local_cache".to_string(),
-            message: "Loaded instantly from your local P2P pack cache.".to_string(),
-        });
     }
 
     ensure_rustls_crypto_provider();
@@ -1929,6 +2092,8 @@ async fn hydrate_outline_lesson_media_internal(
                                     vtt: false,
                                     pdf: primary_ext == "pdf",
                                     sim: primary_ext == "html",
+                                    quiz_files: Vec::new(),
+                                    clear_unfulfilled_video_outline: false,
                                 },
                             );
                             let _ = std::fs::write(
@@ -1960,14 +2125,36 @@ async fn hydrate_outline_lesson_media_internal(
         .map_err(|e| format!("Could not initialize open-origin download client: {e}"))?;
 
     let mut downloaded_files = Vec::new();
+    let mut quiz_files: Vec<String> = Vec::new();
     let mut got_video = false;
     let mut got_vtt = false;
     let mut got_pdf = false;
     let mut got_sim = false;
+    let mut clear_video_outline = false;
     let delivery_source: String;
     let report_msg: String;
 
     if let Some(channel_id) = origin_src.strip_prefix("kolibri:") {
+        // Respect any v1 video/captions/pdf/sim already saved on disk so we don't re-download them.
+        if primary_on_disk && primary_ext == "mp4" {
+            got_video = true;
+        }
+        if std::fs::metadata(lesson_dir.join("captions.vtt"))
+            .is_ok_and(|m| m.is_file() && m.len() > 32)
+        {
+            got_vtt = true;
+        }
+        if std::fs::metadata(lesson_dir.join("document.pdf"))
+            .is_ok_and(|m| m.is_file() && m.len() > 1024)
+        {
+            got_pdf = true;
+        }
+        if std::fs::metadata(lesson_dir.join("simulation.html"))
+            .is_ok_and(|m| m.is_file() && m.len() > 512)
+        {
+            got_sim = true;
+        }
+
         let db_path = kolibri_pack_cache_path(&ar, channel_id);
         let sqlite_bytes = if db_path.is_file() {
             std::fs::read(&db_path)
@@ -2014,54 +2201,235 @@ async fn hydrate_outline_lesson_media_internal(
         .await
         .map_err(|e| format!("Channel index lookup failed: {e}"))??;
 
-        if resolved.is_empty() {
+        let mut exercise_slot = 0usize;
+        let lesson_source_url = manifest
+            .modules
+            .iter()
+            .find(|m| m.id == module_id)
+            .and_then(|m| m.lessons.iter().find(|l| l.id == lesson_id))
+            .map(|l| l.source_url.clone())
+            .unwrap_or_default();
+
+        for asset in resolved {
+            match asset.extension.as_str() {
+                "mp4" | "webm" if !got_video => {
+                    let cached_opt = find_cached_media_blob(&ar, &ur, &lesson_slug, &asset.extension);
+                    let bytes = if let Some(cp) = cached_opt {
+                        std::fs::read(&cp).ok()
+                    } else {
+                        match client.get(&asset.storage_url).send().await {
+                            Ok(r) if r.status().is_success() => r.bytes().await.ok().map(|b| b.to_vec()),
+                            _ => None,
+                        }
+                    };
+                    if let Some(b) = bytes {
+                        if !b.is_empty() && b.len() <= 250 * 1024 * 1024
+                            && std::fs::write(lesson_dir.join("video.mp4"), &b).is_ok()
+                        {
+                            got_video = true;
+                            let _ = cache_pack_bytes_and_publish(
+                                &ar,
+                                &ur,
+                                &lesson_slug,
+                                &asset.extension,
+                                &lesson_title,
+                                manifest.classification.as_ref().map(|c| c.code.as_str()),
+                                Some(&manifest.license),
+                                &b,
+                            );
+                            downloaded_files.push("video.mp4".to_string());
+                        }
+                    }
+                }
+                "vtt" if !got_vtt => {
+                    let cached_opt = find_cached_media_blob(&ar, &ur, &lesson_slug, "vtt");
+                    let bytes = if let Some(cp) = cached_opt {
+                        std::fs::read(&cp).ok()
+                    } else {
+                        match client.get(&asset.storage_url).send().await {
+                            Ok(r) if r.status().is_success() => r.bytes().await.ok().map(|b| b.to_vec()),
+                            _ => None,
+                        }
+                    };
+                    if let Some(b) = bytes {
+                        if !b.is_empty() && b.len() <= 25 * 1024 * 1024
+                            && std::fs::write(lesson_dir.join("captions.vtt"), &b).is_ok()
+                        {
+                            got_vtt = true;
+                            let _ = cache_pack_bytes_and_publish(
+                                &ar,
+                                &ur,
+                                &lesson_slug,
+                                "vtt",
+                                &lesson_title,
+                                manifest.classification.as_ref().map(|c| c.code.as_str()),
+                                Some(&manifest.license),
+                                &b,
+                            );
+                            downloaded_files.push("captions.vtt".to_string());
+                        }
+                    }
+                }
+                "pdf" if !got_pdf => {
+                    let resp = match client.get(&asset.storage_url).send().await {
+                        Ok(r) if r.status().is_success() => r,
+                        _ => continue,
+                    };
+                    let Ok(bytes) = resp.bytes().await else {
+                        continue;
+                    };
+                    if !bytes.is_empty() && bytes.len() <= 120 * 1024 * 1024
+                        && std::fs::write(lesson_dir.join("document.pdf"), &bytes).is_ok()
+                    {
+                        got_pdf = true;
+                        let _ = cache_pack_bytes_and_publish(
+                            &ar,
+                            &ur,
+                            &lesson_slug,
+                            "pdf",
+                            &lesson_title,
+                            manifest.classification.as_ref().map(|c| c.code.as_str()),
+                            Some(&manifest.license),
+                            &bytes,
+                        );
+                        downloaded_files.push("document.pdf".to_string());
+                    }
+                }
+                "perseus" if exercise_slot < 2 => {
+                    let ex_idx = exercise_slot + 1;
+                    let ex_slug = format!("{lesson_slug}-ex{ex_idx}");
+                    let cached_opt = find_cached_media_blob(&ar, &ur, &ex_slug, "perseus");
+                    let bytes = if let Some(cp) = cached_opt {
+                        std::fs::read(&cp).ok()
+                    } else {
+                        match client.get(&asset.storage_url).send().await {
+                            Ok(r) if r.status().is_success() => r.bytes().await.ok().map(|b| b.to_vec()),
+                            _ => None,
+                        }
+                    };
+                    if let Some(b) = bytes {
+                        if !b.is_empty() && b.len() <= 40 * 1024 * 1024 {
+                            let ordered = if asset.assessment_item_ids.is_empty() {
+                                None
+                            } else {
+                                Some(asset.assessment_item_ids.as_slice())
+                            };
+                            let ex_title = if asset.node_title.trim().is_empty() {
+                                format!("{lesson_title} — Practice")
+                            } else {
+                                asset.node_title.clone()
+                            };
+                            let ex_url = if lesson_source_url.is_empty() {
+                                anamnesis_core::curriculum::KHAN_ACADEMY_ATTRIBUTION_URL.to_string()
+                            } else {
+                                lesson_source_url.clone()
+                            };
+                            if let Ok(quiz_payload) = anamnesis_core::perseus::parse_perseus_zip_to_quiz(
+                                &b,
+                                &ex_title,
+                                Some(&course_id),
+                                Some(&format!("{module_id}/{lesson_id}")),
+                                &ex_url,
+                                ordered,
+                                &manifest.concepts,
+                                16,
+                            ) {
+                                let qdir = lesson_dir.join(format!("quiz_{ex_idx:02}"));
+                                let qrel = format!("quiz_{ex_idx:02}/quiz.json");
+                                if std::fs::create_dir_all(&qdir).is_ok()
+                                    && std::fs::write(
+                                        qdir.join("quiz.json"),
+                                        serde_json::to_string_pretty(&quiz_payload).unwrap_or_default(),
+                                    )
+                                    .is_ok()
+                                {
+                                    exercise_slot += 1;
+                                    let _ = cache_pack_bytes_and_publish(
+                                        &ar,
+                                        &ur,
+                                        &ex_slug,
+                                        "perseus",
+                                        &ex_title,
+                                        manifest.classification.as_ref().map(|c| c.code.as_str()),
+                                        Some(&manifest.license),
+                                        &b,
+                                    );
+                                    quiz_files.push(qrel.clone());
+                                    downloaded_files.push(qrel);
+                                }
+                            }
+                        }
+                    }
+                }
+                "zip" if asset.node_kind == "html5" && !got_sim => {
+                    let resp = match client.get(&asset.storage_url).send().await {
+                        Ok(r) if r.status().is_success() => r,
+                        _ => continue,
+                    };
+                    let Ok(bytes) = resp.bytes().await else {
+                        continue;
+                    };
+                    if !bytes.is_empty() && bytes.len() <= 25 * 1024 * 1024 {
+                        if let Ok(html) = anamnesis_core::perseus::unpack_kolibri_html5_zip_to_html(&bytes) {
+                            if std::fs::write(lesson_dir.join("simulation.html"), html.as_bytes()).is_ok() {
+                                got_sim = true;
+                                let _ = cache_pack_bytes_and_publish(
+                                    &ar,
+                                    &ur,
+                                    &lesson_slug,
+                                    "html",
+                                    &lesson_title,
+                                    manifest.classification.as_ref().map(|c| c.code.as_str()),
+                                    Some(&manifest.license),
+                                    html.as_bytes(),
+                                );
+                                downloaded_files.push("simulation.html".to_string());
+                            }
+                        }
+                    }
+                }
+                _ => continue,
+            }
+        }
+
+        // Write completion stamp so full-course downloads & repeat visits skip re-querying SQLite.
+        let has_challenge = lesson_dir.join("challenge.json").is_file();
+        let any_ready = got_video || got_pdf || got_sim || !quiz_files.is_empty() || has_challenge;
+        if !any_ready {
             return Err(
                 "No exact matching offline file was found in the Kolibri channel index for this topic yet. Use 'Open Source Lesson ↗' to view it directly on www.khanacademy.org.".to_string(),
             );
         }
-
-        for asset in resolved {
-            let target_name = match asset.extension.as_str() {
-                "mp4" | "webm" if !got_video => {
-                    got_video = true;
-                    "video.mp4"
-                }
-                "vtt" if !got_vtt => {
-                    got_vtt = true;
-                    "captions.vtt"
-                }
-                "pdf" if !got_pdf => {
-                    got_pdf = true;
-                    "document.pdf"
-                }
-                _ => continue,
-            };
-            let resp = match client.get(&asset.storage_url).send().await {
-                Ok(r) if r.status().is_success() => r,
-                _ => continue,
-            };
-            let Ok(bytes) = resp.bytes().await else {
-                continue;
-            };
-            if bytes.is_empty() || bytes.len() > 250 * 1024 * 1024 {
-                continue;
-            }
-            if std::fs::write(lesson_dir.join(target_name), &bytes).is_ok() {
-                let _ = cache_pack_bytes_and_publish(
-                    &ar,
-                    &ur,
-                    &lesson_slug,
-                    &asset.extension,
-                    &lesson_title,
-                    manifest.classification.as_ref().map(|c| c.code.as_str()),
-                    Some(&manifest.license),
-                    &bytes,
-                );
-                downloaded_files.push(target_name.to_string());
-            }
+        if !got_video {
+            clear_video_outline = true;
+        }
+        let stamp = serde_json::json!({
+            "version": 3,
+            "hydratedAt": anamnesis_core::events::now_iso(),
+            "video": got_video,
+            "vtt": got_vtt,
+            "pdf": got_pdf,
+            "sim": got_sim,
+            "quizzes": quiz_files,
+            "challenge": has_challenge,
+        });
+        let _ = std::fs::write(lesson_dir.join(".kolibri_v3.json"), stamp.to_string());
+        if downloaded_files.is_empty() && has_challenge {
+            downloaded_files.push("challenge.json".to_string());
+        } else if downloaded_files.is_empty() && got_video {
+            downloaded_files.push("video.mp4".to_string());
         }
         delivery_source = "kolibri_origin".to_string();
-        report_msg = "Downloaded from Kolibri Studio open origin & cached locally for P2P sharing.".to_string();
+        report_msg = if !quiz_files.is_empty() {
+            format!(
+                "Downloaded from Kolibri Studio open origin ({} interactive exercise(s) unpacked offline) & cached for P2P sharing.",
+                quiz_files.len()
+            )
+        } else if has_challenge && !got_video {
+            "Interactive coding challenge is ready offline for this lesson.".to_string()
+        } else {
+            "Downloaded from Kolibri Studio open origin & cached locally for P2P sharing.".to_string()
+        };
     } else if let Some(ia_spec) = origin_src.strip_prefix("ia:") {
         let (item_id_raw, ord_str) = match ia_spec.split_once(':') {
             Some((a, b)) => (a.trim(), b.trim()),
@@ -2310,47 +2678,111 @@ async fn hydrate_outline_lesson_media_internal(
         delivery_source = "phet_origin".to_string();
         report_msg = "Downloaded standalone offline PhET HTML5 lab & cached locally for P2P sharing.".to_string();
     } else if origin_src.starts_with("pdf:") || origin_src.starts_with("dib_kap:") {
-        let pdf_url = if let Some(direct) = origin_src.strip_prefix("pdf:") {
+        let is_valid_pdf_bytes = |bytes: &[u8]| -> bool {
+            bytes.len() >= 1_024
+                && bytes.len() <= 120 * 1024 * 1024
+                && bytes[..bytes.len().min(64)]
+                    .windows(4)
+                    .any(|w| w == b"%PDF")
+        };
+        let pdf_candidates: Vec<String> = if let Some(direct) = origin_src.strip_prefix("pdf:") {
             let trimmed = direct.trim();
             if !trimmed.starts_with("https://") {
                 return Err("Only HTTPS open-licensed PDF origins are allowed.".to_string());
             }
-            trimmed.to_string()
+            vec![trimmed.to_string()]
         } else {
             let chap_num = origin_src
                 .strip_prefix("dib_kap:")
                 .and_then(|s| s.trim().parse::<usize>().ok())
                 .ok_or_else(|| "Invalid Deutsch im Blick chapter number.".to_string())?;
-            let index_resp = client
-                .get("https://coerll.utexas.edu/dib/?page=index")
-                .send()
-                .await
-                .map_err(|e| format!("Could not reach COERLL Deutsch im Blick (offline?): {e}"))?;
-            if !index_resp.status().is_success() {
-                return Err(format!("COERLL index returned HTTP {}.", index_resp.status()));
+            // Self-heal old `?page=index` source links in saved course.json so "Open Source Lesson ↗"
+            // lands directly on Kapitel `chap_num`.
+            let healed_toc_url = format!("https://coerll.utexas.edu/dib/toc.php?k={chap_num}");
+            let mut healed = false;
+            if let Some(mo) = manifest.modules.iter_mut().find(|m| m.id == module_id) {
+                if let Some(les) = mo.lessons.iter_mut().find(|l| l.id == lesson_id) {
+                    if les.source_url.contains("?page=index") || les.source_url.trim().is_empty() {
+                        les.source_url = healed_toc_url.clone();
+                        healed = true;
+                    }
+                }
             }
-            let index_html = index_resp
-                .text()
-                .await
-                .map_err(|e| format!("Failed reading COERLL index: {e}"))?;
-            anamnesis_core::curriculum::resolve_dib_chapter_pdf_url(&index_html, chap_num)
-                .ok_or_else(|| {
-                    format!("Could not locate the PDF link for Kapitel {chap_num} on COERLL. Use 'Open Source Lesson ↗' to download it manually.")
-                })?
+            if healed {
+                let _ = std::fs::write(
+                    &manifest_path,
+                    serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+                );
+            }
+
+            let pages = [
+                (healed_toc_url, true),
+                ("https://coerll.utexas.edu/dib/siteindex.php".to_string(), false),
+                ("https://coerll.utexas.edu/dib/sitemap.php".to_string(), false),
+                ("https://coerll.utexas.edu/dib/index.php?p=siteindex".to_string(), false),
+            ];
+            let mut seen = std::collections::HashSet::new();
+            let mut cands = Vec::new();
+            for (page_url, is_toc) in pages {
+                if let Ok(resp) = client.get(&page_url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(html) = resp.text().await {
+                            for u in anamnesis_core::curriculum::resolve_dib_chapter_pdf_candidates(
+                                &html, chap_num, is_toc,
+                            ) {
+                                if seen.insert(u.clone()) {
+                                    cands.push(u);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !cands.is_empty() && is_toc {
+                    break;
+                }
+            }
+            for u in anamnesis_core::curriculum::dib_direct_pdf_fallback_urls(chap_num) {
+                if seen.insert(u.clone()) {
+                    cands.push(u);
+                }
+            }
+            cands
         };
-        let resp = client.get(&pdf_url).send().await.map_err(|e| {
-            format!("Could not download open PDF resource (offline?): {e}")
-        })?;
-        if !resp.status().is_success() {
-            return Err(format!("Open PDF host returned HTTP {}.", resp.status()));
+
+        let mut downloaded_bytes: Option<Vec<u8>> = None;
+        let mut last_err = String::new();
+        for pdf_url in pdf_candidates.into_iter().take(8) {
+            match client.get(&pdf_url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                    Ok(bytes) if is_valid_pdf_bytes(&bytes) => {
+                        downloaded_bytes = Some(bytes.to_vec());
+                        break;
+                    }
+                    Ok(_) => {
+                        last_err = "Remote host did not return a valid PDF within the 120 MB safety limit.".to_string();
+                    }
+                    Err(e) => {
+                        last_err = format!("Failed reading PDF bytes: {e}");
+                    }
+                },
+                Ok(resp) => {
+                    last_err = format!("Open PDF host returned HTTP {}.", resp.status());
+                }
+                Err(e) => {
+                    last_err = format!("Could not download open PDF resource (offline?): {e}");
+                }
+            }
         }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("Failed reading PDF bytes: {e}"))?;
-        if bytes.len() < 1_024 || bytes.len() > 120 * 1024 * 1024 || !bytes.starts_with(b"%PDF") {
-            return Err("Remote host did not return a valid PDF within the 120 MB safety limit.".to_string());
-        }
+        let Some(bytes) = downloaded_bytes else {
+            return Err(if origin_src.starts_with("dib_kap:") {
+                let chap_num = origin_src.strip_prefix("dib_kap:").unwrap_or("?").trim();
+                format!("Could not locate the PDF link for Kapitel {chap_num} on COERLL ({last_err}). Use 'Open Source Lesson ↗' to download it directly.")
+            } else if last_err.is_empty() {
+                "Could not download open PDF resource.".to_string()
+            } else {
+                last_err
+            });
+        };
         std::fs::write(lesson_dir.join("document.pdf"), &bytes)
             .map_err(|e| format!("Failed saving document.pdf: {e}"))?;
         let _ = cache_pack_bytes_and_publish(
@@ -2387,6 +2819,8 @@ async fn hydrate_outline_lesson_media_internal(
             vtt: got_vtt,
             pdf: got_pdf,
             sim: got_sim,
+            quiz_files,
+            clear_unfulfilled_video_outline: clear_video_outline,
         },
     );
     let _ = std::fs::write(
@@ -2659,9 +3093,215 @@ fn active_freenet_gateway_url(user_root: &Path) -> Option<String> {
     }
 }
 
+const MAX_DECK_DOWNLOAD_BYTES: usize = 250 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LangGroup {
+    De,
+    Es,
+    Fr,
+    It,
+    Pt,
+    Nl,
+    Ru,
+    Ar,
+    Sv,
+    Pl,
+    Ja,
+    Ko,
+    Zh,
+    En,
+}
+
+fn lang_group_from_hint(raw_hint: &str) -> Option<LangGroup> {
+    match raw_hint.trim().to_ascii_lowercase().as_str() {
+        "de" | "deu" | "ger" | "german" | "deutsch" => Some(LangGroup::De),
+        "es" | "spa" | "spanish" | "espanol" | "español" => Some(LangGroup::Es),
+        "fr" | "fra" | "fre" | "french" | "francais" | "français" => Some(LangGroup::Fr),
+        "it" | "ita" | "italian" | "italiano" => Some(LangGroup::It),
+        "pt" | "por" | "portuguese" | "portugues" | "português" => Some(LangGroup::Pt),
+        "nl" | "nld" | "dut" | "dutch" | "nederlands" => Some(LangGroup::Nl),
+        "ru" | "rus" | "russian" | "russisch" => Some(LangGroup::Ru),
+        "ar" | "ara" | "arabic" | "arabisch" => Some(LangGroup::Ar),
+        "sv" | "swe" | "swedish" | "svenska" => Some(LangGroup::Sv),
+        "pl" | "pol" | "polish" | "polski" => Some(LangGroup::Pl),
+        "ja" | "jpn" | "japanese" | "nihongo" | "jlpt" | "kanji" => Some(LangGroup::Ja),
+        "ko" | "kor" | "korean" | "hangul" | "topik" => Some(LangGroup::Ko),
+        "zh" | "cmn" | "zho" | "chi" | "chinese" | "mandarin" | "hsk" | "xiehanzi" => {
+            Some(LangGroup::Zh)
+        }
+        "en" | "eng" | "english" => Some(LangGroup::En),
+        _ => None,
+    }
+}
+
+fn lang_aliases_for_group(group: LangGroup) -> &'static [&'static str] {
+    match group {
+        LangGroup::De => &[
+            "deu_eng", "eng_deu", "deu-eng", "eng-deu", "de-en", "en-de", "de_en", "en_de",
+            "deu-", "deu_", "deu.", "/deu", "german", "deutsch",
+        ],
+        LangGroup::Es => &[
+            "spa_eng", "eng_spa", "spa-eng", "eng-spa", "es-en", "en-es", "es_en", "en_es",
+            "spa-", "spa_", "spa.", "/spa", "spanish", "espanol", "español",
+        ],
+        LangGroup::Fr => &[
+            "fra_eng", "eng_fra", "fra-eng", "eng-fra", "fr-en", "en-fr", "fr_en", "en_fr",
+            "fra-", "fra_", "fra.", "/fra", "french", "francais", "français",
+        ],
+        LangGroup::It => &[
+            "ita_eng", "eng_ita", "ita-eng", "eng-ita", "it-en", "en-it", "it_en", "en_it",
+            "ita-", "ita_", "ita.", "/ita", "italian", "italiano",
+        ],
+        LangGroup::Pt => &[
+            "por_eng", "eng_por", "por-eng", "eng-por", "pt-en", "en-pt", "pt_en", "en_pt",
+            "por-", "por_", "por.", "/por", "portuguese", "portugues", "português",
+        ],
+        LangGroup::Nl => &[
+            "nld_eng", "eng_nld", "nld-eng", "eng-nld", "nl-en", "en-nl", "nl_en", "en_nl",
+            "nld-", "nld_", "nld.", "/nld", "dutch", "nederlands",
+        ],
+        LangGroup::Ru => &[
+            "rus_eng", "eng_rus", "rus-eng", "eng-rus", "ru-en", "en-ru", "ru_en", "en_ru",
+            "rus-", "rus_", "rus.", "/rus", "russian", "russisch",
+        ],
+        LangGroup::Ar => &[
+            "ara_eng", "eng_ara", "ara-eng", "eng-ara", "ar-en", "en-ar", "ar_en", "en_ar",
+            "ara-", "ara_", "ara.", "/ara", "arabic", "arabisch",
+        ],
+        LangGroup::Sv => &[
+            "swe_eng", "eng_swe", "swe-eng", "eng-swe", "sv-en", "en-sv", "sv_en", "en_sv",
+            "swe-", "swe_", "swe.", "/swe", "swedish", "svenska",
+        ],
+        LangGroup::Pl => &[
+            "pol_eng", "eng_pol", "pol-eng", "eng-pol", "pl-en", "en-pl", "pl_en", "en_pl",
+            "pol-", "pol_", "pol.", "/pol", "polish", "polski",
+        ],
+        LangGroup::Ja => &[
+            "jpn_eng", "eng_jpn", "jpn-eng", "eng-jpn", "ja-en", "en-ja", "ja_en", "en_ja",
+            "jpn-", "jpn_", "jpn.", "/jpn", "japanese", "jlpt", "kanji",
+        ],
+        LangGroup::Ko => &[
+            "kor_eng", "eng_kor", "kor-eng", "eng-kor", "ko-en", "en-ko", "ko_en", "en_ko",
+            "kor-", "kor_", "kor.", "/kor", "korean", "topik", "hangul",
+        ],
+        LangGroup::Zh => &[
+            "cmn_eng", "eng_cmn", "cmn-eng", "eng-cmn", "zho_eng", "eng_zho", "zho-eng", "eng-zho",
+            "zh-en", "en-zh", "zh_en", "en_zh", "cmn-", "zho-", "cmn_", "zho_", "cmn.", "zho.",
+            "hsk", "chinese", "mandarin", "xiehanzi",
+        ],
+        LangGroup::En => &["avl", "english"],
+    }
+}
+
+fn token_foreign_lang_group(token: &str) -> Option<LangGroup> {
+    match token {
+        "deu" | "ger" | "german" | "deutsch" | "de" => Some(LangGroup::De),
+        "spa" | "spanish" | "espanol" | "spanisch" | "es" => Some(LangGroup::Es),
+        "fra" | "fre" | "french" | "francais" | "franzosisch" | "fr" => Some(LangGroup::Fr),
+        "ita" | "italian" | "italiano" | "italienisch" | "it" => Some(LangGroup::It),
+        "por" | "portuguese" | "portugues" | "pt" => Some(LangGroup::Pt),
+        "nld" | "dut" | "dutch" | "nederlands" | "nl" => Some(LangGroup::Nl),
+        "rus" | "russian" | "russisch" | "ru" => Some(LangGroup::Ru),
+        "ara" | "arabic" | "arabisch" | "ar" => Some(LangGroup::Ar),
+        "swe" | "swedish" | "svenska" | "sv" => Some(LangGroup::Sv),
+        "pol" | "polish" | "polski" | "polnisch" | "pl" => Some(LangGroup::Pl),
+        "jpn" | "japanese" | "nihongo" | "japanisch" | "ja" => Some(LangGroup::Ja),
+        "kor" | "korean" | "hangul" | "koreanisch" | "ko" => Some(LangGroup::Ko),
+        "cmn" | "zho" | "chi" | "chinese" | "mandarin" | "chinesisch" | "zh" => {
+            Some(LangGroup::Zh)
+        }
+        // Additional non-English languages that must not sneak into a target-to-English deck pair.
+        "ben" | "bengali" | "bangla" | "bn"
+        | "ces" | "cze" | "czech" | "tschechisch" | "cs"
+        | "tur" | "turkish" | "tuerkisch" | "tr"
+        | "ukr" | "ukrainian" | "uk"
+        | "heb" | "hebrew" | "he"
+        | "hin" | "hindi" | "hi"
+        | "epo" | "esperanto" | "eo"
+        | "afr" | "afrikaans"
+        | "fin" | "finnish" | "suomi"
+        | "dan" | "danish" | "dansk"
+        | "nor" | "nob" | "nno" | "norwegian"
+        | "ell" | "gre" | "greek"
+        | "hun" | "hungarian" | "magyar"
+        | "ron" | "rum" | "romanian"
+        | "vie" | "vietnamese"
+        | "tha" | "thai"
+        | "ind" | "indonesian"
+        | "fas" | "per" | "persian" | "farsi"
+        | "urd" | "urdu"
+        | "bul" | "bulgarian"
+        | "hrv" | "croatian"
+        | "srp" | "serbian"
+        | "slk" | "slovak"
+        | "slv" | "slovenian"
+        | "cat" | "catalan"
+        | "lat" | "latin"
+        | "gle" | "irish"
+        | "cym" | "welsh" => Some(LangGroup::En), // sentinel meaning "conflicts with any non-EN target"
+        _ => None,
+    }
+}
+
+fn has_conflicting_foreign_lang(target: LangGroup, text_low: &str) -> bool {
+    if target == LangGroup::En {
+        return false;
+    }
+    for tok in text_low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+    {
+        if matches!(tok, "de" | "es" | "fr" | "it" | "pt" | "nl" | "ru" | "ar" | "sv" | "pl" | "ja" | "ko" | "zh" | "bn" | "cs" | "tr" | "uk" | "he" | "hi" | "eo") {
+            // Only treat 2-letter codes as language conflicts when used with hyphen/underscore/slash pair separators.
+            let is_paired = text_low.contains(&format!("-{tok}-"))
+                || text_low.contains(&format!("_{tok}_"))
+                || text_low.contains(&format!("-{tok}."))
+                || text_low.contains(&format!("_{tok}."))
+                || text_low.contains(&format!("{tok}-en"))
+                || text_low.contains(&format!("en-{tok}"))
+                || text_low.contains(&format!("{tok}_en"))
+                || text_low.contains(&format!("en_{tok}"))
+                || text_low.contains(&format!("/{tok}-"))
+                || text_low.contains(&format!("/{tok}_"))
+                || text_low.starts_with(&format!("{tok}-"))
+                || text_low.starts_with(&format!("{tok}_"));
+            if !is_paired {
+                continue;
+            }
+        }
+        if let Some(found) = token_foreign_lang_group(tok) {
+            // `LangGroup::En` is the sentinel for extra non-English languages (ben, ces, tur, etc.)
+            if found != target {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_known_monorepo(owner_repo_low: &str) -> bool {
+    owner_repo_low.ends_with("/tatoeba-to-anki")
+        || owner_repo_low.ends_with("/universal-foreign-language-flashcards")
+        || owner_repo_low.ends_with("/eth-anki")
+        || owner_repo_low.ends_with("/ultimate-geography")
+        || owner_repo_low.ends_with("/ankidecks")
+}
+
+#[cfg(test)]
 fn score_deck_candidate_name(name_or_path: &str, hint: Option<&str>, is_release: bool) -> i32 {
+    score_deck_candidate_name_in_repo("", name_or_path, hint, is_release)
+}
+
+fn score_deck_candidate_name_in_repo(
+    owner_repo: &str,
+    name_or_path: &str,
+    hint: Option<&str>,
+    is_release: bool,
+) -> i32 {
     let low = name_or_path.to_ascii_lowercase();
     let file_name = low.rsplit('/').next().unwrap_or(&low);
+    let repo_low = owner_repo.trim().to_ascii_lowercase();
     if low.starts_with("__macosx/")
         || low.contains("/__macosx/")
         || low.contains("/test")
@@ -2712,30 +3352,66 @@ fn score_deck_candidate_name(name_or_path: &str, hint: Option<&str>, is_release:
         return -1_000;
     }
 
+    if [
+        "all", "complete", "full", "core", "vocab", "wordlist", "goethe", "1000", "1500", "top",
+    ]
+    .iter()
+    .any(|kw| file_name.contains(kw))
+    {
+        score += 22;
+    }
+    if ["chapter", "kapitel", "lesson_", "unit_"]
+        .iter()
+        .any(|kw| file_name.contains(kw))
+    {
+        score -= 15;
+    }
+
     if let Some(raw_hint) = hint.map(str::trim).filter(|s| !s.is_empty()) {
         let h = raw_hint.to_ascii_lowercase();
-        let lang_aliases: &[&str] = match h.as_str() {
-            "de" | "deu" => &["deu_eng", "eng_deu", "deu", "german", "deutsch"],
-            "es" | "spa" => &["spa_eng", "eng_spa", "spa", "spanish", "espanol", "español"],
-            "fr" | "fra" => &["fra_eng", "eng_fra", "fra", "french", "francais", "français"],
-            "it" | "ita" => &["ita_eng", "eng_ita", "ita", "italian", "italiano"],
-            "ko" | "kor" => &["kor_eng", "eng_kor", "kor", "korean"],
-            "zh" | "cmn" => &["cmn_eng", "zho_eng", "hsk", "chinese", "mandarin"],
-            _ => &[],
+        let is_generic_hint = matches!(h.as_str(), "deck" | "deck.json");
+        let lang_group = lang_group_from_hint(&h);
+        let lang_aliases: &[&str] = lang_group.map(lang_aliases_for_group).unwrap_or(&[]);
+
+        if let Some(target_group) = lang_group {
+            if has_conflicting_foreign_lang(target_group, &low) {
+                return -1_000;
+            }
+        }
+
+        let mut hint_matched = false;
+        let matches_path_tokens = |target_low: &str, target_file: &str| -> bool {
+            if !lang_aliases.is_empty() {
+                let alias_hit = lang_aliases.iter().any(|al| target_low.contains(al))
+                    || (h.len() == 3
+                        && (target_file.starts_with(&format!("{h}-"))
+                            || target_file.starts_with(&format!("{h}_"))
+                            || target_file.starts_with(&format!("{h}."))));
+                if alias_hit {
+                    return true;
+                }
+            } else if h.len() == 2 {
+                return target_file.contains(&format!("-{h}."))
+                    || target_file.contains(&format!("_{h}."))
+                    || target_file.contains(&format!("[{h}]"))
+                    || target_file.contains(&format!("({h})"))
+                    || target_file.contains(&format!("-{h}-"))
+                    || target_file.contains(&format!("_{h}_"))
+                    || target_file.starts_with(&format!("{h}."));
+            }
+            false
         };
-        if lang_aliases.iter().any(|al| low.contains(al)) {
-            score += 110;
+
+        if !lang_aliases.is_empty() {
+            if matches_path_tokens(&low, file_name) {
+                score += 110;
+                hint_matched = true;
+            }
         } else if h.len() == 2 {
             // Language code hint like "de", "es", "fr", "en"
-            let token_match = file_name.contains(&format!("-{h}."))
-                || file_name.contains(&format!("_{h}."))
-                || file_name.contains(&format!("[{h}]"))
-                || file_name.contains(&format!("({h})"))
-                || file_name.contains(&format!("-{h}-"))
-                || file_name.contains(&format!("_{h}_"))
-                || file_name.starts_with(&format!("{h}."));
-            if token_match {
+            if matches_path_tokens(&low, file_name) {
                 score += 120;
+                hint_matched = true;
             } else if h == "en"
                 && !["de", "es", "fr", "it", "pt", "ru", "ja", "zh", "ko", "pl", "nl"]
                     .iter()
@@ -2746,15 +3422,73 @@ fn score_deck_candidate_name(name_or_path: &str, hint: Option<&str>, is_release:
                     })
             {
                 score += 60;
+                hint_matched = true;
             }
         } else if low.contains(&h) {
             score += 100;
+            hint_matched = true;
         } else {
             for word in h.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 3) {
                 if low.contains(word) {
                     score += 30;
+                    hint_matched = true;
                 }
             }
+        }
+
+        // Special-case AnubisNekhet/AnkiDecks root `deck.json` for biology/physics/chemistry.
+        if !hint_matched
+            && repo_low == "anubisnekhet/ankidecks"
+            && (low == "deck.json" || low.ends_with("/deck.json"))
+            && matches!(h.as_str(), "biology" | "physics" | "chemistry")
+        {
+            score += 35;
+            hint_matched = true;
+        }
+
+        // For dedicated single-purpose repositories, accept inner deck files when `owner_repo` itself matches `hint`.
+        if !hint_matched && !repo_low.is_empty() && !is_known_monorepo(&repo_low) {
+            let repo_matches = if !lang_aliases.is_empty() {
+                lang_aliases.iter().any(|al| repo_low.contains(al))
+                    || lang_group.is_some_and(|g| {
+                        repo_low
+                            .split(|c: char| !c.is_ascii_alphanumeric())
+                            .filter(|t| !t.is_empty())
+                            .any(|t| token_foreign_lang_group(t) == Some(g))
+                    })
+            } else if h.len() == 2 {
+                repo_low
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|t| t == h)
+            } else {
+                repo_low.contains(&h)
+                    || h.split(|c: char| !c.is_alphanumeric())
+                        .filter(|w| w.len() >= 3)
+                        .any(|w| repo_low.contains(w))
+            };
+            if repo_matches {
+                score += 55;
+                hint_matched = true;
+            }
+        }
+
+        // Prefer English-paired decks when requesting a non-English target language.
+        if hint_matched {
+            if let Some(target_group) = lang_group {
+                if target_group != LangGroup::En {
+                    let paired_with_en = low
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|tok| matches!(tok, "en" | "eng" | "english"));
+                    if paired_with_en {
+                        score += 140;
+                    }
+                }
+            }
+        }
+
+        // Hard rejection: never download an unrelated language/topic file (e.g. Bengali for German).
+        if !is_generic_hint && !hint_matched {
+            return -1_000;
         }
     }
 
@@ -2861,7 +3595,7 @@ async fn fetch_deck_bytes_with_limit(
                         if let Ok(b2) = r2.bytes().await {
                             if !b2.starts_with(b"version https://git-lfs.github.com/spec/v1")
                                 && !b2.is_empty()
-                                && b2.len() <= 120 * 1024 * 1024
+                                && b2.len() <= MAX_DECK_DOWNLOAD_BYTES
                             {
                                 return Ok(b2.to_vec());
                             }
@@ -2872,8 +3606,8 @@ async fn fetch_deck_bytes_with_limit(
         }
         return Err("Deck file is stored in Git LFS and could not be hydrated automatically.".to_string());
     }
-    if bytes.is_empty() || bytes.len() > 120 * 1024 * 1024 {
-        return Err("Downloaded deck was empty or exceeded the 120 MB safety limit.".to_string());
+    if bytes.is_empty() || bytes.len() > MAX_DECK_DOWNLOAD_BYTES {
+        return Err("Downloaded deck was empty or exceeded the 250 MB safety limit.".to_string());
     }
     Ok(bytes.to_vec())
 }
@@ -3206,32 +3940,120 @@ async fn resolve_forge_repo_deck_download(
     asset_hint: Option<&str>,
 ) -> Result<GitHubDeckFetch, String> {
     let owner_repo = forge.owner_repo.as_str();
+    let target_lang = asset_hint.and_then(lang_group_from_hint);
     let rel_url = match forge.host {
-        ForgeHost::GitHub => format!("https://api.github.com/repos/{owner_repo}/releases?per_page=3"),
-        ForgeHost::Codeberg => format!("https://codeberg.org/api/v1/repos/{owner_repo}/releases?limit=3"),
+        ForgeHost::GitHub => format!("https://api.github.com/repos/{owner_repo}/releases?per_page=50"),
+        ForgeHost::Codeberg => format!("https://codeberg.org/api/v1/repos/{owner_repo}/releases?limit=30"),
     };
     if let Ok(resp) = client.get(&rel_url).send().await {
         if resp.status().is_success() {
             if let Ok(releases) = read_response_json(resp).await {
                 let mut candidates: Vec<(i32, String, String)> = Vec::new();
+                let mut ranked_releases: Vec<(i32, &serde_json::Value)> = Vec::new();
                 if let Some(arr) = releases.as_array() {
                     for rel in arr {
-                        if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
-                            for asset in assets {
-                                let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                                let dl = asset
-                                    .get("browser_download_url")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                let score = score_deck_candidate_name(name, asset_hint, true);
-                                if score > 0 && dl.starts_with("https://") {
-                                    candidates.push((score, name.to_string(), dl.to_string()));
+                        let tag = rel.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+                        let rname = rel.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let meta_low = format!("{tag} {rname}").to_ascii_lowercase();
+                        if let Some(tg) = target_lang {
+                            if has_conflicting_foreign_lang(tg, &meta_low) {
+                                continue;
+                            }
+                        }
+                        let mut rel_rank = 0i32;
+                        if let Some(raw_hint) = asset_hint.map(str::trim).filter(|s| !s.is_empty()) {
+                            let h = raw_hint.to_ascii_lowercase();
+                            if let Some(tg) = target_lang {
+                                if lang_aliases_for_group(tg).iter().any(|al| meta_low.contains(al))
+                                    || meta_low
+                                        .split(|c: char| !c.is_ascii_alphanumeric())
+                                        .any(|t| token_foreign_lang_group(t) == Some(tg))
+                                {
+                                    rel_rank += 100;
+                                }
+                            } else if meta_low.contains(&h) {
+                                rel_rank += 80;
+                            }
+                        }
+                        ranked_releases.push((rel_rank, rel));
+                    }
+                }
+                ranked_releases.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+                let score_asset = |asset: &serde_json::Value| -> Option<(i32, String, String)> {
+                    let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let dl = asset
+                        .get("browser_download_url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if size > MAX_DECK_DOWNLOAD_BYTES as u64 || !dl.starts_with("https://") {
+                        return None;
+                    }
+                    let mut score =
+                        score_deck_candidate_name_in_repo(owner_repo, name, asset_hint, true);
+                    if score <= 0 {
+                        return None;
+                    }
+                    if size > 0 && size <= 60 * 1024 * 1024 {
+                        score += 20;
+                    }
+                    Some((score, name.to_string(), dl.to_string()))
+                };
+
+                for (_rank, rel) in &ranked_releases {
+                    if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
+                        for asset in assets {
+                            if let Some(cand) = score_asset(asset) {
+                                candidates.push(cand);
+                            }
+                        }
+                    }
+                }
+
+                // GitHub embeds only the first 30 assets alphabetically on `/releases`.
+                // Paginate `/releases/{id}/assets?per_page=100` (up to 8 pages / 800 assets) on the top
+                // matching/monolithic release when needed so later languages (`deu`, `spa`, etc.) are found.
+                let has_strong_candidate = candidates.iter().any(|(s, _, _)| *s >= 260);
+                if forge.host == ForgeHost::GitHub && !has_strong_candidate {
+                    if let Some((_rank, top_rel)) = ranked_releases.iter().find(|(_, r)| {
+                        r.get("assets")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.len() >= 30)
+                            .unwrap_or(false)
+                    }) {
+                        if let Some(rel_id) = top_rel.get("id").and_then(|v| v.as_u64()) {
+                            for page in 1..=8 {
+                                let page_url = format!(
+                                    "https://api.github.com/repos/{owner_repo}/releases/{rel_id}/assets?per_page=100&page={page}"
+                                );
+                                let Ok(pr) = client.get(&page_url).send().await else {
+                                    break;
+                                };
+                                if !pr.status().is_success() {
+                                    break;
+                                }
+                                let Ok(parr) = read_response_json(pr).await else {
+                                    break;
+                                };
+                                let Some(items) = parr.as_array() else {
+                                    break;
+                                };
+                                for asset in items {
+                                    if let Some(cand) = score_asset(asset) {
+                                        candidates.push(cand);
+                                    }
+                                }
+                                if items.len() < 100 || candidates.iter().any(|(s, _, _)| *s >= 260) {
+                                    break;
                                 }
                             }
                         }
                     }
                 }
+
                 candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+                candidates.dedup_by(|a, b| a.2 == b.2);
                 for (_score, name, dl_url) in candidates.into_iter().take(4) {
                     if let Ok(bytes) = fetch_deck_bytes_with_limit(client, &dl_url).await {
                         let (ok, _) = is_valid_downloaded_deck_bytes(&name, &bytes);
@@ -3310,7 +4132,7 @@ async fn resolve_forge_repo_deck_download(
             }
             let Some(path) = item.get("path").and_then(|v| v.as_str()) else { continue };
             all_blob_paths.push(path.to_string());
-            let score = score_deck_candidate_name(path, asset_hint, false);
+            let score = score_deck_candidate_name_in_repo(owner_repo, path, asset_hint, false);
             if score > 0 {
                 blobs.push((score, path.to_string()));
             }
@@ -3384,6 +4206,103 @@ async fn verify_forge_repo_policy(
     }
 }
 
+fn load_deck_by_id_if_valid(
+    user_root: &Path,
+    deck_id: &str,
+) -> Option<anamnesis_core::decks::FlashcardDeck> {
+    let p = anamnesis_core::decks::decks_dir(user_root).join(format!("{deck_id}.deck.json"));
+    let raw = std::fs::read_to_string(p).ok()?;
+    serde_json::from_str::<anamnesis_core::decks::FlashcardDeck>(&raw).ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn try_finalize_downloaded_deck(
+    client: &reqwest::Client,
+    archive_root: &Path,
+    user_root: &Path,
+    safe_slug: &str,
+    title: &str,
+    udc_code: Option<&str>,
+    verified_license: Option<String>,
+    matched_forge: Option<&ForgeRepo>,
+    fetched: GitHubDeckFetch,
+) -> Result<DeckImportResult, String> {
+    let (resolved_url, mut bytes, tree_ctx) = fetched;
+    // If we pulled a raw CrowdAnki JSON from GitHub, discover & bundle sibling `media/` files
+    // into a self-contained CrowdAnki `.zip` for both local playback and future P2P/Freenet peers.
+    let is_raw_crowdanki = !(bytes.len() >= 4 && bytes[..4] == [0x50, 0x4B, 0x03, 0x04])
+        && std::str::from_utf8(&bytes).is_ok_and(anamnesis_core::anki_apkg::is_crowdanki_json_str);
+    if is_raw_crowdanki {
+        let media_source = if let Some((rel_path, blob_paths)) = tree_ctx {
+            matched_forge
+                .filter(|f| f.host == ForgeHost::GitHub)
+                .map(|f| (f.owner_repo.clone(), "HEAD".to_string(), rel_path, Some(blob_paths)))
+        } else {
+            parse_raw_github_url(&resolved_url)
+                .map(|(repo, git_ref, rel_path)| (repo, git_ref, rel_path, None))
+        };
+        if let Some((owner_repo, git_ref, rel_path, preloaded)) = media_source {
+            bytes = hydrate_crowdanki_tree_media_into_zip(
+                client,
+                &owner_repo,
+                &git_ref,
+                &rel_path,
+                bytes,
+                preloaded,
+            )
+            .await;
+        }
+    }
+
+    let ext = infer_deck_ext_from_url_and_bytes(&resolved_url, &bytes);
+    let cached_path = cache_pack_bytes_and_publish(
+        archive_root,
+        user_root,
+        safe_slug,
+        ext,
+        title,
+        udc_code,
+        Some(&resolved_url),
+        &bytes,
+    )?;
+
+    let udc_c = udc_code.map(String::from);
+    let lic_c = verified_license;
+    let title_c = title.to_string();
+    let ur = user_root.to_path_buf();
+    let cached_for_cleanup = cached_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut res = match import_deck_any_file_with_udc(
+            &ur,
+            &cached_path,
+            Some(&title_c),
+            udc_c.as_deref(),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::remove_file(&cached_for_cleanup);
+                return Err(e);
+            }
+        };
+        stamp_deck_udc_and_license(&ur, &res.deck_id, udc_c.as_deref(), lic_c.as_deref());
+        if let Some(loaded) = load_deck_by_id_if_valid(&ur, &res.deck_id) {
+            if !anamnesis_core::expedition::deck_matches_expected_script(&loaded) {
+                let _ = std::fs::remove_file(
+                    anamnesis_core::decks::decks_dir(&ur).join(format!("{}.deck.json", res.deck_id)),
+                );
+                let _ = std::fs::remove_file(&cached_for_cleanup);
+                return Err(format!(
+                    "Downloaded file for '{title_c}' did not match the expected language script and was discarded safely."
+                ));
+            }
+        }
+        res.delivery_source = Some("open_commons_https".to_string());
+        Ok::<DeckImportResult, String>(res)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn resolve_and_install_open_deck(
     archive_root: PathBuf,
@@ -3402,13 +4321,14 @@ async fn resolve_and_install_open_deck(
     let pack_id = format!("deck:{safe_slug}");
     let contract_key = derive_contract_key(FreenetContractKind::Pack, &pack_id);
 
-    // Tier 1: Instant local P2P pack cache (0 ms, offline-ready).
+    // Tier 1: Instant local P2P pack cache (0 ms, offline-ready), validated for script match.
     let _existing_desc = load_pack_descriptor(&user_root, &pack_id);
     if let Some(cached_path) = find_cached_p2p_deck_file(&archive_root, &user_root, &safe_slug) {
         let udc_c = udc_code.clone();
         let lic_c = license.clone();
         let title_c = title.clone();
         let ur = user_root.clone();
+        let cp_for_err = cached_path.clone();
         let imported = tokio::task::spawn_blocking(move || {
             let mut res = import_deck_any_file_with_udc(
                 &ur,
@@ -3417,12 +4337,23 @@ async fn resolve_and_install_open_deck(
                 udc_c.as_deref(),
             )?;
             stamp_deck_udc_and_license(&ur, &res.deck_id, udc_c.as_deref(), lic_c.as_deref());
+            if let Some(loaded) = load_deck_by_id_if_valid(&ur, &res.deck_id) {
+                if !anamnesis_core::expedition::deck_matches_expected_script(&loaded) {
+                    let _ = std::fs::remove_file(
+                        anamnesis_core::decks::decks_dir(&ur).join(format!("{}.deck.json", res.deck_id)),
+                    );
+                    let _ = std::fs::remove_file(&cp_for_err);
+                    return Err("Cached deck failed script verification".to_string());
+                }
+            }
             res.delivery_source = Some("p2p_local_cache".to_string());
             Ok::<DeckImportResult, String>(res)
         })
         .await
-        .map_err(|e| e.to_string())??;
-        return Ok(imported);
+        .map_err(|e| e.to_string())?;
+        if let Ok(ok_res) = imported {
+            return Ok(ok_res);
+        }
     }
 
     ensure_rustls_crypto_provider();
@@ -3485,192 +4416,179 @@ async fn resolve_and_install_open_deck(
         }
     }
 
-    // Tier 3: Open-licensed HTTPS Commons Fallback (Direct URL -> GitHub Release -> Repo Tree).
+    // Tier 3: Open-licensed HTTPS Commons Fallback (Direct URL -> GitHub/Codeberg Release -> Repo Tree).
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(180))
         .user_agent(format!("Anamnesis/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("Could not initialize Open Commons downloader: {e}"))?;
 
-    let mut fetched: Option<GitHubDeckFetch> = None;
     let mut last_err = String::new();
 
     if let Some(durl) = direct_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         match fetch_deck_bytes_with_limit(&client, durl).await {
-            Ok(bytes) => fetched = Some((durl.to_string(), bytes, None)),
+            Ok(bytes) => match try_finalize_downloaded_deck(
+                &client,
+                &archive_root,
+                &user_root,
+                &safe_slug,
+                &title,
+                udc_code.as_deref(),
+                license.clone(),
+                None,
+                (durl.to_string(), bytes, None),
+            )
+            .await
+            {
+                Ok(ok_res) => return Ok(ok_res),
+                Err(err) => last_err = err,
+            },
             Err(err) => last_err = err,
         }
     }
 
-    let mut verified_license = license.clone();
-    let mut matched_forge: Option<ForgeRepo> = None;
-    if fetched.is_none() {
-        if let Some(raw_chain) = github_repo.as_deref() {
-            for forge in parse_forge_repo_chain(raw_chain) {
-                if !license_preverified {
-                    match verify_forge_repo_policy(&client, &forge).await {
-                        Ok(lic_opt) => {
-                            if verified_license.is_none() {
-                                verified_license = lic_opt;
-                            }
+    if let Some(raw_chain) = github_repo.as_deref() {
+        for forge in parse_forge_repo_chain(raw_chain) {
+            let mut verified_license = license.clone();
+            if !license_preverified {
+                match verify_forge_repo_policy(&client, &forge).await {
+                    Ok(lic_opt) => {
+                        if verified_license.is_none() {
+                            verified_license = lic_opt;
                         }
-                        Err(err) => {
-                            last_err = err;
-                            continue;
-                        }
+                    }
+                    Err(err) => {
+                        last_err = err;
+                        continue;
                     }
                 }
-                match resolve_forge_repo_deck_download(&client, &forge, asset_hint.as_deref()).await {
-                    Ok(hit) => {
-                        matched_forge = Some(forge);
-                        fetched = Some(hit);
-                        break;
-                    }
+            }
+            match resolve_forge_repo_deck_download(&client, &forge, asset_hint.as_deref()).await {
+                Ok(hit) => match try_finalize_downloaded_deck(
+                    &client,
+                    &archive_root,
+                    &user_root,
+                    &safe_slug,
+                    &title,
+                    udc_code.as_deref(),
+                    verified_license,
+                    Some(&forge),
+                    hit,
+                )
+                .await
+                {
+                    Ok(ok_res) => return Ok(ok_res),
                     Err(err) => last_err = err,
-                }
+                },
+                Err(err) => last_err = err,
             }
         }
     }
 
     // Tier 4: Live Open-Commons search fallback across Codeberg & GitHub if mirrors were absent/unavailable.
-    if fetched.is_none() {
-        let search_terms = build_open_commons_search_terms(
-            &title,
-            udc_code.as_deref(),
-            None,
-        );
-        let mut fallback_candidates: Vec<ForgeRepo> = Vec::new();
-        let cb_url = format!(
-            "https://codeberg.org/api/v1/repos/search?q={}&limit=6",
-            percent_encode_component(&format!("anki {search_terms}"))
-        );
-        if let Ok(resp) = client.get(&cb_url).send().await {
-            if resp.status().is_success() {
-                if let Ok(body) = read_response_json(resp).await {
-                    if let Some(arr) = body.get("data").and_then(|v| v.as_array()) {
-                        for item in arr {
-                            let full = item.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
-                            let desc = item.get("description").and_then(|v| v.as_str()).unwrap_or("");
-                            if !full.is_empty()
-                                && !is_ai_generated_deck_repo(full, desc, &[])
-                                && !is_low_signal_promotional_repo(full, desc, &[])
-                            {
-                                fallback_candidates.push(ForgeRepo {
-                                    host: ForgeHost::Codeberg,
-                                    owner_repo: full.to_string(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let gh_q = format!("(anki OR crowdanki) {search_terms} archived:false");
-        let gh_url = format!(
-            "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page=6",
-            percent_encode_component(&gh_q)
-        );
-        if let Ok(resp) = client.get(&gh_url).send().await {
-            if resp.status().is_success() {
-                if let Ok(body) = read_response_json(resp).await {
-                    if let Some(arr) = body.get("items").and_then(|v| v.as_array()) {
-                        for item in arr {
-                            let full = item.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
-                            let desc = item.get("description").and_then(|v| v.as_str()).unwrap_or("");
-                            let spdx = item.get("license").and_then(|l| l.get("spdx_id")).and_then(|v| v.as_str()).unwrap_or("");
-                            let lic_key = item.get("license").and_then(|l| l.get("key")).and_then(|v| v.as_str()).unwrap_or("");
-                            if !full.is_empty()
-                                && !is_ai_generated_deck_repo(full, desc, &[])
-                                && !is_low_signal_promotional_repo(full, desc, &[])
-                                && (is_allowed_open_spdx_license(spdx) || is_allowed_open_spdx_license(lic_key))
-                            {
-                                fallback_candidates.push(ForgeRepo {
-                                    host: ForgeHost::GitHub,
-                                    owner_repo: full.to_string(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        for forge in fallback_candidates.into_iter().take(3) {
-            if let Ok(hit) = resolve_forge_repo_deck_download(&client, &forge, asset_hint.as_deref()).await {
-                matched_forge = Some(forge);
-                fetched = Some(hit);
-                break;
-            }
-        }
-    }
-
-    let Some((resolved_url, mut bytes, tree_ctx)) = fetched else {
-        let reason = if last_err.is_empty() {
-            "No P2P peer or open-source mirror was available."
-        } else {
-            last_err.as_str()
-        };
-        return Err(format!(
-            "Could not pull '{title}' from P2P or the Open Anki Commons ({reason}). You can also import any saved .apkg, CrowdAnki .zip/deck.json, or .csv file manually."
-        ));
-    };
-
-    // If we pulled a raw CrowdAnki JSON from GitHub, discover & bundle sibling `media/` files
-    // into a self-contained CrowdAnki `.zip` for both local playback and future P2P/Freenet peers.
-    let is_raw_crowdanki = !(bytes.len() >= 4 && bytes[..4] == [0x50, 0x4B, 0x03, 0x04])
-        && std::str::from_utf8(&bytes).is_ok_and(anamnesis_core::anki_apkg::is_crowdanki_json_str);
-    if is_raw_crowdanki {
-        let media_source = if let Some((rel_path, blob_paths)) = tree_ctx {
-            matched_forge
-                .as_ref()
-                .filter(|f| f.host == ForgeHost::GitHub)
-                .map(|f| (f.owner_repo.clone(), "HEAD".to_string(), rel_path, Some(blob_paths)))
-        } else {
-            parse_raw_github_url(&resolved_url)
-                .map(|(repo, git_ref, rel_path)| (repo, git_ref, rel_path, None))
-        };
-        if let Some((owner_repo, git_ref, rel_path, preloaded)) = media_source {
-            bytes = hydrate_crowdanki_tree_media_into_zip(
-                &client,
-                &owner_repo,
-                &git_ref,
-                &rel_path,
-                bytes,
-                preloaded,
-            )
-            .await;
-        }
-    }
-
-    let ext = infer_deck_ext_from_url_and_bytes(&resolved_url, &bytes);
-    let cached_path = cache_pack_bytes_and_publish(
-        &archive_root,
-        &user_root,
-        &safe_slug,
-        ext,
+    let search_terms = build_open_commons_search_terms(
         &title,
         udc_code.as_deref(),
-        Some(&resolved_url),
-        &bytes,
-    )?;
+        None,
+    );
+    let mut fallback_candidates: Vec<ForgeRepo> = Vec::new();
+    let cb_url = format!(
+        "https://codeberg.org/api/v1/repos/search?q={}&limit=6",
+        percent_encode_component(&format!("anki {search_terms}"))
+    );
+    if let Ok(resp) = client.get(&cb_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(body) = read_response_json(resp).await {
+                if let Some(arr) = body.get("data").and_then(|v| v.as_array()) {
+                    for item in arr {
+                        let full = item.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
+                        let desc = item.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                        if !full.is_empty()
+                            && !is_ai_generated_deck_repo(full, desc, &[])
+                            && !is_low_signal_promotional_repo(full, desc, &[])
+                        {
+                            fallback_candidates.push(ForgeRepo {
+                                host: ForgeHost::Codeberg,
+                                owner_repo: full.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let gh_q = format!("(anki OR crowdanki) {search_terms} archived:false");
+    let gh_url = format!(
+        "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page=6",
+        percent_encode_component(&gh_q)
+    );
+    if let Ok(resp) = client.get(&gh_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(body) = read_response_json(resp).await {
+                if let Some(arr) = body.get("items").and_then(|v| v.as_array()) {
+                    for item in arr {
+                        let full = item.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
+                        let desc = item.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                        let spdx = item.get("license").and_then(|l| l.get("spdx_id")).and_then(|v| v.as_str()).unwrap_or("");
+                        let lic_key = item.get("license").and_then(|l| l.get("key")).and_then(|v| v.as_str()).unwrap_or("");
+                        if !full.is_empty()
+                            && !is_ai_generated_deck_repo(full, desc, &[])
+                            && !is_low_signal_promotional_repo(full, desc, &[])
+                            && (is_allowed_open_spdx_license(spdx) || is_allowed_open_spdx_license(lic_key))
+                        {
+                            fallback_candidates.push(ForgeRepo {
+                                host: ForgeHost::GitHub,
+                                owner_repo: full.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let is_language_udc = udc_code
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .starts_with("811.");
+    for forge in fallback_candidates.into_iter().take(3) {
+        let mut hit_opt = resolve_forge_repo_deck_download(&client, &forge, asset_hint.as_deref())
+            .await
+            .ok();
+        if hit_opt.is_none() && !is_language_udc {
+            hit_opt = resolve_forge_repo_deck_download(&client, &forge, None)
+                .await
+                .ok();
+        }
+        if let Some(hit) = hit_opt {
+            match try_finalize_downloaded_deck(
+                &client,
+                &archive_root,
+                &user_root,
+                &safe_slug,
+                &title,
+                udc_code.as_deref(),
+                license.clone(),
+                Some(&forge),
+                hit,
+            )
+            .await
+            {
+                Ok(ok_res) => return Ok(ok_res),
+                Err(err) => last_err = err,
+            }
+        }
+    }
 
-    let udc_c = udc_code.clone();
-    let lic_c = verified_license;
-    let title_c = title;
-    let ur = user_root;
-    let imported = tokio::task::spawn_blocking(move || {
-        let mut res = import_deck_any_file_with_udc(
-            &ur,
-            &cached_path,
-            Some(&title_c),
-            udc_c.as_deref(),
-        )?;
-        stamp_deck_udc_and_license(&ur, &res.deck_id, udc_c.as_deref(), lic_c.as_deref());
-        res.delivery_source = Some("open_commons_https".to_string());
-        Ok::<DeckImportResult, String>(res)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    Ok(imported)
+    let reason = if last_err.is_empty() {
+        "No P2P peer or open-source mirror was available."
+    } else {
+        last_err.as_str()
+    };
+    Err(format!(
+        "Could not pull '{title}' from P2P or the Open Anki Commons ({reason}). You can also import any saved .apkg, CrowdAnki .zip/deck.json, or .csv file manually."
+    ))
 }
 
 #[tauri::command]
@@ -4029,6 +4947,67 @@ async fn get_cartography_atlas_branches(
     .map_err(|e| format!("Atlas branches worker failed: {e}"))
 }
 
+fn resolve_session_media_paths(session: &mut ExpeditionSession, ur: &Path, ar: &Path) {
+    for step in &mut session.steps {
+        if let Some(did) = step.media_deck_id.clone() {
+            if let Some(rel) = step.audio_path.clone() {
+                let abs = resolve_deck_media_path(ur, &did, &rel)
+                    .or_else(|| resolve_deck_media_path(ar, &did, &rel));
+                step.audio_path = abs.map(|p| p.to_string_lossy().to_string());
+            }
+            if let Some(rel) = step.image_path.clone() {
+                let abs = resolve_deck_media_path(ur, &did, &rel)
+                    .or_else(|| resolve_deck_media_path(ar, &did, &rel));
+                step.image_path = abs.map(|p| p.to_string_lossy().to_string());
+            }
+            if let Some(rel) = step.question_mask_path.clone() {
+                let abs = resolve_deck_media_path(ur, &did, &rel)
+                    .or_else(|| resolve_deck_media_path(ar, &did, &rel));
+                step.question_mask_path = abs.map(|p| p.to_string_lossy().to_string());
+            }
+            if let Some(rel) = step.answer_mask_path.clone() {
+                let abs = resolve_deck_media_path(ur, &did, &rel)
+                    .or_else(|| resolve_deck_media_path(ar, &did, &rel));
+                step.answer_mask_path = abs.map(|p| p.to_string_lossy().to_string());
+            }
+        }
+    }
+}
+
+#[tauri::command]
+async fn get_lesson_inline_activities(
+    state: State<'_, AppState>,
+    course_id: String,
+    module_id: String,
+    lesson_id: String,
+    max_steps: Option<usize>,
+) -> Result<ExpeditionSession, String> {
+    let ar = state.archive_root.read().map_err(|e| e.to_string())?.clone();
+    let ur = state.user_state_root.read().map_err(|e| e.to_string())?.clone();
+    let speech_allowed = state
+        .config
+        .read()
+        .ok()
+        .map(|c| !c.speech_auto_download_disabled)
+        .unwrap_or(true);
+    tokio::task::spawn_blocking(move || {
+        let speech_enabled = speech_allowed && onnx_runtime::has_local_stt_installed(&ar);
+        let mut session = anamnesis_core::expedition::build_lesson_inline_activities(
+            &ar,
+            &ur,
+            &course_id,
+            &module_id,
+            &lesson_id,
+            speech_enabled,
+            max_steps.unwrap_or(6),
+        );
+        resolve_session_media_paths(&mut session, &ur, &ar);
+        session
+    })
+    .await
+    .map_err(|e| format!("Lesson activities worker failed: {e}"))
+}
+
 #[tauri::command]
 async fn build_practice_expedition(
     state: State<'_, AppState>,
@@ -4057,31 +5036,7 @@ async fn build_practice_expedition(
             },
         );
 
-        // Resolve any relative deck media paths (`media/foo.mp3`) to absolute paths for `toMediaUrl`.
-        for step in &mut session.steps {
-            if let Some(did) = step.media_deck_id.clone() {
-                if let Some(rel) = step.audio_path.clone() {
-                    let abs = resolve_deck_media_path(&ur, &did, &rel)
-                        .or_else(|| resolve_deck_media_path(&ar, &did, &rel));
-                    step.audio_path = abs.map(|p| p.to_string_lossy().to_string());
-                }
-                if let Some(rel) = step.image_path.clone() {
-                    let abs = resolve_deck_media_path(&ur, &did, &rel)
-                        .or_else(|| resolve_deck_media_path(&ar, &did, &rel));
-                    step.image_path = abs.map(|p| p.to_string_lossy().to_string());
-                }
-                if let Some(rel) = step.question_mask_path.clone() {
-                    let abs = resolve_deck_media_path(&ur, &did, &rel)
-                        .or_else(|| resolve_deck_media_path(&ar, &did, &rel));
-                    step.question_mask_path = abs.map(|p| p.to_string_lossy().to_string());
-                }
-                if let Some(rel) = step.answer_mask_path.clone() {
-                    let abs = resolve_deck_media_path(&ur, &did, &rel)
-                        .or_else(|| resolve_deck_media_path(&ar, &did, &rel));
-                    step.answer_mask_path = abs.map(|p| p.to_string_lossy().to_string());
-                }
-            }
-        }
+        resolve_session_media_paths(&mut session, &ur, &ar);
         session
     })
     .await
@@ -8206,6 +9161,8 @@ pub fn run() {
             get_lesson_markdown,
             get_quiz,
             get_lesson_quizzes,
+            get_lesson_challenge,
+            get_lesson_inline_activities,
             get_lesson_media_assets,
             get_lesson_simulation_html,
             read_binary_asset_data_url,
@@ -8543,5 +9500,95 @@ mod tests {
         assert_ne!(after_book, after_deck);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn score_deck_candidate_rejects_mismatched_language_hint() {
+        assert!(
+            score_deck_candidate_name("ben_eng.apkg", Some("deu"), true) < 0,
+            "Bengali deck must be rejected when searching for German (`deu`)"
+        );
+        assert!(
+            score_deck_candidate_name("afrikaans_eng.apkg", Some("deu"), true) < 0,
+            "Afrikaans deck must be rejected when searching for German (`deu`)"
+        );
+        assert!(
+            score_deck_candidate_name("deu_eng.apkg", Some("deu"), true) > 100,
+            "German deck should score strongly when searching for `deu`"
+        );
+    }
+
+    #[test]
+    fn score_deck_candidate_handles_bilingual_monorepos_and_single_language_repos() {
+        // darigovresearch/Universal-Foreign-Language-Flashcards: de-en/, full deck > chapter, reject es-en/
+        let darigov = "darigovresearch/Universal-Foreign-Language-Flashcards";
+        let full_de = score_deck_candidate_name_in_repo(
+            darigov,
+            "de-en/Deutsch_im_Blick.apkg",
+            Some("deu"),
+            false,
+        );
+        let chap_de = score_deck_candidate_name_in_repo(
+            darigov,
+            "de-en/Chapter_01.apkg",
+            Some("deu"),
+            false,
+        );
+        let es_wrong = score_deck_candidate_name_in_repo(
+            darigov,
+            "es-en/Spanish.apkg",
+            Some("deu"),
+            false,
+        );
+        assert!(full_de > chap_de, "Full German deck ({full_de}) must outrank chapter split ({chap_de})");
+        assert!(chap_de > 0, "German chapter deck must remain valid ({chap_de})");
+        assert!(es_wrong < 0, "Spanish deck must be rejected for German (`deu`)");
+
+        // Vuizur/tatoeba-to-anki: English pairs score > 200; non-English pairs & deck.json rejected
+        let tatoeba = "Vuizur/tatoeba-to-anki";
+        assert!(
+            score_deck_candidate_name_in_repo(tatoeba, "deu_eng.apkg", Some("deu"), true) > 200,
+            "deu_eng.apkg should score > 200"
+        );
+        assert!(
+            score_deck_candidate_name_in_repo(tatoeba, "eng-deu.apkg", Some("deu"), true) > 200,
+            "eng-deu.apkg should score > 200"
+        );
+        assert!(
+            score_deck_candidate_name_in_repo(tatoeba, "ben_eng.apkg", Some("deu"), true) < 0,
+            "ben_eng.apkg must be rejected for `deu`"
+        );
+        assert!(
+            score_deck_candidate_name_in_repo(tatoeba, "deu_ben.apkg", Some("deu"), true) < 0,
+            "deu_ben.apkg must be rejected for `deu`"
+        );
+        assert!(
+            score_deck_candidate_name_in_repo(
+                tatoeba,
+                "Tatoeba-Deutsch-Tschechisch.apkg",
+                Some("deu"),
+                true,
+            ) < 0,
+            "Tatoeba-Deutsch-Tschechisch.apkg must be rejected for `deu`"
+        );
+        assert!(
+            score_deck_candidate_name_in_repo(tatoeba, "deck.json", Some("deu"), false) < 0,
+            "Monorepo generic deck.json must be rejected when path has no language signal"
+        );
+
+        // Single-language repo: accepts generic inner filenames under `deu`
+        let patrizia = "patrizia/anki_german_a1_vocab";
+        assert!(
+            score_deck_candidate_name_in_repo(patrizia, "wordlist.tsv", Some("deu"), false) > 0,
+            "Single-language German repo must accept wordlist.tsv"
+        );
+        assert!(
+            score_deck_candidate_name_in_repo(patrizia, "vocab.csv", Some("deu"), false) > 0,
+            "Single-language German repo must accept vocab.csv"
+        );
+        assert!(
+            score_deck_candidate_name_in_repo(patrizia, "deck.json", Some("deu"), false) > 0,
+            "Single-language German repo must accept deck.json"
+        );
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "anamnesis-core"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Shared offline-first SPEC v1.1 archive parser, Loci vault reader, FSRS scheduler, and events.jsonl streak engine for Anamnesis."
 license = "AGPL-3.0-or-later"

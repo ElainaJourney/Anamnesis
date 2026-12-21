@@ -85,6 +85,7 @@
   let dragStart = { x: 0, y: 0 };
   let panStart = { x: 0, y: 0 };
   let selectedNodeId = $state('');
+  let selectedNodeSuggestions = $state([]);
   let hoveredNodeId = $state('');
   let showAllWings = $state(false);
   let peekHorizon = $state(false);
@@ -214,7 +215,15 @@
     if (mod === 'video') return '🎬';
     if (mod === 'audio') return '🎧';
     if (mod === 'pdf') return '📄';
+    if (mod === 'quiz') return '✏️';
     return '📝';
+  }
+
+  function cleanLessonTitle(raw) {
+    return String(raw || '')
+      .replace(/[✏️📝🎬🎧📄]+\s*/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
   }
 
   function materializationLabel(n) {
@@ -229,6 +238,61 @@
     return `Horizon · ${n.lessonsAway} lessons away`;
   }
 
+  function subjectGroupKey(udcCode) {
+    const raw = String(udcCode || '001').split('\'')[0].split(':')[0].trim();
+    const parts = raw.split('.');
+    return parts.slice(0, parts[0] === '811' ? 3 : 2).join('.') || raw || '001';
+  }
+
+  function isWrapperLessonTitle(title) {
+    const low = String(title || '').trim().toLowerCase();
+    return (
+      low.startsWith('welcome to') ||
+      low.startsWith('before we get started') ||
+      low.startsWith('course overview') ||
+      low.startsWith('how to use this course') ||
+      low === 'welcome' ||
+      low === 'getting started'
+    );
+  }
+
+  function firstPedagogicalLesson(node) {
+    if (!node || !Array.isArray(node.lessons) || node.lessons.length === 0) return null;
+    const incomplete = node.lessons.filter((l) => !l.completed);
+    const pool = incomplete.length > 0 ? incomplete : node.lessons;
+    return pool.find((l) => !isWrapperLessonTitle(l.lessonTitle)) || pool[0];
+  }
+
+  const subjectStartNodes = $derived.by(() => {
+    const groups = new Map();
+    for (const n of visibleNodes) {
+      const key = subjectGroupKey(n.udcCode);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(n);
+    }
+    const starts = [];
+    for (const [, list] of groups.entries()) {
+      const sorted = [...list].sort((a, b) => {
+        const aReady = (a.lessonsAway || 0) === 0 ? 0 : 1;
+        const bReady = (b.lessonsAway || 0) === 0 ? 0 : 1;
+        if (aReady !== bReady) return aReady - bReady;
+        const aInc = (a.masteryPct || 0) < 100 ? 0 : 1;
+        const bInc = (b.masteryPct || 0) < 100 ? 0 : 1;
+        if (aInc !== bInc) return aInc - bInc;
+        const aPri = a.isPrimerFoundation ? 0 : 1;
+        const bPri = b.isPrimerFoundation ? 0 : 1;
+        if (aPri !== bPri) return aPri - bPri;
+        return (a.orderScore || 0) - (b.orderScore || 0);
+      });
+      if (sorted[0]) starts.push(sorted[0]);
+    }
+    return starts.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+  });
+
+  const subjectStartNodeIds = $derived(new Set(subjectStartNodes.map((n) => n.id)));
+
+  const selectedNodeFirstLesson = $derived.by(() => firstPedagogicalLesson(selectedNode));
+
   async function refreshMap() {
     const [res, courseSugs] = await Promise.all([
       getConceptCartographyMap(activeWingCode || null).catch(() => null),
@@ -240,9 +304,19 @@
         ...res,
         gardenHexes: (res.gardenHexes && res.gardenHexes.length > 0) ? res.gardenHexes : FALLBACK_GARDEN
       };
-      if (!selectedNodeId || !res.nodes.some((n) => n.id === selectedNodeId)) {
-        const best = res.nodes.find((n) => n.lessonsAway === 0 && (n.state === 'ready' || n.isPrimerFoundation)) || res.nodes[0];
-        selectedNodeId = best ? best.id : '';
+      if (selectedNodeId && !res.nodes.some((n) => n.id === selectedNodeId)) {
+        selectedNodeId = '';
+      }
+      if (!selectedNodeId) {
+        const distinctSubjects = new Set(res.nodes.map((n) => subjectGroupKey(n.udcCode)));
+        // Never assume which subject the learner wants to study on the multi-subject overview map.
+        if (activeWingCode || distinctSubjects.size === 1) {
+          const best =
+            res.nodes.find((n) => n.lessonsAway === 0 && (n.masteryPct || 0) < 100) ||
+            res.nodes.find((n) => n.lessonsAway === 0 && (n.state === 'ready' || n.isPrimerFoundation)) ||
+            res.nodes[0];
+          selectedNodeId = best ? best.id : '';
+        }
       }
       const fitKey = `${activeWingCode}:${res.nodes.length}:${peekHorizon ? 1 : 0}`;
       if (fitKey !== hasAutoFittedKey) {
@@ -391,7 +465,9 @@
   });
 
   const selectedNode = $derived(
-    visibleNodeById.get(selectedNodeId) || (cmap.nodes || []).find((n) => n.id === selectedNodeId) || visibleNodes[0] || null
+    selectedNodeId
+      ? visibleNodeById.get(selectedNodeId) || (cmap.nodes || []).find((n) => n.id === selectedNodeId) || null
+      : null
   );
 
   const wingChips = $derived.by(() => {
@@ -522,16 +598,47 @@
     zoomAroundPoint(zoom + delta, vw * 0.5, vh * 0.5);
   }
 
-  const activeCourseSuggestion = $derived.by(() => {
-    if (!wingCourseSuggestions.length) return null;
-    if (selectedNode && selectedNode.udcCode) {
-      const prefix = String(selectedNode.udcCode).split('.')[0];
-      const match = wingCourseSuggestions.find((s) =>
-        String(s.udcCode || '').startsWith(prefix)
-      );
-      if (match) return match;
+  $effect(() => {
+    const udc = selectedNode && selectedNode.udcCode ? String(selectedNode.udcCode) : '';
+    if (!udc) {
+      selectedNodeSuggestions = [];
+      return;
     }
-    return wingCourseSuggestions[0];
+    let cancelled = false;
+    getComplementaryCourseSuggestions({ udcCode: udc, limit: 3 })
+      .then((res) => {
+        if (!cancelled) {
+          selectedNodeSuggestions = Array.isArray(res) ? res : [];
+        }
+      })
+      .catch(() => {
+        if (!cancelled) selectedNodeSuggestions = [];
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  const activeCourseSuggestion = $derived.by(() => {
+    const pool = [...selectedNodeSuggestions, ...wingCourseSuggestions];
+    if (selectedNode && selectedNode.udcCode) {
+      const targetWing = String(selectedNode.udcCode).slice(0, 1);
+      const sameWing = pool.filter((s) => String(s.udcCode || '').slice(0, 1) === targetWing);
+      if (sameWing.length === 0) return null;
+      const prefix = String(selectedNode.udcCode).split('.')[0];
+      return (
+        sameWing.find((s) => String(s.udcCode || '').startsWith(prefix)) ||
+        sameWing[0]
+      );
+    }
+    if (activeWingCode) {
+      return (
+        wingCourseSuggestions.find(
+          (s) => String(s.udcCode || '').slice(0, 1) === String(activeWingCode).slice(0, 1)
+        ) || null
+      );
+    }
+    return null;
   });
 
   async function handleShelveAtlasCourse(sug, mode = 'one_ahead') {
@@ -777,6 +884,11 @@
             role="button"
             tabindex="0"
             onclick={() => (selectedNodeId = n.id)}
+            ondblclick={() => {
+              selectedNodeId = n.id;
+              const fl = firstPedagogicalLesson(n);
+              if (fl) onOpenCourse(fl.courseId, fl.moduleId, fl.lessonId);
+            }}
             onpointerenter={() => (hoveredNodeId = n.id)}
             onpointerleave={() => { if (hoveredNodeId === n.id) hoveredNodeId = ''; }}
             onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectedNodeId = n.id; } }}
@@ -785,9 +897,10 @@
               points={pointyHexPoints(sn.sx, sn.sy, hexPx + 0.4)}
               fill={fillHex}
               fill-opacity={sn.effAlpha * (n.state === 'ready' || n.state === 'charted' || n.state === 'mastered' ? 0.96 : 0.74)}
-              stroke={sn.isHorizon ? '#7b64b8' : 'none'}
-              stroke-opacity={sn.isHorizon ? '0.45' : '0'}
-              stroke-dasharray={sn.isHorizon ? '4 4' : 'none'}
+              stroke={subjectStartNodeIds.has(n.id) ? '#17e8e2' : sn.isHorizon ? '#7b64b8' : 'none'}
+              stroke-width={subjectStartNodeIds.has(n.id) ? '2.2' : '1'}
+              stroke-opacity={subjectStartNodeIds.has(n.id) ? '0.72' : sn.isHorizon ? '0.45' : '0'}
+              stroke-dasharray={subjectStartNodeIds.has(n.id) ? 'none' : sn.isHorizon ? '4 4' : 'none'}
             />
 
             <!-- Constant screen-size semantic LOD content inside each hex -->
@@ -946,24 +1059,33 @@
       {/if}
 
       <div class="panel-actions">
+        {#if selectedNodeFirstLesson}
+          <button
+            type="button"
+            style="width:100%;"
+            onclick={() => onOpenCourse(selectedNodeFirstLesson.courseId, selectedNodeFirstLesson.moduleId, selectedNodeFirstLesson.lessonId)}
+          >
+            ▶ Start: {truncateTitle(cleanLessonTitle(selectedNodeFirstLesson.lessonTitle), 28)}
+          </button>
+        {/if}
         {#if onStartExpedition}
-          <button type="button" onclick={() => onStartExpedition({ udcWing: String(selectedNode.udcCode || '').slice(0, 1) || null, branchId: selectedNode.id })}>
-            ⚡ Practice Concept
+          <button type="button" class="secondary small" onclick={() => onStartExpedition({ udcWing: String(selectedNode.udcCode || '').slice(0, 1) || null, branchId: selectedNode.id })}>
+            ⚡ Quick Drill
           </button>
         {/if}
         {#if onStartArcade}
           <button
             type="button"
-            class="secondary"
+            class="secondary small"
             onclick={() => onStartArcade({ udcWing: String(selectedNode.udcCode || '').slice(0, 1) || null, branchId: selectedNode.id, title: selectedNode.title })}
           >
-            🕹️ Play in Arcade
+            🕹️ Arcade
           </button>
         {/if}
         {#if onOpenPlacement}
           <button
             type="button"
-            class="secondary"
+            class="secondary small"
             onclick={() => onOpenPlacement(selectedNode.udcCode || activeWingCode || null)}
           >
             🎯 Place Out
@@ -981,7 +1103,7 @@
               onclick={() => onOpenCourse(l.courseId, l.moduleId, l.lessonId)}
             >
               <span class="branch-text">
-                <strong>{l.completed ? '✓' : '○'} {modalityIcon(l.modality)} {truncateTitle(l.lessonTitle, 26)}</strong>
+                <strong>{l.completed ? '✓' : '○'} {modalityIcon(l.modality)} {truncateTitle(cleanLessonTitle(l.lessonTitle), 28)}</strong>
                 <span class="muted tiny">
                   {truncateTitle(l.courseTitle, 22)}{l.isPrimer ? ' · Primer' : ''}{l.bookPages ? ` · ${l.bookPages}` : ''}
                 </span>
@@ -991,6 +1113,41 @@
           {/each}
         </div>
       {/if}
+    {:else if subjectStartNodes.length > 0}
+      <div class="inspector-kicker">Your World Map</div>
+      <h3 class="panel-title">Choose a Subject Territory</h3>
+      <p class="muted panel-sub">Click any tile on the map to inspect or double-click to start.</p>
+      <div class="sub-list">
+        <div class="sub-heading">Starting Frontiers</div>
+        {#each subjectStartNodes as sn (sn.id)}
+          {@const fl = firstPedagogicalLesson(sn)}
+          <div style="display:flex;gap:0.35rem;align-items:stretch;">
+            <button
+              type="button"
+              class="branch-item"
+              style="flex:1;"
+              onclick={() => (selectedNodeId = sn.id)}
+            >
+              <span class="branch-text">
+                <strong>{sn.icon} {truncateTitle(sn.title, 26)}</strong>
+                <span class="muted tiny">
+                  UDC {sn.udcCode}{sn.level ? ` · ${sn.level}` : ''}{sn.sourceCourses.length ? ` · ${truncateTitle(sn.sourceCourses[0], 20)}` : ''}
+                </span>
+              </span>
+            </button>
+            {#if fl}
+              <button
+                type="button"
+                class="small"
+                title={`Start ${fl.lessonTitle}`}
+                onclick={() => onOpenCourse(fl.courseId, fl.moduleId, fl.lessonId)}
+              >
+                ▶
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
     {:else}
       <div class="inspector-kicker">Uncharted Wedge</div>
       <h3 class="panel-title">No concepts materialized here yet</h3>

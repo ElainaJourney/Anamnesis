@@ -17,12 +17,15 @@
     cancelCourseDownload,
     evaluateOpenResponseFeedback,
     extractPdfWorksheetExercises,
+    getAdaptiveLearningPath,
     getAppConfig,
     getComplementaryCourseSuggestions,
     getCourse,
     getCourseDownloadProgress,
     getCourseProgress,
     getDeckDiscoverySnapshot,
+    getLessonChallenge,
+    getLessonInlineActivities,
     getLessonMarkdown,
     getLessonMediaAssets,
     getLessonQuizzes,
@@ -50,9 +53,13 @@
   } from './api.js';
   import {
     extractRelativeImagePaths,
-    renderLessonMarkdown
+    renderLessonMarkdown,
+    stripCapturedMediaStreams
   } from './markdown.js';
   import AdaptiveJourneyView from './AdaptiveJourneyView.svelte';
+  import ArcadeMinigames from './ArcadeMinigames.svelte';
+  import CodeChallengeRunner from './CodeChallengeRunner.svelte';
+  import ExpeditionPlayer from './ExpeditionPlayer.svelte';
   import LibraryInsightsView from './LibraryInsightsView.svelte';
   import LociAtlas2D from './LociAtlas2D.svelte';
   import PlacementTestModal from './PlacementTestModal.svelte';
@@ -103,6 +110,13 @@
   let openPdfUrl = $state('');
   let lessonSimulationHtml = $state('');
   let simulationOpen = $state(true);
+  let lessonChallenge = $state(null);
+  let lessonActivities = $state(null);
+  let lessonArcadeOpen = $state(false);
+  let mediaEndedPrompt = $state(false);
+  let activitiesSectionEl = $state(null);
+  let nextJourneyStep = $state(null); // kept null/unused outside Path view
+  const autoHydrateAttempted = new Set();
 
   let lessonQuizzes = $state([]);
   let activeQuizIndex = $state(0);
@@ -111,7 +125,7 @@
   let quizSectionEl = $state(null);
 
   // Open UDC (Universal Decimal Classification) Library Shelf filtering & picker state
-  let libraryViewMode = $state('atlas'); // 'journey' | 'atlas' | 'list' | 'insights'
+  let libraryViewMode = $state('atlas'); // 'atlas' | 'journey' | 'list' | 'insights'
   let showWingsDrawer = $state(false);
   let showLibraryToolsMenu = $state(false);
   let hydratingLessonMedia = $state(false);
@@ -802,6 +816,80 @@
     }
   }
 
+  const nextFlatLesson = $derived(
+    currentFlatIndex >= 0 && currentFlatIndex < flatLessons.length - 1
+      ? flatLessons[currentFlatIndex + 1]
+      : null
+  );
+
+  const lessonArcadeCards = $derived.by(() => {
+    const out = [];
+    const seen = new Set();
+    const wingUdc = (selectedCourse && selectedCourse.classification && selectedCourse.classification.code) || '001';
+    const langIso = String(wingUdc).startsWith('811.112.2') ? 'de' : 'en';
+    const steps = (lessonActivities && Array.isArray(lessonActivities.steps)) ? lessonActivities.steps : [];
+    for (const s of steps) {
+      if ((s.kind === 'choice.single' || s.kind === 'cloze') && Array.isArray(s.options) && s.options.length >= 4 && s.answer) {
+        const key = s.cardKey || s.prompt;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const distractors = s.options.filter((o) => String(o).toLowerCase() !== String(s.answer).toLowerCase()).slice(0, 3);
+        if (distractors.length >= 3) {
+          out.push({
+            cardKey: key,
+            courseId: selectedCourse?.id || '',
+            lessonId: activeMod && activeLesson ? `${activeMod.id}/${activeLesson.id}` : '',
+            udcCode: wingUdc,
+            languageIso: langIso,
+            prompt: s.prompt,
+            answer: s.answer,
+            distractors,
+            audioPath: s.audioPath || null,
+            mediaDeckId: s.mediaDeckId || null
+          });
+        }
+      }
+    }
+    for (const entry of archivedQuizzes) {
+      for (const q of (entry.quiz && entry.quiz.questions) || []) {
+        if (q.type === 'radio' && Array.isArray(q.options) && q.options.length >= 4 && Array.isArray(q.correct) && q.correct.length === 1) {
+          const ans = q.correct[0];
+          const key = `${selectedCourse?.id}/${q.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const distractors = q.options.filter((o) => String(o).toLowerCase() !== String(ans).toLowerCase()).slice(0, 3);
+          if (distractors.length >= 3) {
+            out.push({
+              cardKey: key,
+              courseId: selectedCourse?.id || '',
+              lessonId: activeMod && activeLesson ? `${activeMod.id}/${activeLesson.id}` : '',
+              udcCode: wingUdc,
+              languageIso: langIso,
+              prompt: q.question,
+              answer: ans,
+              distractors,
+              audioPath: null,
+              mediaDeckId: null
+            });
+          }
+        }
+      }
+    }
+    return out;
+  });
+
+  const totalActivityCount = $derived(
+    ((lessonActivities && lessonActivities.steps) ? lessonActivities.steps.length : 0) +
+      archivedQuizzes.length +
+      (lessonChallenge ? 1 : 0)
+  );
+
+  function scrollToLessonActivities() {
+    if (activitiesSectionEl) {
+      activitiesSectionEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
   $effect(() => {
     courses.length;
     activeWingCode;
@@ -979,6 +1067,10 @@
     openPdfUrl = '';
     lessonSimulationHtml = '';
     simulationOpen = true;
+    lessonChallenge = null;
+    lessonActivities = null;
+    lessonArcadeOpen = false;
+    mediaEndedPrompt = false;
     lessonQuizzes = [];
     activeQuizIndex = 0;
     quizExpanded = true;
@@ -1193,16 +1285,20 @@
         .catch(() => {});
     }
 
-    // 3. Discover ALL quizzes on disk (even if course.json status was stale), lesson notes, and offline simulation HTML
-    const [notesText, quizzes, simHtml] = await Promise.all([
+    // 3. Discover ALL quizzes on disk (even if course.json status was stale), lesson notes, offline simulation HTML, coding challenges, and inline lesson activities
+    const [notesText, quizzes, simHtml, chData, inlineAct] = await Promise.all([
       getLessonMarkdown(courseId, mod.id, lesson.id).catch(() => ''),
       getLessonQuizzes(courseId, mod.id, lesson.id).catch(() => []),
-      getLessonSimulationHtml(courseId, mod.id, lesson.id).catch(() => null)
+      getLessonSimulationHtml(courseId, mod.id, lesson.id).catch(() => null),
+      getLessonChallenge(courseId, mod.id, lesson.id).catch(() => null),
+      getLessonInlineActivities(courseId, mod.id, lesson.id, 6).catch(() => null)
     ]);
 
     lessonQuizzes = quizzes || [];
     lessonNotes = notesText || '';
     lessonSimulationHtml = simHtml || '';
+    lessonChallenge = chData || null;
+    lessonActivities = inlineAct || null;
 
     // 4. Resolve local images referenced inside `lesson.md` & render clickable Markdown
     const relImgs = extractRelativeImagePaths(lessonNotes);
@@ -1228,6 +1324,12 @@
 
     if (!activeOutlineMediaAsset) {
       maybePrefetchOneLessonAhead();
+    } else {
+      const autoKey = `${courseId}/${mod.id}/${lesson.id}`;
+      if (!autoHydrateAttempted.has(autoKey) && !hydratingLessonMedia) {
+        autoHydrateAttempted.add(autoKey);
+        handleHydrateOutlineMedia();
+      }
     }
   }
 
@@ -1273,7 +1375,7 @@
       stopReadAloud();
       return;
     }
-    const plain = String(lessonNotes || '')
+    const plain = stripCapturedMediaStreams(lessonNotes)
       .replace(/```[\s\S]*?```/g, ' ')
       .replace(/[#>*_`[\]()]/g, ' ')
       .replace(/\s+/g, ' ')
@@ -1389,6 +1491,7 @@
     if (!videoUrl && !isLessonCompleted(activeMod, activeLesson)) {
       await markLessonComplete(true);
     }
+    mediaEndedPrompt = true;
   }
 
   function seekAudioCue(sec) {
@@ -1460,6 +1563,7 @@
     if (!isLessonCompleted(activeMod, activeLesson)) {
       await markLessonComplete(true);
     }
+    mediaEndedPrompt = true;
   }
 
   async function setSpeed(rate) {
@@ -1645,15 +1749,32 @@
     onRefresh();
   }
 
-  async function handleQuizCompleted() {
+  async function handleQuizCompleted(autoCompleteLesson = false) {
+    if (autoCompleteLesson && selectedCourse && activeMod && activeLesson && !isLessonCompleted(activeMod, activeLesson)) {
+      await markLessonComplete(false);
+      return;
+    }
     if (selectedCourse) {
       await refreshCourseProgress(selectedCourse.id);
     }
     onRefresh();
   }
 
+  async function completeAndAdvanceLesson() {
+    if (selectedCourse && activeMod && activeLesson && !isLessonCompleted(activeMod, activeLesson)) {
+      await markLessonComplete(false);
+    }
+    if (nextFlatLesson) {
+      await goToRelativeLesson(1);
+    }
+  }
+
   function lessonHasQuizAsset(lesson) {
     return (lesson.assets || []).some((a) => a.type === 'quiz');
+  }
+
+  function lessonHasChallengeAsset(lesson) {
+    return (lesson.assets || []).some((a) => a.type === 'challenge' || a.assetType === 'challenge');
   }
 
   function courseCompletedCount(courseId) {
@@ -1704,7 +1825,7 @@
       <h2>The Library of Loci</h2>
     </div>
     <div style="display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center;">
-      <div class="seg-group" role="tablist" aria-label="Atlas view">
+      <div class="seg-group" role="tablist" aria-label="Learn view">
         <button
           type="button"
           class={libraryViewMode === 'atlas' ? 'small' : 'secondary small'}
@@ -1724,7 +1845,7 @@
           class={libraryViewMode === 'list' ? 'small' : 'secondary small'}
           onclick={() => (libraryViewMode = 'list')}
         >
-          📚 Shelves
+          📚 Courses
         </button>
       </div>
       <div class="tools-menu-wrap">
@@ -1841,37 +1962,8 @@
     </div>
   {/if}
 
-  <!-- Sleek Single-Row Trailhead Resume Strip -->
-  {#if config && config.lastOpened && courses.some((c) => c.id === config.lastOpened.courseId)}
-    <div class="card resume-card">
-      <div>
-        <div class="resume-kicker">Continue Learning</div>
-        <strong>{config.lastOpened.courseTitle}</strong>
-        <span class="muted"> · {config.lastOpened.lessonTitle}</span>
-      </div>
-      <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
-        {#if onStartExpedition}
-          <button
-            type="button"
-            class="secondary small"
-            onclick={() => onStartExpedition({ courseId: config.lastOpened.courseId })}
-          >
-            ⚡ Quick Practice
-          </button>
-        {/if}
-        <button
-          onclick={() =>
-            openCourse(
-              config.lastOpened.courseId,
-              config.lastOpened.moduleId,
-              config.lastOpened.lessonId
-            )}
-        >
-          Resume Lesson →
-        </button>
-      </div>
-    </div>
-  {:else if companion}
+  <!-- Keep the Map first and neutral: never assume which subject the learner wants to study -->
+  {#if companion && !showSubjectExplorer && libraryViewMode !== 'atlas'}
     <div class="card companion-strip">
       <strong>{companion.name}</strong>
       <span class="muted">"{companion.greeting || 'Ready to learn something new today?'}"</span>
@@ -2280,6 +2372,9 @@
               {#if lessonHasQuizAsset(lesson)}
                 <span class="quiz-dot" title="Includes quiz">📝</span>
               {/if}
+              {#if lessonHasChallengeAsset(lesson)}
+                <span class="quiz-dot" title="Includes coding challenge">💻</span>
+              {/if}
             </button>
           {/each}
         </details>
@@ -2294,6 +2389,37 @@
             <span class="badge ok">{resumeHint}</span>
           {/if}
         </div>
+
+        <!-- Guided 3-Step Lesson Flow Strip -->
+        <div class="lesson-flow-strip" aria-label="Lesson flow steps">
+          <span class="flow-pill active">① Learn</span>
+          <span class="flow-arrow">→</span>
+          <button
+            type="button"
+            class="flow-pill"
+            class:done={totalActivityCount > 0}
+            onclick={scrollToLessonActivities}
+          >
+            ② Activities ({totalActivityCount})
+          </button>
+          <span class="flow-arrow">→</span>
+          <button
+            type="button"
+            class="flow-pill"
+            onclick={completeAndAdvanceLesson}
+          >
+            ③ {nextFlatLesson ? 'Next Lesson →' : 'Finish'}
+          </button>
+        </div>
+
+        {#if mediaEndedPrompt && totalActivityCount > 0}
+          <div class="card status-ok" style="display:flex;justify-content:space-between;align-items:center;gap:0.65rem;flex-wrap:wrap;">
+            <strong>✓ Finished! Ready to practice what you just learned?</strong>
+            <button type="button" class="small" onclick={scrollToLessonActivities}>
+              Start ② Lesson Activities ({totalActivityCount}) ↓
+            </button>
+          </div>
+        {/if}
 
         {#if courseAttribution}
           <div class="card attribution-bar">
@@ -2818,59 +2944,134 @@
           </div>
         {/if}
 
-        <!-- Interactive In-Lesson Quiz Player -->
-        {#if archivedQuizzes.length > 0}
-          {@const done = isLessonCompleted(activeMod, activeLesson)}
-          <div class="card quiz-card" id="lesson-quiz-section" bind:this={quizSectionEl}>
-            <div class="quiz-section-head">
-              <div class="quiz-tabs">
-                {#each archivedQuizzes as entry, i}
-                  <button
-                    type="button"
-                    class="small"
-                    class:secondary={i !== activeQuizIndex}
-                    onclick={() => {
-                      activeQuizIndex = i;
-                      quizExpanded = true;
-                    }}
-                  >
-                    📝 {entry.quiz.meta.title || `Quiz ${i + 1}`}
-                  </button>
-                {/each}
+        <!-- Unified ② Lesson Activities Section (always directly beneath the lesson!) -->
+        <section id="lesson-activities-section" class="activities-section" bind:this={activitiesSectionEl}>
+          {#if totalActivityCount > 0}
+            <div class="activities-head">
+              <div>
+                <h3 style="margin:0;">② Lesson Activities — Practice What You Just Learned</h3>
+                <div class="muted" style="font-size:0.84rem;">
+                  Built-in interactive practice tied straight to <strong>{activeLesson.title}</strong>.
+                </div>
               </div>
-              <button
-                type="button"
-                class="secondary small"
-                onclick={() => (quizExpanded = !quizExpanded)}
-              >
-                {quizExpanded ? 'Hide Quiz' : 'Take Quiz'}
-              </button>
+              {#if lessonArcadeCards.length >= 3}
+                <button
+                  type="button"
+                  class={lessonArcadeOpen ? 'secondary small' : 'small'}
+                  onclick={() => (lessonArcadeOpen = !lessonArcadeOpen)}
+                >
+                  🕹️ {lessonArcadeOpen ? 'Hide Minigame' : 'Play Lesson Minigame'}
+                </button>
+              {/if}
             </div>
+          {/if}
 
-            {#if quizExpanded && activeQuizEntry}
-              <QuizPlayer
-                quiz={activeQuizEntry.quiz}
-                courseId={selectedCourse.id}
-                courseTitle={selectedCourse.title}
-                lessonId={`${activeMod.id}/${activeLesson.id}`}
-                subjectUdc={selectedCourse.classification?.code || ''}
-                platform={selectedCourse.sourcePlatform || 'local'}
-                onCompleted={handleQuizCompleted}
-                onJumpToLesson={(cId, mId, lId, sec = null) => openCourse(cId, mId, lId, sec)}
+          {#if lessonArcadeOpen && lessonArcadeCards.length >= 3}
+            <div class="card">
+              <ArcadeMinigames
+                preloadedCards={lessonArcadeCards}
+                initialScope={{
+                  udcWing: String(selectedCourse.classification?.code || '').slice(0, 1) || null,
+                  title: activeLesson.title
+                }}
+                onExit={() => (lessonArcadeOpen = false)}
+                onStreakUpdated={() => handleQuizCompleted(false)}
               />
-            {/if}
-            <div class="quiz-complete-row">
-              <button
-                type="button"
-                class="small"
-                class:secondary={done}
-                onclick={() => markLessonComplete(false)}
-              >
-                {done ? '✓ Completed' : '✓ Mark Complete'}
-              </button>
             </div>
+          {/if}
+
+          {#if lessonChallenge}
+            <CodeChallengeRunner
+              challenge={lessonChallenge}
+              courseId={selectedCourse.id}
+              lessonId={`${activeMod.id}/${activeLesson.id}`}
+              platform={selectedCourse.sourcePlatform || 'khan-academy-outline'}
+              onCompleted={() => handleQuizCompleted(true)}
+            />
+          {/if}
+
+          {#if lessonActivities && lessonActivities.steps && lessonActivities.steps.length > 0}
+            <ExpeditionPlayer
+              session={lessonActivities}
+              {companion}
+              inlineLessonMode={true}
+              nextLessonTitle={nextFlatLesson?.lesson?.title || ''}
+              onNextLesson={nextFlatLesson ? completeAndAdvanceLesson : null}
+              onSessionFinished={() => handleQuizCompleted(true)}
+              onOpenLessonArcade={lessonArcadeCards.length >= 3 ? () => (lessonArcadeOpen = true) : null}
+              onStreakUpdated={() => handleQuizCompleted(false)}
+            />
+          {/if}
+
+          <!-- Interactive In-Lesson Quiz Player (Perseus / Course Quizzes) -->
+          {#if archivedQuizzes.length > 0}
+            {@const done = isLessonCompleted(activeMod, activeLesson)}
+            <div class="card quiz-card" id="lesson-quiz-section" bind:this={quizSectionEl}>
+              <div class="quiz-section-head">
+                <div class="quiz-tabs">
+                  {#each archivedQuizzes as entry, i}
+                    <button
+                      type="button"
+                      class="small"
+                      class:secondary={i !== activeQuizIndex}
+                      onclick={() => {
+                        activeQuizIndex = i;
+                        quizExpanded = true;
+                      }}
+                    >
+                      📝 {entry.quiz.meta.title || `Quiz ${i + 1}`}
+                    </button>
+                  {/each}
+                </div>
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={() => (quizExpanded = !quizExpanded)}
+                >
+                  {quizExpanded ? 'Hide Quiz' : 'Take Quiz'}
+                </button>
+              </div>
+
+              {#if quizExpanded && activeQuizEntry}
+                <QuizPlayer
+                  quiz={activeQuizEntry.quiz}
+                  courseId={selectedCourse.id}
+                  courseTitle={selectedCourse.title}
+                  lessonId={`${activeMod.id}/${activeLesson.id}`}
+                  subjectUdc={selectedCourse.classification?.code || ''}
+                  platform={selectedCourse.sourcePlatform || 'local'}
+                  onCompleted={() => handleQuizCompleted(true)}
+                  onJumpToLesson={(cId, mId, lId, sec = null) => openCourse(cId, mId, lId, sec)}
+                />
+              {/if}
+              <div class="quiz-complete-row">
+                <button
+                  type="button"
+                  class="small"
+                  class:secondary={done}
+                  onclick={() => markLessonComplete(false)}
+                >
+                  {done ? '✓ Completed' : '✓ Mark Complete'}
+                </button>
+              </div>
+            </div>
+          {/if}
+
+          <!-- Clear Next-Lesson Footer CTA on EVERY Lesson -->
+          <div class="card next-lesson-footer">
+            <div>
+              <div class="resume-kicker">③ {nextFlatLesson ? 'Up Next' : 'Final Lesson'}</div>
+              <strong>{nextFlatLesson ? nextFlatLesson.lesson.title : selectedCourse.title}</strong>
+            </div>
+            <button type="button" onclick={completeAndAdvanceLesson}>
+              {nextFlatLesson
+                ? `✓ Complete & Next Lesson →`
+                : isLessonCompleted(activeMod, activeLesson)
+                  ? '✓ Lesson Completed!'
+                  : '✓ Complete Final Lesson'}
+            </button>
           </div>
-        {/if}
+        </section>
 
         <!-- Pending quizzes (not downloaded yet) shown clearly instead of broken links -->
         {#if pendingQuizzes.length > 0}
@@ -2989,26 +3190,6 @@
 
   .library-header h2 {
     margin: 0;
-  }
-
-  .resume-card {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.85rem;
-    border-color: var(--border-glow);
-    background: linear-gradient(135deg, rgba(23, 232, 226, 0.12), rgba(204, 0, 255, 0.14), rgba(244, 46, 177, 0.1));
-    box-shadow: 0 8px 26px rgba(204, 0, 255, 0.15);
-  }
-
-  .resume-kicker {
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 0.09em;
-    color: var(--cyan);
-    font-weight: 800;
-    margin-bottom: 0.2rem;
   }
 
   .companion-strip {
@@ -3332,6 +3513,61 @@
   .quiz-dot {
     font-size: 0.78rem;
     opacity: 0.85;
+  }
+
+  .lesson-flow-strip {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    margin: -0.2rem 0 0.35rem;
+  }
+
+  .flow-pill {
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 0.28rem 0.68rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .flow-pill.active,
+  .flow-pill.done {
+    border-color: rgba(23, 232, 226, 0.45);
+    background: rgba(23, 232, 226, 0.12);
+  }
+
+  .flow-arrow {
+    color: var(--muted);
+    font-size: 0.82rem;
+  }
+
+  .activities-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    margin-top: 0.35rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid rgba(23, 232, 226, 0.22);
+  }
+
+  .activities-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+
+  .next-lesson-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    border-left: 3px solid var(--cyan, #17e8e2);
   }
 
   .lesson-row:hover {

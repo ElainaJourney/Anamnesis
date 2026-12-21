@@ -53,6 +53,7 @@
   let diagByQ = $state({});
   let diagBusyQ = $state('');
   let diagErrByQ = $state({});
+  let revealedHints = $state({});
   let loggedSelfCheckQ = new Set();
 
   let loadSeq = 0;
@@ -102,7 +103,28 @@
 
     if (q.type === 'text') {
       const typed = norm(userAns);
-      return typed && q.correct.some((c) => norm(c) === typed) ? 'correct' : 'incorrect';
+      if (!typed) return 'incorrect';
+      if (q.correct.some((c) => norm(c) === typed)) return 'correct';
+      return q.correct.some((c) => numericEquivalent(userAns, c, q.numericTolerance ?? 1e-5))
+        ? 'correct'
+        : 'incorrect';
+    }
+
+    if (q.type === 'numeric') {
+      const tol = typeof q.numericTolerance === 'number' ? q.numericTolerance : 1e-5;
+      return q.correct.some((c) => numericEquivalent(userAns, c, tol)) ? 'correct' : 'incorrect';
+    }
+
+    if (q.type === 'expression') {
+      return q.correct.some((c) => expressionEquivalent(userAns, c)) ? 'correct' : 'incorrect';
+    }
+
+    if (q.type === 'order') {
+      const seq = Array.isArray(ansMap[q.id]) ? ansMap[q.id] : (q.options || []);
+      const exp = q.correct || [];
+      return seq.length === exp.length && seq.every((v, i) => norm(v) === norm(exp[i]))
+        ? 'correct'
+        : 'incorrect';
     }
 
     if (q.type === 'checkbox') {
@@ -159,6 +181,176 @@
     return String(str || '').trim().toLowerCase().replace(/\s+/g, ' ');
   }
 
+  /** Safe eval-free TeX-aware recursive-descent math parser for Perseus numeric & expression grading. */
+  function normalizeMathText(raw) {
+    let s = String(raw || '').trim();
+    s = s.replace(/^\$+|\$+$/g, '').replace(/\\left|\\right/g, '');
+    s = s.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))');
+    s = s.replace(/\\sqrt\{([^{}]+)\}/g, 'sqrt($1)');
+    s = s.replace(/\\(?:cdot|times)/g, '*').replace(/\\div/g, '/');
+    s = s.replace(/\\pi\b|π/g, 'pi').replace(/−/g, '-').replace(/×/g, '*').replace(/÷/g, '/');
+    s = s.replace(/\^\{([^{}]+)\}/g, '^($1)');
+    s = s.replace(/(\d+)\s+(\d+)\/(\d+)/g, '($1+($2/$3))');
+    s = s.replace(/%/g, '/100');
+    s = s.replace(/\s+/g, '');
+    // Insert implicit multiplication: 2x, 2(x), )x, )(, x(
+    s = s.replace(/(\d)([a-zA-Z(])/g, '$1*$2');
+    s = s.replace(/(\))(\d|[a-zA-Z(])/g, '$1*$2');
+    return s.toLowerCase();
+  }
+
+  function tokenizeMath(expr) {
+    const out = [];
+    let i = 0;
+    while (i < expr.length) {
+      const ch = expr[i];
+      if (/\d|\./.test(ch)) {
+        let j = i;
+        while (j < expr.length && /[\d.]/.test(expr[j])) j++;
+        if (expr[j] === 'e' && /[+-]?\d/.test(expr.slice(j + 1))) {
+          j++;
+          if (expr[j] === '+' || expr[j] === '-') j++;
+          while (j < expr.length && /\d/.test(expr[j])) j++;
+        }
+        out.push({ t: 'num', v: Number(expr.slice(i, j)) });
+        i = j;
+      } else if (/[a-z]/.test(ch)) {
+        let j = i;
+        while (j < expr.length && /[a-z]/.test(expr[j])) j++;
+        out.push({ t: 'id', v: expr.slice(i, j) });
+        i = j;
+      } else if ('+-*/^()'.includes(ch)) {
+        out.push({ t: ch, v: ch });
+        i++;
+      } else {
+        return null;
+      }
+    }
+    return out;
+  }
+
+  function evalMathExpr(raw, vars = {}) {
+    const cleaned = normalizeMathText(raw);
+    if (!cleaned) return NaN;
+    const tokens = tokenizeMath(cleaned);
+    if (!tokens || tokens.length === 0) return NaN;
+    let pos = 0;
+    const peek = () => tokens[pos];
+    const consume = () => tokens[pos++];
+
+    function parseAdd() {
+      let left = parseMul();
+      while (peek() && (peek().t === '+' || peek().t === '-')) {
+        const op = consume().t;
+        const right = parseMul();
+        left = op === '+' ? left + right : left - right;
+      }
+      return left;
+    }
+    function parseMul() {
+      let left = parsePow();
+      while (peek() && (peek().t === '*' || peek().t === '/')) {
+        const op = consume().t;
+        const right = parsePow();
+        left = op === '*' ? left * right : left / right;
+      }
+      return left;
+    }
+    function parsePow() {
+      const base = parseUnary();
+      if (peek() && peek().t === '^') {
+        consume();
+        return Math.pow(base, parsePow());
+      }
+      return base;
+    }
+    function parseUnary() {
+      if (peek() && peek().t === '-') { consume(); return -parseUnary(); }
+      if (peek() && peek().t === '+') { consume(); return parseUnary(); }
+      return parsePrimary();
+    }
+    function parsePrimary() {
+      const tok = consume();
+      if (!tok) return NaN;
+      if (tok.t === 'num') return tok.v;
+      if (tok.t === '(') {
+        const v = parseAdd();
+        if (!peek() || consume().t !== ')') return NaN;
+        return v;
+      }
+      if (tok.t === 'id') {
+        if (tok.v === 'pi') return Math.PI;
+        if (tok.v === 'e' && !(peek() && peek().t === '(')) return Math.E;
+        if (peek() && peek().t === '(') {
+          consume();
+          const arg = parseAdd();
+          if (!peek() || consume().t !== ')') return NaN;
+          if (tok.v === 'sqrt') return Math.sqrt(arg);
+          if (tok.v === 'abs') return Math.abs(arg);
+          if (tok.v === 'sin') return Math.sin(arg);
+          if (tok.v === 'cos') return Math.cos(arg);
+          if (tok.v === 'tan') return Math.tan(arg);
+          if (tok.v === 'ln') return Math.log(arg);
+          if (tok.v === 'log') return Math.log10(arg);
+          return NaN;
+        }
+        if (Object.prototype.hasOwnProperty.call(vars, tok.v)) return vars[tok.v];
+        return NaN;
+      }
+      return NaN;
+    }
+    const res = parseAdd();
+    return pos === tokens.length && Number.isFinite(res) ? res : NaN;
+  }
+
+  function numericEquivalent(userRaw, expectedRaw, tolerance = 1e-5) {
+    const u = evalMathExpr(userRaw);
+    const e = evalMathExpr(expectedRaw);
+    if (!Number.isFinite(u) || !Number.isFinite(e)) return false;
+    return Math.abs(u - e) <= Math.max(tolerance, 1e-6 * Math.abs(e));
+  }
+
+  function expressionEquivalent(userRaw, expectedRaw) {
+    const uStr = String(userRaw || '').trim();
+    const eStr = String(expectedRaw || '').trim();
+    if (!uStr || !eStr) return false;
+    if (norm(uStr) === norm(eStr)) return true;
+    const eqU = uStr.split('=');
+    const eqE = eStr.split('=');
+    const rhsU = eqU.length === 2 ? eqU[1] : uStr;
+    const rhsE = eqE.length === 2 ? eqE[1] : eStr;
+    const samples = [
+      { x: 1.7, y: 2.3, n: 3.1, t: 1.4, a: 2.2, b: 1.9 },
+      { x: 2.9, y: 1.3, n: 2.7, t: 2.6, a: 1.5, b: 3.4 },
+      { x: -1.6, y: 3.1, n: 4.3, t: -0.9, a: 3.2, b: 0.7 },
+      { x: 0.7, y: -1.8, n: 1.5, t: 3.3, a: 0.8, b: 2.5 }
+    ];
+    let okCount = 0;
+    for (const vars of samples) {
+      const uv = evalMathExpr(rhsU, vars);
+      const ev = evalMathExpr(rhsE, vars);
+      if (!Number.isFinite(uv) || !Number.isFinite(ev)) return false;
+      if (Math.abs(uv - ev) > Math.max(1e-4, 1e-4 * Math.abs(ev))) return false;
+      okCount++;
+    }
+    return okCount >= 3;
+  }
+
+  function moveOrderItem(q, index, delta) {
+    const cur = Array.isArray(answers[q.id]) ? [...answers[q.id]] : [...(q.options || [])];
+    const next = index + delta;
+    if (next < 0 || next >= cur.length) return;
+    [cur[index], cur[next]] = [cur[next], cur[index]];
+    answers = { ...answers, [q.id]: cur };
+  }
+
+  function revealNextHint(qId, total) {
+    const cur = revealedHints[qId] || 0;
+    if (cur < total) {
+      revealedHints = { ...revealedHints, [qId]: cur + 1 };
+    }
+  }
+
   /** Determine if a question has a known answer key (or is self-check / unknown). */
   function hasKnownAnswer(q) {
     if (q.type === 'grid-radio' || q.type === 'grid-checkbox') {
@@ -184,7 +376,28 @@
 
     if (q.type === 'text') {
       const typed = norm(userAns);
-      return typed && q.correct.some((c) => norm(c) === typed) ? 'correct' : 'incorrect';
+      if (!typed) return 'incorrect';
+      if (q.correct.some((c) => norm(c) === typed)) return 'correct';
+      return q.correct.some((c) => numericEquivalent(userAns, c, q.numericTolerance ?? 1e-5))
+        ? 'correct'
+        : 'incorrect';
+    }
+
+    if (q.type === 'numeric') {
+      const tol = typeof q.numericTolerance === 'number' ? q.numericTolerance : 1e-5;
+      return q.correct.some((c) => numericEquivalent(userAns, c, tol)) ? 'correct' : 'incorrect';
+    }
+
+    if (q.type === 'expression') {
+      return q.correct.some((c) => expressionEquivalent(userAns, c)) ? 'correct' : 'incorrect';
+    }
+
+    if (q.type === 'order') {
+      const seq = Array.isArray(answers[q.id]) ? answers[q.id] : (q.options || []);
+      const exp = q.correct || [];
+      return seq.length === exp.length && seq.every((v, i) => norm(v) === norm(exp[i]))
+        ? 'correct'
+        : 'incorrect';
     }
 
     if (q.type === 'checkbox') {
@@ -574,12 +787,12 @@
               {/each}
             </select>
 
-          <!-- Short Answer (text) -->
-          {:else if q.type === 'text'}
+          <!-- Short Answer / Numeric / Math Expression -->
+          {:else if q.type === 'text' || q.type === 'numeric' || q.type === 'expression'}
             <input
               type="text"
               class="q-input"
-              placeholder="Type your answer..."
+              placeholder={q.type === 'numeric' ? 'Enter number or fraction (e.g. 3/4, 4.5)…' : q.type === 'expression' ? 'Enter math expression (e.g. 2x + 3)…' : 'Type your answer...'}
               value={answers[q.id] || ''}
               oninput={(e) => setSingleAnswer(q.id, e.currentTarget.value)}
             />
@@ -637,6 +850,34 @@
               </div>
             {/if}
 
+          <!-- Step Ordering (orderer / sorter) -->
+          {:else if q.type === 'order'}
+            {@const orderedItems = Array.isArray(answers[q.id]) ? answers[q.id] : (q.options || [])}
+            <div class="order-list">
+              {#each orderedItems as item, oIdx}
+                <div class="order-row">
+                  <span class="order-idx">{oIdx + 1}.</span>
+                  <span class="order-text">{@html renderStudyRichText(item)}</span>
+                  <div class="order-btns">
+                    <button
+                      type="button"
+                      class="secondary small"
+                      disabled={oIdx === 0}
+                      onclick={() => moveOrderItem(q, oIdx, -1)}
+                      aria-label="Move step up"
+                    >↑</button>
+                    <button
+                      type="button"
+                      class="secondary small"
+                      disabled={oIdx === orderedItems.length - 1}
+                      onclick={() => moveOrderItem(q, oIdx, 1)}
+                      aria-label="Move step down"
+                    >↓</button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+
           <!-- Grid Questions (grid-radio / grid-checkbox) -->
           {:else if q.type === 'grid-radio' || q.type === 'grid-checkbox'}
             <div class="grid-wrap">
@@ -645,14 +886,14 @@
                   <tr>
                     <th></th>
                     {#each q.columns || [] as col}
-                      <th>{col}</th>
+                      <th>{@html renderStudyRichText(col)}</th>
                     {/each}
                   </tr>
                 </thead>
                 <tbody>
                   {#each q.rows || [] as row, rIdx}
                     <tr>
-                      <td class="row-label">{row.label}</td>
+                      <td class="row-label">{@html renderStudyRichText(row.label)}</td>
                       {#each q.columns || [] as col}
                         {@const selected = Array.isArray(answers[q.id]?.[rIdx]) && answers[q.id][rIdx].includes(col)}
                         <td class="grid-cell">
@@ -676,6 +917,27 @@
                   {/each}
                 </tbody>
               </table>
+            </div>
+          {/if}
+
+          <!-- Progressive Step-by-Step Hints (Perseus) -->
+          {#if q.hints && q.hints.length > 0 && !submitted}
+            {@const shown = revealedHints[q.id] || 0}
+            <div class="hint-wrap">
+              {#if shown < q.hints.length}
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={() => revealNextHint(q.id, q.hints.length)}
+                >
+                  💡 {shown === 0 ? 'Show Hint' : 'Next Hint'} ({shown}/{q.hints.length})
+                </button>
+              {/if}
+              {#each q.hints.slice(0, shown) as h, hi}
+                <div class="hint-card">
+                  <strong>Hint {hi + 1}:</strong> {@html renderStudyRichText(h)}
+                </div>
+              {/each}
             </div>
           {/if}
 
@@ -1023,5 +1285,56 @@
     display: flex;
     gap: 0.6rem;
     align-items: center;
+  }
+
+  .order-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin-top: 0.35rem;
+  }
+
+  .order-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--card);
+  }
+
+  .order-idx {
+    font-weight: 700;
+    color: var(--accent, #17e8e2);
+    min-width: 1.4rem;
+  }
+
+  .order-text {
+    flex: 1;
+  }
+
+  .order-btns {
+    display: flex;
+    gap: 0.25rem;
+  }
+
+  .hint-wrap {
+    margin-top: 0.55rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    align-items: flex-start;
+  }
+
+  .hint-card {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 0.5rem 0.7rem;
+    border-radius: 6px;
+    background: rgba(23, 232, 226, 0.08);
+    border: 1px solid rgba(23, 232, 226, 0.25);
+    font-size: 0.86rem;
+    line-height: 1.45;
   }
 </style>

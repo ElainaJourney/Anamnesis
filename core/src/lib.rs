@@ -13,6 +13,7 @@
 
 pub mod analysis;
 pub mod anki_apkg;
+pub mod challenges;
 pub mod classical_ml;
 pub mod classification;
 pub mod config;
@@ -30,6 +31,7 @@ pub mod loci;
 pub mod migrate;
 pub mod network;
 pub mod pdf;
+pub mod perseus;
 pub mod placement;
 pub mod plugins;
 pub mod practice;

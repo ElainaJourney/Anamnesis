@@ -318,10 +318,10 @@
 
     <nav class="nav-tabs" aria-label="Main Navigation">
       <button class:active={activeTab === 'courses'} onclick={() => (activeTab = 'courses')}>
-        🗺️ Atlas ({courses.length})
+        📚 Learn ({courses.length})
       </button>
       <button class:active={activeTab === 'practice'} onclick={() => (activeTab = 'practice')}>
-        ⚡ Practice
+        ⚡ Review &amp; Arcade
       </button>
       <button class:active={activeTab === 'loci'} onclick={() => (activeTab = 'loci')}>
         🏛️ World

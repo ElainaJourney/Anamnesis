@@ -754,6 +754,8 @@ fn exercise_to_quiz_question(ex: &Exercise) -> QuizQuestion {
         feedback: String::new(),
         images: Vec::new(),
         concepts: ex.concepts.clone(),
+        hints: Vec::new(),
+        numeric_tolerance: None,
     };
     match normalize_kind(&ex.kind).as_str() {
         "choice.single" => {

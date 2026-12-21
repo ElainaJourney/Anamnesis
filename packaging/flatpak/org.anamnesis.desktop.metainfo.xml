@@ -22,6 +22,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.2.0" date="2026-12-22">
+      <description>
+        <p>Map-first 2D/3D Loci concept cartography with syllabus order alignment, Khan Academy Perseus exercises and offline JS/HTML/SQL code sandbox, COERLL workbook PDF resolver, and hardened Open Anki Commons deck resolver with bilingual pair filtering.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-21">
       <description>
         <p>Cross-browser MV3 archiver (Firefox and Chromium), Anki .apkg/CrowdAnki import, local speech and prosody practice, adaptive journey and placement, Freenet sidecar with Smart Seed Bank, signed auto-updater, background system tray, and expanded World of Loci NPCs and arcade.</p>

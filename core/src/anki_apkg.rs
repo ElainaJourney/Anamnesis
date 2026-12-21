@@ -29,10 +29,10 @@ const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 // 1. Pure-Rust PKZIP reader (Stored + DEFLATE)
 // ---------------------------------------------------------------------------
 
-struct ZipEntryMeta {
-    method: u16,
-    comp_size: usize,
-    local_header_offset: usize,
+pub(crate) struct ZipEntryMeta {
+    pub(crate) method: u16,
+    pub(crate) comp_size: usize,
+    pub(crate) local_header_offset: usize,
 }
 
 fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
@@ -45,7 +45,7 @@ fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-fn parse_zip_directory(data: &[u8]) -> Result<HashMap<String, ZipEntryMeta>, String> {
+pub(crate) fn parse_zip_directory(data: &[u8]) -> Result<HashMap<String, ZipEntryMeta>, String> {
     if data.len() < 22 {
         return Err("This file is too small to be a valid Anki .apkg archive.".to_string());
     }
@@ -100,7 +100,7 @@ fn parse_zip_directory(data: &[u8]) -> Result<HashMap<String, ZipEntryMeta>, Str
     Ok(out)
 }
 
-fn extract_zip_entry(data: &[u8], meta: &ZipEntryMeta) -> Result<Vec<u8>, String> {
+pub(crate) fn extract_zip_entry(data: &[u8], meta: &ZipEntryMeta) -> Result<Vec<u8>, String> {
     let off = meta.local_header_offset;
     if data.get(off..off + 4) != Some(&[0x50, 0x4B, 0x03, 0x04]) {
         return Err("Corrupt ZIP local header inside .apkg archive.".to_string());
@@ -1229,7 +1229,7 @@ where
         }
     }
 
-    let (front, back, cloze_text) =
+    let (front, raw_back, cloze_text) =
         if (!occlusion_rects.is_empty() || question_mask_file.is_some()) && image_file.is_some() {
             let label = notes_parts
                 .first()
@@ -1259,6 +1259,9 @@ where
         (f, b, None)
     };
 
+    // Split trailing Wiktionary morphological / POS gloss dumps out of `back` into `notes`.
+    let back = split_trailing_gloss_lines(&raw_back, &mut notes_parts);
+
     if front.trim().is_empty() || back.trim().is_empty() {
         return None;
     }
@@ -1282,6 +1285,40 @@ where
         subdeck,
         note_type: model.map(|m| m.name.clone()).filter(|n| !n.is_empty()),
     })
+}
+
+fn is_wiktionary_gloss_line(line: &str) -> bool {
+    let low = format!(" {} ", line.to_lowercase());
+    [
+        " noun ",
+        " verb ",
+        " conj ",
+        " adj ",
+        " adv ",
+        " pron ",
+        " prep ",
+        " postp ",
+        "(intransitive)",
+        "(transitive)",
+    ]
+    .iter()
+    .any(|m| low.contains(m))
+}
+
+fn split_trailing_gloss_lines(raw_back: &str, notes_parts: &mut Vec<String>) -> String {
+    let lines: Vec<&str> = raw_back
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() >= 2 && lines[1..].iter().any(|l| is_wiktionary_gloss_line(l)) {
+        let gloss = lines[1..].join("\n");
+        if !gloss.is_empty() {
+            notes_parts.push(gloss);
+        }
+        return lines[0].to_string();
+    }
+    raw_back.to_string()
 }
 
 /// Fast check for whether a JSON string looks like a CrowdAnki deck export.
@@ -2458,5 +2495,38 @@ mod tests {
         assert_eq!(step.kind, "card.occlusion");
         assert_eq!(step.question_mask_path.as_deref(), Some("media/qmask.svg"));
         assert_eq!(step.answer_mask_path.as_deref(), Some("media/amask.svg"));
+    }
+
+    #[test]
+    fn separates_html_table_glosses_into_notes_without_concatenation() {
+        let model = ModelDef {
+            name: "Tatoeba".into(),
+            fields: vec!["Front".into(), "Back".into()],
+        };
+        let img_re = Regex::new(IMG_SRC_REGEX).unwrap();
+        let occ_re = Regex::new(r"(?i)image-occlusion:rect:([^\s<]+)").unwrap();
+        let cloze_re = Regex::new(r"\{\{c\d+::([^}]+)\}\}").unwrap();
+        let vals = [
+            "Das ist ein Test.",
+            "<div>This is a test.</div><table><tr><td>test noun examination</td></tr></table>",
+        ];
+        let card = build_card_from_anki_fields(
+            "c1".into(),
+            Some(&model),
+            &vals,
+            Vec::new(),
+            None,
+            &img_re,
+            &occ_re,
+            &cloze_re,
+            &mut |_| None,
+        )
+        .expect("should parse card");
+        assert_eq!(card.back, "This is a test.");
+        assert!(
+            card.notes.contains("test noun examination"),
+            "Expected gloss moved into notes, got {:?}",
+            card.notes
+        );
     }
 }

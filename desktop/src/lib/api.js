@@ -1373,3 +1373,24 @@ export async function getLessonSimulationHtml(courseId, moduleId, lessonId) {
     lessonId
   });
 }
+
+export async function getLessonChallenge(courseId, moduleId, lessonId) {
+  if (!isTauriRuntime()) return null;
+  return invoke('get_lesson_challenge', {
+    courseId,
+    moduleId,
+    lessonId
+  });
+}
+
+export async function getLessonInlineActivities(courseId, moduleId, lessonId, maxSteps = 6) {
+  if (!isTauriRuntime()) {
+    return { sessionId: '', branchTitle: 'Lesson Practice', ankiStepCount: 0, gapFillStepCount: 0, steps: [] };
+  }
+  return invoke('get_lesson_inline_activities', {
+    courseId,
+    moduleId,
+    lessonId,
+    maxSteps
+  });
+}
