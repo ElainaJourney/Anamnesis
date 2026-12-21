@@ -56,22 +56,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-arm64
-            os: macos-latest
-            args: --target aarch64-apple-darwin
-            allow_fail: true
-          - platform: macos-intel
-            os: macos-latest
-            args: --target x86_64-apple-darwin
-            allow_fail: true
           - platform: linux-x86_64
             os: ubuntu-22.04
             args: ''
-            allow_fail: false
           - platform: windows-x86_64
             os: windows-latest
             args: ''
-            allow_fail: false
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -86,8 +76,6 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-arm64' && 'aarch64-apple-darwin' || matrix.platform == 'macos-intel' && 'x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -107,7 +95,6 @@ jobs:
         run: cargo test --workspace
 
       - name: Build installers & upload to draft GitHub Release
-        continue-on-error: ${{ matrix.allow_fail }}
         uses: tauri-apps/tauri-action@v0
         env:
           CI: 'true'
@@ -135,6 +122,74 @@ jobs:
         with:
           name: linux-binary
           path: target/release/anamnesis-desktop
+
+  build-macos-installers:
+    name: Desktop Installer (${{ matrix.platform }})
+    needs: package-browser-extensions
+    continue-on-error: true
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+          - platform: macos-intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+
+      - name: Install desktop npm dependencies
+        run: npm --prefix desktop ci
+
+      - name: Run Rust workspace tests
+        if: matrix.platform != 'macos-intel'
+        run: cargo test --workspace
+
+      - name: Build installers & upload to draft GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          CI: 'true'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANAMNESIS_RELEASE_PUBKEY_HEX: ${{ vars.ANAMNESIS_RELEASE_PUBKEY_HEX || secrets.ANAMNESIS_RELEASE_PUBKEY_HEX || '' }}
+        with:
+          projectPath: desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: 'Anamnesis ${{ github.ref_name }}'
+          releaseBody: |
+            ## Anamnesis ${{ github.ref_name }}
+
+            - **Windows:** `.exe` (NSIS setup wizard) or `.msi` installer
+            - **macOS:** `.dmg` disk image (Apple Silicon & Intel)
+            - **Linux / Steam Deck:** `.flatpak` (recommended — double-click to install via GNOME Software / KDE Discover), or `.deb` / `.rpm` (supports **Big Screen / Gamepad Mode** out of the box!)
+            - **Firefox Extension:** Download `anamnesis-firefox-extension-*.zip` (or install from Firefox Add-ons)
+            - **Chromium Extension (Chrome, Brave, Edge, Opera):** Download `anamnesis-chromium-extension-*.zip`
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
 
   build-flatpak:
     name: Linux Flatpak Bundle
@@ -172,8 +227,8 @@ jobs:
 
   publish-update-manifest:
     name: Generate Signed Update Manifest (latest.json)
-    needs: [build-desktop-installers, build-flatpak]
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build-desktop-installers, build-flatpak, build-macos-installers]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/') && needs.build-desktop-installers.result == 'success' && needs.build-flatpak.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -189,8 +244,57 @@ jobs:
 
       - name: Download draft release installers
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release download "${{ github.ref_name }}" --dir release-assets --clobber
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPO"]
+          tag = os.environ["RELEASE_TAG"]
+
+          os.makedirs("release-assets", exist_ok=True)
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/releases?per_page=20",
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Anamnesis-Release-CI",
+              },
+          )
+          with urllib.request.urlopen(req) as resp:
+              releases = json.loads(resp.read().decode("utf-8"))
+
+          target = next((r for r in releases if r.get("tag_name") == tag), None)
+          if target is None:
+              raise SystemExit(f"Could not find draft/published release for tag {tag}")
+
+          assets = target.get("assets", [])
+          downloaded = 0
+          for asset in assets:
+              name = asset.get("name", "")
+              if not name or name == "latest.json":
+                  continue
+              dl_req = urllib.request.Request(
+                  asset["url"],
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/octet-stream",
+                      "User-Agent": "Anamnesis-Release-CI",
+                  },
+              )
+              out_path = os.path.join("release-assets", name)
+              with urllib.request.urlopen(dl_req) as dl_resp, open(out_path, "wb") as out_f:
+                  while chunk := dl_resp.read(65536):
+                      out_f.write(chunk)
+              downloaded += 1
+              print(f"Downloaded {name}")
+          print(f"Downloaded {downloaded} asset(s) for {tag}")
+          PY
 
       - name: Generate latest.json update manifest
         env:
@@ -202,7 +306,8 @@ jobs:
             "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}" \
             release-assets/latest.json
 
-      - name: Upload latest.json to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.ref_name }}" release-assets/latest.json --clobber
+      - name: Upload latest.json to draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: release-assets/latest.json
