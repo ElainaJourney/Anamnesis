@@ -7,7 +7,11 @@
 //!
 //! Security: Strictly binds to `127.0.0.1` (loopback only — never exposed to LAN/internet).
 
+use crate::llm_bridge::LlmSidecarHandle;
+use crate::native_audio::NativeMicRecorder;
 use crate::p2p_iroh::IrohP2pHandle;
+use anamnesis_core::content::BeatAnchor;
+use anamnesis_core::practice::CommunityBridgeEntry;
 use anamnesis_core::config::UserConfig;
 use anamnesis_core::events::{
     append_events, compute_course_progress, compute_streak_summary, load_events, now_iso,
@@ -86,6 +90,116 @@ struct PluginTelemetryRequest {
     duration_sec: Option<u64>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DialogueTurnRequest {
+    session_id: String,
+    #[serde(default = "default_quest_mode")]
+    mode: String,
+    activity_id: String,
+    character_id: String,
+    #[serde(default)]
+    character_summary: String,
+    #[serde(default)]
+    subject_udc: String,
+    #[serde(default)]
+    vocab_level: Option<String>,
+    #[serde(default)]
+    allowed_concepts: Vec<String>,
+    #[serde(default)]
+    current_scene_id: String,
+    #[serde(default)]
+    current_line: String,
+    #[serde(default)]
+    anchors: Vec<BeatAnchor>,
+    #[serde(default)]
+    bridges: Vec<CommunityBridgeEntry>,
+    #[serde(default)]
+    valid_scene_ids: Vec<String>,
+    utterance: String,
+    #[serde(default)]
+    synthesize_voice: bool,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    preferred_language: Option<String>,
+    #[serde(default)]
+    voice_style: Option<String>,
+    #[serde(default)]
+    nearby_characters: Vec<NearbyCharacterRef>,
+    #[serde(default)]
+    current_target_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NearbyCharacterRef {
+    id: String,
+    name: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MicStartRequest {
+    #[serde(default)]
+    include_preroll: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MicStopRequest {
+    #[serde(default)]
+    transcribe: Option<bool>,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    expected_phrases: Vec<String>,
+    #[serde(default)]
+    nearby_characters: Vec<NearbyCharacterRef>,
+    #[serde(default)]
+    current_target_id: Option<String>,
+}
+
+fn default_quest_mode() -> String {
+    "quest_railroad".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DialogueDebriefRequest {
+    session_id: String,
+    #[serde(default)]
+    target_concepts: Vec<String>,
+    #[serde(default)]
+    flagged_gaps: Vec<String>,
+    #[serde(default)]
+    subject_udc: Option<String>,
+    #[serde(default)]
+    vocab_level: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechTtsRequest {
+    text: String,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    voice_style: Option<String>,
+    #[serde(default)]
+    character_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechSttRequest {
+    wav_base64: String,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    expected_phrases: Vec<String>,
+}
+
 /// Start the background loopback HTTP bridge on `127.0.0.1:47291`.
 /// Non-fatal if the port is already bound by another instance.
 pub fn start_bridge_server(
@@ -94,6 +208,8 @@ pub fn start_bridge_server(
     loci_root: Arc<RwLock<PathBuf>>,
     config: Arc<RwLock<UserConfig>>,
     iroh_p2p: IrohP2pHandle,
+    llm_sidecar: LlmSidecarHandle,
+    mic_recorder: Arc<NativeMicRecorder>,
 ) {
     thread::spawn(move || {
         let server = match Server::http(BRIDGE_ADDR) {
@@ -103,6 +219,13 @@ pub fn start_bridge_server(
                 return;
             }
         };
+        let async_rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("failed to start async runtime for bridge server"),
+        );
 
         for request in server.incoming_requests() {
             let archive_clone = Arc::clone(&archive_root);
@@ -110,6 +233,9 @@ pub fn start_bridge_server(
             let loci_clone = Arc::clone(&loci_root);
             let config_clone = Arc::clone(&config);
             let iroh_clone = iroh_p2p.clone();
+            let llm_clone = llm_sidecar.clone();
+            let mic_clone = Arc::clone(&mic_recorder);
+            let rt_clone = Arc::clone(&async_rt);
             thread::spawn(move || {
                 handle_bridge_request(
                     request,
@@ -118,12 +244,16 @@ pub fn start_bridge_server(
                     loci_clone,
                     config_clone,
                     iroh_clone,
+                    llm_clone,
+                    mic_clone,
+                    rt_clone,
                 );
             });
         }
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_bridge_request(
     mut request: tiny_http::Request,
     archive_root: Arc<RwLock<PathBuf>>,
@@ -131,6 +261,9 @@ fn handle_bridge_request(
     loci_root: Arc<RwLock<PathBuf>>,
     config: Arc<RwLock<UserConfig>>,
     iroh_p2p: IrohP2pHandle,
+    llm_sidecar: LlmSidecarHandle,
+    mic_recorder: Arc<NativeMicRecorder>,
+    async_rt: Arc<tokio::runtime::Runtime>,
 ) {
             // Allow browser extension & local dev frontends to call 127.0.0.1 cleanly
             if request.method() == &Method::Options {
@@ -210,16 +343,25 @@ fn handle_bridge_request(
                     } else {
                         match serde_json::from_str::<AppendEventsRequest>(&raw_body) {
                             Ok(payload) => match append_events(&current_user_state, &payload.events) {
-                                Ok(accepted_ids) => (
-                                    200,
-                                    json!({
-                                        "ok": true,
-                                        "protocolVersion": PROTOCOL_VERSION,
-                                        "type": "ACK_EVENTS",
-                                        "acceptedIds": accepted_ids
-                                    })
-                                    .to_string(),
-                                ),
+                                Ok(accepted_ids) => {
+                                    if !accepted_ids.is_empty() {
+                                        crate::spawn_background_speech_pack_if_needed(
+                                            current_archive.clone(),
+                                            current_cfg.native_language.clone(),
+                                            current_cfg.speech_auto_download_disabled,
+                                        );
+                                    }
+                                    (
+                                        200,
+                                        json!({
+                                            "ok": true,
+                                            "protocolVersion": PROTOCOL_VERSION,
+                                            "type": "ACK_EVENTS",
+                                            "acceptedIds": accepted_ids
+                                        })
+                                        .to_string(),
+                                    )
+                                }
                                 Err(err) => (500, json!({ "ok": false, "error": err }).to_string()),
                             },
                             Err(err) => (
@@ -258,6 +400,18 @@ fn handle_bridge_request(
                     (200, json!({ "ok": true, "world": world }).to_string())
                 }
 
+                // Expose many-to-many situational place mappings (Grocery, Market, Picnic, etc.)
+                (Method::Get, "/api/v1/situations") => {
+                    let world = load_loci_world(&current_loci);
+                    let atlas = anamnesis_core::situations::build_situational_atlas(
+                        &current_archive,
+                        &world,
+                        None,
+                        false,
+                    );
+                    (200, json!({ "ok": true, "atlas": atlas }).to_string())
+                }
+
                 // Unified snapshot for the Firefox Native Sidebar (`sidebar_action`):
                 (Method::Get, "/api/v1/sidebar") => {
                     let body = build_sidebar_snapshot_json(
@@ -294,6 +448,41 @@ fn handle_bridge_request(
                     } else {
                         0
                     };
+                    if swept > 0 {
+                        let ar_bg = current_archive.clone();
+                        let ur_bg = current_user_state.clone();
+                        let sidecar_bg = llm_sidecar.clone();
+                        let native_bg = current_cfg.native_language.clone();
+                        let auto_dis_bg = current_cfg.speech_auto_download_disabled;
+                        async_rt.spawn(async move {
+                            let ar_t1 = ar_bg.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = anamnesis_core::analysis::refresh_library_analysis(&ar_t1);
+                                let _ = crate::onnx_embed::try_run_tier2_pass(&ar_t1);
+                            })
+                            .await;
+                            let llm_cfg = crate::llm_bridge::load_llm_config(&ur_bg);
+                            if llm_cfg.enabled {
+                                let _ = crate::llm_bridge::run_tier3_library_structuring(
+                                    &ar_bg,
+                                    &sidecar_bg,
+                                    &llm_cfg,
+                                )
+                                .await;
+                            }
+                            crate::spawn_background_speech_pack_if_needed(
+                                ar_bg,
+                                native_bg,
+                                auto_dis_bg,
+                            );
+                        });
+                    } else {
+                        crate::spawn_background_speech_pack_if_needed(
+                            current_archive.clone(),
+                            current_cfg.native_language.clone(),
+                            current_cfg.speech_auto_download_disabled,
+                        );
+                    }
                     let body = build_archive_hydrate_json_with_meta(
                         &current_archive,
                         course_filter.as_deref(),
@@ -313,22 +502,127 @@ fn handle_bridge_request(
                         &current_archive,
                         &current_user_state,
                     ) {
-                        Ok(report) => (
-                            200,
-                            json!({
-                                "ok": true,
-                                "archiveRoot": report.archive_root,
-                                "stagingRoot": report.staging_root,
-                                "usesDownloadsRelay": uses_downloads_relay,
-                                "movedFiles": report.moved_files,
-                                "movedBytes": report.moved_bytes,
-                                "mergedEvents": report.merged_events,
-                                "skippedIncomplete": report.skipped_incomplete,
-                            })
-                            .to_string(),
-                        ),
+                        Ok(report) => {
+                            if report.moved_files > 0 {
+                                let ar_bg = current_archive.clone();
+                                let ur_bg = current_user_state.clone();
+                                let sidecar_bg = llm_sidecar.clone();
+                                let native_bg = current_cfg.native_language.clone();
+                                let auto_dis_bg = current_cfg.speech_auto_download_disabled;
+                                async_rt.spawn(async move {
+                                    let ar_t1 = ar_bg.clone();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        let _ = anamnesis_core::analysis::refresh_library_analysis(&ar_t1);
+                                        let _ = crate::onnx_embed::try_run_tier2_pass(&ar_t1);
+                                    })
+                                    .await;
+                                    let llm_cfg = crate::llm_bridge::load_llm_config(&ur_bg);
+                                    if llm_cfg.enabled {
+                                        let _ = crate::llm_bridge::run_tier3_library_structuring(
+                                            &ar_bg,
+                                            &sidecar_bg,
+                                            &llm_cfg,
+                                        )
+                                        .await;
+                                    }
+                                    crate::spawn_background_speech_pack_if_needed(
+                                        ar_bg,
+                                        native_bg,
+                                        auto_dis_bg,
+                                    );
+                                });
+                            }
+                            (
+                                200,
+                                json!({
+                                    "ok": true,
+                                    "archiveRoot": report.archive_root,
+                                    "stagingRoot": report.staging_root,
+                                    "usesDownloadsRelay": uses_downloads_relay,
+                                    "movedFiles": report.moved_files,
+                                    "movedBytes": report.moved_bytes,
+                                    "mergedEvents": report.merged_events,
+                                    "skippedIncomplete": report.skipped_incomplete,
+                                })
+                                .to_string(),
+                            )
+                        }
                         Err(err) => (500, json!({ "ok": false, "error": err }).to_string()),
                     }
+                }
+
+                // Canonical unified 2D/3D Hex Honeycomb Concept Cartography (`(hexQ, hexR)` + `materialization`)!
+                (Method::Get, "/api/v1/cartography") => {
+                    let snapshot = anamnesis_core::expedition::build_concept_cartography_map(
+                        &current_archive,
+                        &current_user_state,
+                        &staging_root,
+                        None,
+                    );
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "cartography": snapshot
+                        })
+                        .to_string(),
+                    )
+                }
+
+                // Cross-ecosystem Starlight Arcade catalog + card pool for 3D Garden Cabinets!
+                (Method::Get, "/api/v1/arcade") => {
+                    let mut wing_filter: Option<String> = None;
+                    let mut limit: usize = 36;
+                    for kv in query_str.split('&').filter(|s| !s.is_empty()) {
+                        if let Some(raw) = kv.strip_prefix("wing=") {
+                            let decoded = decode_query_component(raw).trim().to_string();
+                            if !decoded.is_empty() {
+                                wing_filter = Some(decoded);
+                            }
+                        } else if let Some(val) = kv.strip_prefix("limit=") {
+                            if let Ok(parsed) = val.parse::<usize>() {
+                                limit = parsed.clamp(4, 60);
+                            }
+                        }
+                    }
+                    let catalog =
+                        anamnesis_core::expedition::build_arcade_catalog(&current_user_state, true);
+                    let mut cards = anamnesis_core::expedition::build_arcade_card_pool(
+                        &current_archive,
+                        &current_user_state,
+                        wing_filter.as_deref(),
+                        None,
+                        None,
+                        limit,
+                    );
+                    for card in &mut cards {
+                        if let (Some(did), Some(rel)) =
+                            (card.media_deck_id.clone(), card.audio_path.clone())
+                        {
+                            let abs = anamnesis_core::decks::resolve_deck_media_path(
+                                &current_user_state,
+                                &did,
+                                &rel,
+                            )
+                            .or_else(|| {
+                                anamnesis_core::decks::resolve_deck_media_path(
+                                    &current_archive,
+                                    &did,
+                                    &rel,
+                                )
+                            });
+                            card.audio_path = abs.map(|p| p.to_string_lossy().to_string());
+                        }
+                    }
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "catalog": catalog,
+                            "cards": cards
+                        })
+                        .to_string(),
+                    )
                 }
 
                 // Live study data for Godot's 3D Library Course Screens & Hex Flashcard Totems!
@@ -654,6 +948,348 @@ fn handle_bridge_request(
                     }
                 }
 
+                // 3D World of Loci Live NPC Dialogue & Speech Bridge
+                (Method::Get, "/api/v1/dialogue/scenarios") => {
+                    let scenarios = crate::collect_all_practice_scenarios(
+                        &current_archive,
+                        &current_loci,
+                        &current_user_state,
+                        &current_cfg.native_language,
+                    );
+                    let llm_cfg = crate::llm_bridge::load_llm_config(&current_user_state);
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "scenarios": scenarios,
+                            "llmEnabled": llm_cfg.enabled,
+                            "nativeLanguage": current_cfg.native_language
+                        })
+                        .to_string(),
+                    )
+                }
+
+                (Method::Post, "/api/v1/dialogue/turn") => {
+                    let mut raw_body = String::new();
+                    if request.as_reader().read_to_string(&mut raw_body).is_err() {
+                        (400, json!({ "ok": false, "error": "Could not read dialogue turn body" }).to_string())
+                    } else {
+                        match serde_json::from_str::<DialogueTurnRequest>(&raw_body) {
+                            Ok(payload) => {
+                                let want_tts = payload.synthesize_voice;
+                                let pref_lang = payload.preferred_language.clone();
+                                let raw_hint_lang = pref_lang
+                                    .clone()
+                                    .or_else(|| payload.language.clone())
+                                    .unwrap_or_else(|| "auto".to_string());
+                                let tts_style = payload.voice_style.clone();
+                                let nearby_pairs: Vec<(String, String)> = payload
+                                    .nearby_characters
+                                    .iter()
+                                    .map(|c| (c.id.clone(), c.name.clone()))
+                                    .collect();
+                                let cur_target = payload
+                                    .current_target_id
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or(&payload.character_id);
+                                let addressed_char_id = if nearby_pairs.is_empty() {
+                                    payload.character_id.clone()
+                                } else {
+                                    anamnesis_core::practice::resolve_addressed_character(
+                                        &payload.utterance,
+                                        &nearby_pairs,
+                                        cur_target,
+                                    )
+                                };
+                                let detected_utt_lang = anamnesis_core::practice::detect_text_language_iso(
+                                    &payload.utterance,
+                                    &["de", "es", "fr", "it", "pt", "nl", "en"],
+                                    if raw_hint_lang == "auto" {
+                                        &current_cfg.native_language
+                                    } else {
+                                        &raw_hint_lang
+                                    },
+                                );
+                                let tts_char_id = addressed_char_id.clone();
+                                let turn_res = async_rt.block_on(crate::run_conversation_turn_core(
+                                    current_archive.clone(),
+                                    current_user_state.clone(),
+                                    current_loci.clone(),
+                                    llm_sidecar.clone(),
+                                    payload.session_id,
+                                    payload.mode,
+                                    payload.activity_id,
+                                    addressed_char_id.clone(),
+                                    payload.character_summary,
+                                    payload.subject_udc,
+                                    payload.vocab_level,
+                                    payload.allowed_concepts,
+                                    payload.current_scene_id,
+                                    payload.current_line,
+                                    payload.anchors,
+                                    payload.bridges,
+                                    payload.valid_scene_ids,
+                                    payload.utterance,
+                                    pref_lang,
+                                ));
+                                match turn_res {
+                                    Ok(turn) => {
+                                        let mut tts_b64 = String::new();
+                                        let mut tts_engine = String::new();
+                                        let mut visemes = Vec::new();
+                                        let mut tts_lang = detected_utt_lang.clone();
+                                        if want_tts {
+                                            if let Some(ref reply_txt) = turn.reply {
+                                                if !reply_txt.trim().is_empty() {
+                                                    if let Ok((b64, eng, vis, dl)) = async_rt.block_on(
+                                                        crate::synthesize_dialogue_wav_base64(
+                                                            current_archive.clone(),
+                                                            current_loci.clone(),
+                                                            reply_txt.clone(),
+                                                            raw_hint_lang,
+                                                            tts_style,
+                                                            Some(tts_char_id),
+                                                        ),
+                                                    ) {
+                                                        tts_b64 = b64;
+                                                        tts_engine = eng;
+                                                        visemes = vis;
+                                                        tts_lang = dl;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        (
+                                            200,
+                                            json!({
+                                                "ok": true,
+                                                "turn": turn,
+                                                "ttsAudioBase64": tts_b64,
+                                                "ttsEngine": tts_engine,
+                                                "visemes": visemes,
+                                                "language": tts_lang,
+                                                "detectedLanguage": detected_utt_lang,
+                                                "addressedCharacterId": addressed_char_id
+                                            })
+                                            .to_string(),
+                                        )
+                                    }
+                                    Err(err) => (400, json!({ "ok": false, "error": err }).to_string()),
+                                }
+                            }
+                            Err(err) => (
+                                400,
+                                json!({ "ok": false, "error": format!("Invalid dialogue turn JSON: {}", err) })
+                                    .to_string(),
+                            ),
+                        }
+                    }
+                }
+
+                (Method::Post, "/api/v1/dialogue/debrief") => {
+                    let mut raw_body = String::new();
+                    if request.as_reader().read_to_string(&mut raw_body).is_err() {
+                        (400, json!({ "ok": false, "error": "Could not read debrief body" }).to_string())
+                    } else {
+                        match serde_json::from_str::<DialogueDebriefRequest>(&raw_body) {
+                            Ok(payload) => match async_rt.block_on(crate::finish_conversation_debrief_core(
+                                current_archive.clone(),
+                                current_user_state.clone(),
+                                llm_sidecar.clone(),
+                                payload.session_id,
+                                payload.target_concepts,
+                                payload.flagged_gaps,
+                                payload.subject_udc,
+                                payload.vocab_level,
+                            )) {
+                                Ok(debrief) => (200, json!({ "ok": true, "debrief": debrief }).to_string()),
+                                Err(err) => (500, json!({ "ok": false, "error": err }).to_string()),
+                            },
+                            Err(err) => (
+                                400,
+                                json!({ "ok": false, "error": format!("Invalid debrief JSON: {}", err) })
+                                    .to_string(),
+                            ),
+                        }
+                    }
+                }
+
+                (Method::Post, "/api/v1/speech/tts") => {
+                    let mut raw_body = String::new();
+                    if request.as_reader().read_to_string(&mut raw_body).is_err() {
+                        (400, json!({ "ok": false, "error": "Could not read TTS body" }).to_string())
+                    } else {
+                        match serde_json::from_str::<SpeechTtsRequest>(&raw_body) {
+                            Ok(payload) => {
+                                let lang = payload
+                                    .language
+                                    .unwrap_or_else(|| current_cfg.native_language.clone());
+                                match async_rt.block_on(crate::synthesize_dialogue_wav_base64(
+                                    current_archive.clone(),
+                                    current_loci.clone(),
+                                    payload.text,
+                                    lang,
+                                    payload.voice_style,
+                                    payload.character_id,
+                                )) {
+                                    Ok((audio_b64, engine, visemes, detected_lang)) => (
+                                        200,
+                                        json!({
+                                            "ok": true,
+                                            "audioBase64": audio_b64,
+                                            "engine": engine,
+                                            "visemes": visemes,
+                                            "language": detected_lang
+                                        })
+                                        .to_string(),
+                                    ),
+                                    Err(err) => (400, json!({ "ok": false, "error": err }).to_string()),
+                                }
+                            }
+                            Err(err) => (
+                                400,
+                                json!({ "ok": false, "error": format!("Invalid TTS JSON: {}", err) })
+                                    .to_string(),
+                            ),
+                        }
+                    }
+                }
+
+                (Method::Post, "/api/v1/speech/stt") => {
+                    let mut raw_body = String::new();
+                    if request.as_reader().read_to_string(&mut raw_body).is_err() {
+                        (400, json!({ "ok": false, "error": "Could not read STT body" }).to_string())
+                    } else {
+                        match serde_json::from_str::<SpeechSttRequest>(&raw_body) {
+                            Ok(payload) => {
+                                let lang = payload
+                                    .language
+                                    .unwrap_or_else(|| current_cfg.native_language.clone());
+                                match async_rt.block_on(crate::transcribe_dialogue_wav_base64(
+                                    current_archive.clone(),
+                                    payload.wav_base64,
+                                    lang,
+                                    payload.expected_phrases,
+                                )) {
+                                    Ok(res) => (
+                                        200,
+                                        json!({
+                                            "ok": true,
+                                            "transcript": res.transcript,
+                                            "sttSource": res.stt_source,
+                                            "engine": res.engine_label,
+                                            "needsSttInstall": res.needs_stt_install
+                                        })
+                                        .to_string(),
+                                    ),
+                                    Err(err) => (400, json!({ "ok": false, "error": err }).to_string()),
+                                }
+                            }
+                            Err(err) => (
+                                400,
+                                json!({ "ok": false, "error": format!("Invalid STT JSON: {}", err) })
+                                    .to_string(),
+                            ),
+                        }
+                    }
+                }
+
+                (Method::Post, "/api/v1/speech/mic/start") => {
+                    let mut raw_body = String::new();
+                    let _ = request.as_reader().read_to_string(&mut raw_body);
+                    let req: MicStartRequest = serde_json::from_str(&raw_body).unwrap_or_default();
+                    let _ = mic_recorder.warm();
+                    match mic_recorder.start(req.include_preroll.unwrap_or(true)) {
+                        Ok(()) => (200, json!({ "ok": true, "recording": true }).to_string()),
+                        Err(err) => (500, json!({ "ok": false, "error": err }).to_string()),
+                    }
+                }
+
+                (Method::Get, "/api/v1/speech/mic/status") => {
+                    let st = mic_recorder.live_status();
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "status": st
+                        })
+                        .to_string(),
+                    )
+                }
+
+                (Method::Post, "/api/v1/speech/mic/stop") => {
+                    let mut raw_body = String::new();
+                    let _ = request.as_reader().read_to_string(&mut raw_body);
+                    let payload: MicStopRequest =
+                        serde_json::from_str(&raw_body).unwrap_or_default();
+                    if payload.transcribe == Some(false) {
+                        let _ = mic_recorder.stop();
+                        (200, json!({ "ok": true, "cancelled": true }).to_string())
+                    } else {
+                        match mic_recorder.stop() {
+                            Ok(clip) => {
+                                let req_lang = payload
+                                    .language
+                                    .clone()
+                                    .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("auto"))
+                                    .unwrap_or_else(|| "auto".to_string());
+                                match async_rt.block_on(crate::transcribe_dialogue_wav_base64(
+                                    current_archive.clone(),
+                                    clip.wav_base64,
+                                    req_lang.clone(),
+                                    payload.expected_phrases,
+                                )) {
+                                    Ok(res) => {
+                                        let detected_lang =
+                                            anamnesis_core::practice::detect_text_language_iso(
+                                                &res.transcript,
+                                                &["de", "es", "fr", "it", "pt", "nl", "en"],
+                                                if req_lang == "auto" {
+                                                    &current_cfg.native_language
+                                                } else {
+                                                    &req_lang
+                                                },
+                                            );
+                                        let nearby_pairs: Vec<(String, String)> = payload
+                                            .nearby_characters
+                                            .iter()
+                                            .map(|c| (c.id.clone(), c.name.clone()))
+                                            .collect();
+                                        let cur_target =
+                                            payload.current_target_id.as_deref().unwrap_or("");
+                                        let addressed = if nearby_pairs.is_empty() {
+                                            cur_target.to_string()
+                                        } else {
+                                            anamnesis_core::practice::resolve_addressed_character(
+                                                &res.transcript,
+                                                &nearby_pairs,
+                                                cur_target,
+                                            )
+                                        };
+                                        (
+                                            200,
+                                            json!({
+                                                "ok": true,
+                                                "transcript": res.transcript,
+                                                "sttSource": res.stt_source,
+                                                "engine": res.engine_label,
+                                                "needsSttInstall": res.needs_stt_install,
+                                                "detectedLanguage": detected_lang,
+                                                "addressedCharacterId": addressed,
+                                                "durationSec": clip.duration_sec
+                                            })
+                                            .to_string(),
+                                        )
+                                    }
+                                    Err(err) => (400, json!({ "ok": false, "error": err }).to_string()),
+                                }
+                            }
+                            Err(err) => (400, json!({ "ok": false, "error": err }).to_string()),
+                        }
+                    }
+                }
+
                 _ => (
                     404,
                     json!({ "ok": false, "error": "Unknown Anamnesis bridge endpoint" }).to_string(),
@@ -914,7 +1550,11 @@ fn walk_course_directory(
             continue;
         }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.is_empty() || name == ".DS_Store" || name.eq_ignore_ascii_case("Thumbs.db") {
+        if name.is_empty()
+            || name.starts_with("._")
+            || name == ".DS_Store"
+            || name.eq_ignore_ascii_case("Thumbs.db")
+        {
             continue;
         }
         let rel = if rel_prefix.is_empty() {

@@ -43,6 +43,7 @@ pub const LEAF_KINDS: &[&str] = &[
     // speech
     "speak.repeat",
     "speak.free",
+    "speak.prosody",
     // media
     "media.listen",
     "media.watch",
@@ -78,6 +79,7 @@ pub const COMPOSITE_KINDS: &[&str] = &[
     "activity.quest",
     "activity.roleplay",
     "activity.lab",
+    "activity.prosody",
 ];
 
 /// True when `kind` is a leaf or composite kind we know about.
@@ -116,6 +118,7 @@ pub fn normalize_kind(raw: &str) -> String {
         "hottext" | "mark_the_words" | "highlight" => "mark.words",
         // speech
         "speak" | "pronunciation" => "speak.repeat",
+        "intonation" | "prosody" | "melody" | "pitch_curve" | "pitch-curve" => "speak.prosody",
         // cards
         "flashcard" => "card.flashcard",
         // interactive
@@ -744,5 +747,67 @@ mod tests {
             .validate()
             .unwrap_err()
             .contains("unknown scene missing"));
+    }
+
+    #[test]
+    fn prosody_leaf_and_activity_kinds_are_known_and_normalized() {
+        assert!(is_known_kind("speak.prosody"));
+        assert!(is_known_kind("activity.prosody"));
+        assert_eq!(normalize_kind("intonation"), "speak.prosody");
+        assert_eq!(normalize_kind("prosody"), "speak.prosody");
+        assert_eq!(normalize_kind("melody"), "speak.prosody");
+        assert_eq!(normalize_kind("pitch_curve"), "speak.prosody");
+        assert_eq!(normalize_kind("pitch-curve"), "speak.prosody");
+
+        let ex: Exercise = serde_json::from_str(
+            r#"{
+                "id":"de:prosody:stadt-vs-staat",
+                "kind":"speak.prosody",
+                "version":1,
+                "stimulus":{"audio":{"asset":"audio/staat.opus","start":0.0,"end":1.4,"text":"Staat"}},
+                "prompt":"Match the vowel length and falling melody.",
+                "payload":{
+                    "targetText":"Staat",
+                    "language":"de",
+                    "focus":"vowel_length",
+                    "referenceCurve":{"hopMs":10,"f0Hz":[210.0,204.0,188.0],"energy":[0.4,0.9,0.3]}
+                },
+                "grading":"key",
+                "grader":{"source":"key","version":"yin-dtw-1"}
+            }"#,
+        )
+        .unwrap();
+        ex.validate().unwrap();
+        let ex_json = serde_json::to_string(&ex).unwrap();
+        let ex_back: Exercise = serde_json::from_str(&ex_json).unwrap();
+        assert_eq!(ex_back.kind, "speak.prosody");
+        assert_eq!(ex_back.grading, Grading::Key);
+
+        let act: Activity = serde_json::from_str(
+            r#"{
+                "id":"de:lab:intonation-1",
+                "kind":"activity.prosody",
+                "scenes":[
+                    {
+                        "kind":"exercise",
+                        "id":"s1",
+                        "exercise":{
+                            "id":"de:prosody:stadt-vs-staat",
+                            "kind":"speak.prosody",
+                            "version":1,
+                            "prompt":"Match the vowel length and falling melody.",
+                            "grading":"key"
+                        },
+                        "next":"end"
+                    },
+                    {"kind":"end","id":"end"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        act.validate().unwrap();
+        let act_json = serde_json::to_string(&act).unwrap();
+        let act_back: Activity = serde_json::from_str(&act_json).unwrap();
+        assert_eq!(act_back.kind, "activity.prosody");
     }
 }

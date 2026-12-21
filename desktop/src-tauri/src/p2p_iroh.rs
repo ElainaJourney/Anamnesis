@@ -32,8 +32,63 @@ use tokio::runtime::Runtime;
 
 /// Dedicated ALPN protocol name for Anamnesis Level 1 encrypted P2P sync.
 pub const ANAMNESIS_SYNC_ALPN: &[u8] = b"anamnesis/sync/1";
-/// Maximum incoming `SyncEnvelope` payload size (512 KB — covers profile + cheers + recent posts).
+/// Dedicated ALPN protocol name for mutually-authenticated Rung-2 compute borrow.
+pub const ANAMNESIS_COMPUTE_ALPN: &[u8] = b"anamnesis/compute/1";
+/// Maximum incoming `SyncEnvelope` payload size (512 KB — covers profile + cheers + recent posts + bridge packs).
 const MAX_ENVELOPE_BYTES: usize = 512 * 1024;
+/// Maximum incoming compute borrow request payload size (128 KB).
+const MAX_COMPUTE_REQ_BYTES: usize = 128 * 1024;
+/// Maximum incoming compute borrow response payload size (256 KB).
+const MAX_COMPUTE_RESP_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputeBorrowRequest {
+    /// `"ping" | "chat"`.
+    pub kind: String,
+    #[serde(default)]
+    pub messages: Vec<serde_json::Value>,
+    #[serde(default = "default_compute_temp")]
+    pub temperature: f32,
+    #[serde(default = "default_compute_max_tokens")]
+    pub max_tokens: u32,
+}
+
+fn default_compute_temp() -> f32 {
+    0.2
+}
+
+fn default_compute_max_tokens() -> u32 {
+    256
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputeBorrowResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub host_display_name: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedComputeHostInfo {
+    pub peer_name: String,
+    pub node_id: String,
+    pub model: String,
+}
+
+#[derive(Clone)]
+struct ComputeHostContext {
+    shared_archive_root: Arc<RwLock<PathBuf>>,
+    llm_sidecar: crate::llm_bridge::LlmSidecarHandle,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +106,7 @@ struct IrohInner {
     relay_url: String,
     last_error: Option<String>,
     endpoint: Option<Endpoint>,
+    compute_host: Option<ComputeHostContext>,
 }
 
 /// Thread-safe handle shared across Tauri commands & the local companion bridge.
@@ -80,6 +136,7 @@ impl IrohP2pHandle {
                 relay_url: String::new(),
                 last_error: None,
                 endpoint: None,
+                compute_host: None,
             })),
             runtime,
             archive_root,
@@ -91,6 +148,21 @@ impl IrohP2pHandle {
         });
 
         handle
+    }
+
+    /// Attach the local LLM sidecar so paired devices can borrow compute over `anamnesis/compute/1`
+    /// when `allow_paired_compute_borrow` is enabled.
+    pub fn attach_compute_host(
+        &self,
+        shared_archive_root: Arc<RwLock<PathBuf>>,
+        llm_sidecar: crate::llm_bridge::LlmSidecarHandle,
+    ) {
+        if let Ok(mut st) = self.inner.write() {
+            st.compute_host = Some(ComputeHostContext {
+                shared_archive_root,
+                llm_sidecar,
+            });
+        }
     }
 
     /// Snapshot live `iroh` node status for the Desktop UI & Sidebar.
@@ -194,7 +266,10 @@ impl IrohP2pHandle {
 
         let bind_res = Endpoint::builder(presets::N0)
             .secret_key(secret_key)
-            .alpns(vec![ANAMNESIS_SYNC_ALPN.to_vec()])
+            .alpns(vec![
+                ANAMNESIS_SYNC_ALPN.to_vec(),
+                ANAMNESIS_COMPUTE_ALPN.to_vec(),
+            ])
             .bind()
             .await;
 
@@ -237,18 +312,143 @@ impl IrohP2pHandle {
             }
         });
 
-        // Spawn the strictly authenticated incoming QUIC sync loop
+        // Spawn the strictly authenticated incoming QUIC sync + compute-borrow accept loop
         let accept_archive = Arc::clone(&self.archive_root);
+        let accept_inner = Arc::clone(&self.inner);
         tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
                 let archive_ref = Arc::clone(&accept_archive);
+                let inner_ref = Arc::clone(&accept_inner);
                 tokio::spawn(async move {
-                    if let Err(err) = handle_incoming_connection(incoming, archive_ref).await {
-                        eprintln!("[anamnesis-iroh] Incoming peer sync ended: {}", err);
+                    let host_ctx = inner_ref.read().ok().and_then(|s| s.compute_host.clone());
+                    if let Err(err) =
+                        handle_incoming_connection(incoming, archive_ref, host_ctx).await
+                    {
+                        eprintln!("[anamnesis-iroh] Incoming peer stream ended: {}", err);
                     }
                 });
             }
         });
+    }
+
+    /// Probe all paired peers with an `iroh_node_id` for Rung-2 compute borrow availability (2.5s timeout each).
+    pub async fn probe_paired_compute_hosts_async(&self) -> Vec<PairedComputeHostInfo> {
+        let endpoint = self
+            .inner
+            .read()
+            .ok()
+            .and_then(|st| st.endpoint.clone());
+        let Some(endpoint) = endpoint else {
+            return Vec::new();
+        };
+        let state_root = self.current_archive_root();
+        let Ok(friends) = load_friends(&state_root) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for friend in friends {
+            if friend.iroh_node_id.trim().is_empty() {
+                continue;
+            }
+            let Ok(remote_id) = friend.iroh_node_id.trim().parse::<EndpointId>() else {
+                continue;
+            };
+            let mut addr = EndpointAddr::new(remote_id);
+            if !friend.iroh_relay_url.trim().is_empty() {
+                if let Ok(relay) = friend.iroh_relay_url.trim().parse::<RelayUrl>() {
+                    addr = addr.with_relay_url(relay);
+                }
+            }
+            let req = ComputeBorrowRequest {
+                kind: "ping".to_string(),
+                messages: Vec::new(),
+                temperature: 0.0,
+                max_tokens: 32,
+            };
+            if let Ok(Ok(resp)) = tokio::time::timeout(
+                Duration::from_millis(2500),
+                send_compute_request(&endpoint, addr, &req),
+            )
+            .await
+            {
+                if resp.ok {
+                    let label = if !resp.host_display_name.trim().is_empty() {
+                        resp.host_display_name
+                    } else {
+                        friend.display_name
+                    };
+                    out.push(PairedComputeHostInfo {
+                        peer_name: label,
+                        node_id: friend.iroh_node_id,
+                        model: resp.model,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Borrow a single `/v1/chat/completions` inference turn from the first reachable paired compute host.
+    /// Returns `(content, host_and_model_label)`.
+    pub async fn borrow_paired_chat_async(
+        &self,
+        messages: Vec<serde_json::Value>,
+        temperature: f32,
+        max_tokens: u32,
+    ) -> Result<(String, String), String> {
+        let endpoint = self
+            .inner
+            .read()
+            .ok()
+            .and_then(|st| st.endpoint.clone())
+            .ok_or_else(|| "Level 1 iroh P2P is offline — enable P2P to borrow compute.".to_string())?;
+        let state_root = self.current_archive_root();
+        let friends = load_friends(&state_root)?;
+        let req = ComputeBorrowRequest {
+            kind: "chat".to_string(),
+            messages: messages.into_iter().take(16).collect(),
+            temperature,
+            max_tokens: max_tokens.clamp(32, 1024),
+        };
+        let mut last_err = "No paired compute host is currently online.".to_string();
+        for friend in friends {
+            if friend.iroh_node_id.trim().is_empty() {
+                continue;
+            }
+            let Ok(remote_id) = friend.iroh_node_id.trim().parse::<EndpointId>() else {
+                continue;
+            };
+            let mut addr = EndpointAddr::new(remote_id);
+            if !friend.iroh_relay_url.trim().is_empty() {
+                if let Ok(relay) = friend.iroh_relay_url.trim().parse::<RelayUrl>() {
+                    addr = addr.with_relay_url(relay);
+                }
+            }
+            match tokio::time::timeout(
+                Duration::from_secs(45),
+                send_compute_request(&endpoint, addr, &req),
+            )
+            .await
+            {
+                Ok(Ok(resp)) if resp.ok && !resp.content.trim().is_empty() => {
+                    let host_name = if !resp.host_display_name.trim().is_empty() {
+                        resp.host_display_name
+                    } else {
+                        friend.display_name
+                    };
+                    let label = format!("{} ({})", host_name, resp.model);
+                    return Ok((resp.content, label));
+                }
+                Ok(Ok(resp)) => {
+                    last_err = resp
+                        .error
+                        .unwrap_or_else(|| format!("{} declined compute borrow.", friend.display_name));
+                }
+                Ok(Err(e)) => last_err = e,
+                Err(_) => last_err = format!("Timed out waiting for {}.", friend.display_name),
+            }
+        }
+        Err(last_err)
     }
 
     /// Trigger an encrypted `iroh` QUIC sync with one specific paired friend (blocking helper
@@ -320,6 +520,7 @@ impl IrohP2pHandle {
                 failed_peers: 0,
                 received_cheers: 0,
                 received_posts: 0,
+                received_bridges: 0,
                 messages: Vec::new(),
             };
 
@@ -423,12 +624,43 @@ impl IrohP2pHandle {
     }
 }
 
+async fn send_compute_request(
+    endpoint: &Endpoint,
+    addr: EndpointAddr,
+    req: &ComputeBorrowRequest,
+) -> Result<ComputeBorrowResponse, String> {
+    let conn = endpoint
+        .connect(addr, ANAMNESIS_COMPUTE_ALPN)
+        .await
+        .map_err(|e| format!("Could not connect for compute borrow: {e}"))?;
+    let payload = serde_json::to_vec(req)
+        .map_err(|e| format!("Failed encoding compute borrow request: {e}"))?;
+    let (mut send, mut recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| format!("Failed opening compute QUIC stream: {e}"))?;
+    send.write_all(&payload)
+        .await
+        .map_err(|e| format!("Failed writing compute request: {e}"))?;
+    send.finish()
+        .map_err(|e| format!("Failed finishing compute request stream: {e}"))?;
+    let reply_bytes = recv
+        .read_to_end(MAX_COMPUTE_RESP_BYTES)
+        .await
+        .map_err(|e| format!("Failed reading compute reply: {e}"))?;
+    let resp: ComputeBorrowResponse = serde_json::from_slice(&reply_bytes)
+        .map_err(|e| format!("Invalid compute reply JSON: {e}"))?;
+    conn.close(0u32.into(), b"done");
+    Ok(resp)
+}
+
 /// Handle a single incoming encrypted QUIC connection:
 ///   1. Verify the remote Ed25519 `EndpointId` belongs to a paired friend in `state/friends.json`.
-///   2. Read their `SyncEnvelope`, merge their streaks/cheers, and reply with ours!
+///   2. Dispatch `anamnesis/compute/1` to the single-hop compute host handler, or `anamnesis/sync/1` to SyncEnvelope exchange.
 async fn handle_incoming_connection(
     incoming: iroh::endpoint::Incoming,
     archive_root: Arc<RwLock<PathBuf>>,
+    compute_host: Option<ComputeHostContext>,
 ) -> Result<(), String> {
     let conn = incoming
         .await
@@ -439,10 +671,14 @@ async fn handle_incoming_connection(
         .map(|p| p.clone())
         .unwrap_or_default();
 
-    // Strict Zero-Trust Check: only already-paired friends can sync with this device!
+    // Strict Zero-Trust Check: only already-paired friends can sync or borrow compute!
     if !is_authorized_iroh_peer(&archive, &remote_node_id) {
         conn.close(403u32.into(), b"unpaired peer");
         return Err(format!("Rejected unpaired peer {}", remote_node_id));
+    }
+
+    if conn.alpn() == ANAMNESIS_COMPUTE_ALPN {
+        return handle_incoming_compute_borrow(conn, archive, compute_host).await;
     }
 
     let (mut send, mut recv) = tokio::time::timeout(Duration::from_secs(6), conn.accept_bi())
@@ -474,6 +710,183 @@ async fn handle_incoming_connection(
         .map_err(|e| format!("Failed finishing reply stream: {}", e))?;
 
     // Give the QUIC FIN frame a brief moment to flush before closing cleanly
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    conn.close(0u32.into(), b"ok");
+    Ok(())
+}
+
+/// Serve one single-hop compute-borrow request from an already-paired device.
+/// Strictly refuses forwarding to another `paired_p2p` host (loop guard).
+async fn handle_incoming_compute_borrow(
+    conn: iroh::endpoint::Connection,
+    user_state_root: PathBuf,
+    compute_host: Option<ComputeHostContext>,
+) -> Result<(), String> {
+    let (mut send, mut recv) = tokio::time::timeout(Duration::from_secs(6), conn.accept_bi())
+        .await
+        .map_err(|_| "Timed out waiting for compute stream".to_string())?
+        .map_err(|e| format!("accept_bi failed: {e}"))?;
+
+    let req_bytes = tokio::time::timeout(
+        Duration::from_secs(6),
+        recv.read_to_end(MAX_COMPUTE_REQ_BYTES),
+    )
+    .await
+    .map_err(|_| "Timed out reading compute request".to_string())?
+    .map_err(|e| format!("read_to_end failed: {e}"))?;
+
+    let host_name = load_or_create_identity(&user_state_root)
+        .map(|id| id.display_name)
+        .unwrap_or_else(|_| "Paired Host".to_string());
+
+    let reply = match (serde_json::from_slice::<ComputeBorrowRequest>(&req_bytes), compute_host) {
+        (Ok(req), Some(ctx)) => {
+            let shared_archive = ctx
+                .shared_archive_root
+                .read()
+                .map(|p| p.clone())
+                .unwrap_or_default();
+            let llm_cfg = crate::llm_bridge::load_llm_config(&user_state_root);
+            if !llm_cfg.enabled || !llm_cfg.allow_paired_compute_borrow {
+                ComputeBorrowResponse {
+                    ok: false,
+                    host_display_name: host_name,
+                    model: String::new(),
+                    content: String::new(),
+                    error: Some("Host has disabled paired compute borrowing.".to_string()),
+                }
+            } else if llm_cfg.provider_mode.eq_ignore_ascii_case("paired_p2p") {
+                ComputeBorrowResponse {
+                    ok: false,
+                    host_display_name: host_name,
+                    model: String::new(),
+                    content: String::new(),
+                    error: Some("Single-hop rule: host cannot re-forward compute to another peer.".to_string()),
+                }
+            } else if req.kind.eq_ignore_ascii_case("ping") {
+                // Fast readiness check without cold-spawning llama-server.
+                if crate::llm_bridge::has_managed_llm_ready(&shared_archive, &llm_cfg.selected_preset)
+                {
+                    ComputeBorrowResponse {
+                        ok: true,
+                        host_display_name: host_name,
+                        model: llm_cfg.selected_preset,
+                        content: String::new(),
+                        error: None,
+                    }
+                } else {
+                    match ctx
+                        .llm_sidecar
+                        .resolve_local_only_endpoint(&shared_archive, &llm_cfg)
+                        .await
+                    {
+                        Ok((_, model)) => ComputeBorrowResponse {
+                            ok: true,
+                            host_display_name: host_name,
+                            model,
+                            content: String::new(),
+                            error: None,
+                        },
+                        Err(e) => ComputeBorrowResponse {
+                            ok: false,
+                            host_display_name: host_name,
+                            model: String::new(),
+                            content: String::new(),
+                            error: Some(e),
+                        },
+                    }
+                }
+            } else if req.kind.eq_ignore_ascii_case("chat") {
+                match ctx
+                    .llm_sidecar
+                    .resolve_local_only_endpoint(&shared_archive, &llm_cfg)
+                    .await
+                {
+                    Ok((endpoint_url, model)) => {
+                        let clamped_msgs: Vec<serde_json::Value> =
+                            req.messages.into_iter().take(16).collect();
+                        let clamped_tokens = req.max_tokens.clamp(32, 1024);
+                        crate::ensure_rustls_crypto_provider();
+                        match reqwest::Client::builder()
+                            .timeout(Duration::from_secs(60))
+                            .build()
+                        {
+                            Ok(client) => match crate::llm_bridge::send_http_chat_completion(
+                                &client,
+                                &endpoint_url,
+                                &model,
+                                &ctx.llm_sidecar,
+                                &clamped_msgs,
+                                req.temperature,
+                                clamped_tokens,
+                            )
+                            .await
+                            {
+                                Ok(content) => ComputeBorrowResponse {
+                                    ok: true,
+                                    host_display_name: host_name,
+                                    model,
+                                    content,
+                                    error: None,
+                                },
+                                Err(e) => ComputeBorrowResponse {
+                                    ok: false,
+                                    host_display_name: host_name,
+                                    model,
+                                    content: String::new(),
+                                    error: Some(e),
+                                },
+                            },
+                            Err(e) => ComputeBorrowResponse {
+                                ok: false,
+                                host_display_name: host_name,
+                                model,
+                                content: String::new(),
+                                error: Some(e.to_string()),
+                            },
+                        }
+                    }
+                    Err(e) => ComputeBorrowResponse {
+                        ok: false,
+                        host_display_name: host_name,
+                        model: String::new(),
+                        content: String::new(),
+                        error: Some(e),
+                    },
+                }
+            } else {
+                ComputeBorrowResponse {
+                    ok: false,
+                    host_display_name: host_name,
+                    model: String::new(),
+                    content: String::new(),
+                    error: Some(format!("Unknown compute request kind '{}'.", req.kind)),
+                }
+            }
+        }
+        (Err(e), _) => ComputeBorrowResponse {
+            ok: false,
+            host_display_name: host_name,
+            model: String::new(),
+            content: String::new(),
+            error: Some(format!("Invalid compute request: {e}")),
+        },
+        (_, None) => ComputeBorrowResponse {
+            ok: false,
+            host_display_name: host_name,
+            model: String::new(),
+            content: String::new(),
+            error: Some("Compute host is not attached on this device.".to_string()),
+        },
+    };
+
+    let reply_bytes = serde_json::to_vec(&reply)
+        .map_err(|e| format!("Failed encoding compute reply: {e}"))?;
+    send.write_all(&reply_bytes)
+        .await
+        .map_err(|e| format!("Failed writing compute reply: {e}"))?;
+    send.finish()
+        .map_err(|e| format!("Failed finishing compute reply stream: {e}"))?;
     tokio::time::sleep(Duration::from_millis(80)).await;
     conn.close(0u32.into(), b"ok");
     Ok(())
@@ -550,4 +963,37 @@ fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
         out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_borrow_protocol_round_trips_cleanly() {
+        let req = ComputeBorrowRequest {
+            kind: "chat".to_string(),
+            messages: vec![serde_json::json!({ "role": "user", "content": "Hallo!" })],
+            temperature: 0.35,
+            max_tokens: 220,
+        };
+        let raw = serde_json::to_string(&req).unwrap();
+        let parsed: ComputeBorrowRequest = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.kind, "chat");
+        assert_eq!(parsed.max_tokens, 220);
+        assert_eq!(parsed.messages.len(), 1);
+
+        let resp = ComputeBorrowResponse {
+            ok: true,
+            host_display_name: "Homelab".to_string(),
+            model: "balanced".to_string(),
+            content: "{\"reply\":\"Hallo!\"}".to_string(),
+            error: None,
+        };
+        let rraw = serde_json::to_string(&resp).unwrap();
+        let rparsed: ComputeBorrowResponse = serde_json::from_str(&rraw).unwrap();
+        assert!(rparsed.ok);
+        assert_eq!(rparsed.host_display_name, "Homelab");
+        assert!(rparsed.error.is_none());
+    }
 }

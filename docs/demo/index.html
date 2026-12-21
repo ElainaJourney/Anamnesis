@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anamnesis Extension Reviewer Demo — Open Cartography 101</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c0a16;
+      --card: #161229;
+      --border: rgba(154, 134, 224, 0.28);
+      --text: #f3f1fa;
+      --muted: #b0a8cc;
+      --cyan: #17e8e2;
+      --pink: #f42eb1;
+    }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    main {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 2.5rem 1.25rem 4rem;
+    }
+    .banner, .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.25rem 1.4rem;
+      margin-bottom: 1.25rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.18rem 0.6rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      background: rgba(23, 232, 226, 0.14);
+      color: var(--cyan);
+      border: 1px solid rgba(23, 232, 226, 0.35);
+    }
+    h1 { margin: 0.6rem 0 0.4rem; font-size: 1.85rem; }
+    h2 { margin-top: 0; font-size: 1.15rem; color: var(--cyan); }
+    p, li { color: var(--muted); }
+    ol li strong { color: var(--text); }
+    .lessons {
+      display: grid;
+      gap: 0.85rem;
+      margin-top: 1rem;
+    }
+    a.lesson-link {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.9rem 1.1rem;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    a.lesson-link:hover { border-color: var(--cyan); }
+    .tag { font-size: 0.78rem; color: var(--pink); }
+    code {
+      background: rgba(255, 255, 255, 0.08);
+      padding: 0.1rem 0.35rem;
+      border-radius: 5px;
+      color: var(--text);
+      font-size: 0.9em;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="banner">
+      <span class="badge">ZERO-LOGIN REVIEWER DEMO</span>
+      <h1>Open Cartography 101</h1>
+      <p>
+        Static, self-contained 3-lesson test fixture mimicking a Course Player v2 layout so Firefox AMO
+        and Chrome Web Store reviewers can verify the Anamnesis extension without creating an account.
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>4-Step Verification Flow</h2>
+      <ol>
+        <li><strong>Open Lesson 1:</strong> Click the first lesson below to load the player DOM, notes, sample <code>.mp4</code> video, <code>.vtt</code> captions, and PDF attachment.</li>
+        <li><strong>Run Active-Tab Scan:</strong> Open the Anamnesis extension popup and trigger <em>Archive Current Lesson</em> or <em>Scan Full Course</em>.</li>
+        <li><strong>Verify Native Quiz Capture:</strong> Check Lesson 2 — confirms structured <code>quiz.json</code> + standalone offline <code>quiz.html</code> generation.</li>
+        <li><strong>Verify DRM Boundary:</strong> Check Lesson 3 — confirms <code>"drm_enabled": true</code> is flagged <code>drm-protected</code> with zero bypass attempts while notes still archive.</li>
+      </ol>
+      <div class="lessons">
+        <a class="lesson-link" href="./courses/take/open-cartography-demo/lessons/101/index.html">
+          <span>1. Video, Captions, PDF &amp; Study Notes</span>
+          <span class="tag">MP4 · VTT · PDF</span>
+        </a>
+        <a class="lesson-link" href="./courses/take/open-cartography-demo/quizzes/102/index.html">
+          <span>2. Knowledge Check: Archive Standard Quiz</span>
+          <span class="tag">3-Q Native Quiz</span>
+        </a>
+        <a class="lesson-link" href="./courses/take/open-cartography-demo/lessons/103/index.html">
+          <span>3. DRM Compliance Boundary Example</span>
+          <span class="tag">DRM Flagged</span>
+        </a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Local Serving</h2>
+      <p>Run <code>python3 -m http.server 8080 --directory docs/demo</code> and open <code>http://127.0.0.1:8080/</code>.</p>
+      <p>Full reviewer notes and build reproduction commands live in <code>docs/demo/AMO_REVIEWER_NOTES.md</code>.</p>
+    </div>
+  </main>
+</body>
+</html>

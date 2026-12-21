@@ -85,7 +85,31 @@ pub struct EventResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graded: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grading_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retroactive: Option<bool>,
+}
+
+/// Three-bar break-friendly energy state replacing brittle day-streaks:
+/// - `study_pct` (**Learn**, Cyan `#17e8e2`): fueled by lessons, quizzes, flashcards, prosody, dialogue.
+/// - `craft_pct` (**Craft**, Hot Pink `#f42eb1`): fueled by creating cards/decks, open-tool projects, writing.
+/// - `give_pct` (**Give**, Warm Gold/Violet): fueled by Seed Bank donations, sharing bridges/voices/lore, mentoring.
+///
+/// All three bars hold steady across a 72-hour rest buffer, cool gently toward a warm resting ember
+/// floor tied to real FSRS memory stability, and grant a 2× Rekindling boost on return.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LociFlameState {
+    pub study_pct: u8,
+    pub craft_pct: u8,
+    #[serde(default)]
+    pub give_pct: u8,
+    pub combined_pct: u8,
+    pub rest_buffer_active: bool,
+    pub rest_buffer_hours_left: u8,
+    pub rekindling_boost_active: bool,
+    pub ember_floor_pct: u8,
+    pub status_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +127,8 @@ pub struct StreakSummary {
     pub total_study_minutes: u64,
     pub total_events: usize,
     pub last_activity_at: String,
+    #[serde(default)]
+    pub flame: LociFlameState,
 }
 
 /// Canonical path to the append-only event log: `<archive_root>/state/events.jsonl`.
@@ -182,8 +208,338 @@ pub fn append_events(
     Ok(accepted_ids)
 }
 
-/// Compute retroactive streaks, per-course completion counts, and quiz averages
-/// directly from the append-only `LearningEvent` list.
+/// True when a `LearningEvent` represents giving or acts of service — Seed Bank donations,
+/// sharing bridges/voices/lore/art, cheering peers, or mentoring — fueling the **Give** bar.
+pub fn is_give_event(ev: &LearningEvent) -> bool {
+    let verb = ev.verb.trim().to_ascii_lowercase();
+    if matches!(
+        verb.as_str(),
+        "seeded" | "donated" | "shared" | "cheered" | "mentored" | "relayed" | "contributed"
+    ) {
+        return true;
+    }
+    let modality = ev.modality.trim().to_ascii_lowercase();
+    if matches!(
+        modality.as_str(),
+        "seeding" | "donation" | "service" | "giving" | "community" | "mentoring"
+    ) {
+        return true;
+    }
+    if let Some(plat) = ev.target.platform.as_deref() {
+        let p = plat.trim().to_ascii_lowercase();
+        if [
+            "seed-bank",
+            "voice-contribution",
+            "bridge-contribution",
+            "lore-contribution",
+            "art-contribution",
+            "freenet-seed",
+            "loci-social",
+            "open-reader-curation",
+        ]
+        .iter()
+        .any(|prefix| p.starts_with(prefix))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a `LearningEvent` represents creation, authoring, writing, or open-tool building —
+/// fueling the pink **Craft** bar rather than **Learn** or **Give**.
+pub fn is_craft_event(ev: &LearningEvent) -> bool {
+    if is_give_event(ev) {
+        return false;
+    }
+    let verb = ev.verb.trim().to_ascii_lowercase();
+    if matches!(
+        verb.as_str(),
+        "created"
+            | "crafted"
+            | "authored"
+            | "published"
+            | "recorded"
+            | "built"
+            | "sculpted"
+            | "modeled"
+            | "wrote"
+    ) {
+        return true;
+    }
+    let modality = ev.modality.trim().to_ascii_lowercase();
+    if matches!(
+        modality.as_str(),
+        "creation" | "craft" | "writing" | "journaling" | "workbench" | "modeling" | "filmmaking"
+    ) {
+        return true;
+    }
+    if let Some(plat) = ev.target.platform.as_deref() {
+        let p = plat.trim().to_ascii_lowercase();
+        if [
+            "org.anamnesis.tool.",
+            "blender",
+            "freecad",
+            "godot",
+            "kdenlive",
+            "kicad",
+            "obsidian",
+            "deck-author",
+            "course-author",
+            "loci-world",
+        ]
+        .iter()
+        .any(|prefix| p.starts_with(prefix))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn cool_flame_charge(
+    charge: f64,
+    peak: f64,
+    gap_hours: f64,
+    ember_floor: f64,
+    half_life_days: f64,
+) -> f64 {
+    if peak <= 0.0 || charge <= 0.0 {
+        return 0.0;
+    }
+    if gap_hours <= 72.0 {
+        return charge;
+    }
+    let floor = if peak >= 12.0 {
+        ember_floor
+    } else {
+        (peak * 0.5).max(4.0)
+    };
+    let excess_days = (gap_hours - 72.0) / 24.0;
+    (floor + (charge - floor).max(0.0) * 0.5_f64.powf(excess_days / half_life_days)).max(floor)
+}
+
+/// Compute the break-friendly three-bar **Loci Flame** (`Learn`, `Craft`, & `Give`) purely from
+/// append-only `events.jsonl` plus FSRS memory stability.
+pub fn compute_loci_flame(events: &[LearningEvent], now_utc: DateTime<Utc>) -> LociFlameState {
+    const REST_BUFFER_HOURS: f64 = 72.0;
+
+    let mut ordered: Vec<(DateTime<Utc>, &LearningEvent)> = events
+        .iter()
+        .filter(|ev| ev.result.retroactive != Some(true))
+        .filter_map(|ev| {
+            DateTime::parse_from_rfc3339(&ev.timestamp)
+                .ok()
+                .map(|dt| (dt.with_timezone(&Utc), ev))
+        })
+        .collect();
+    ordered.sort_by_key(|(dt, _)| *dt);
+
+    if ordered.is_empty() {
+        return LociFlameState {
+            study_pct: 0,
+            craft_pct: 0,
+            give_pct: 0,
+            combined_pct: 0,
+            rest_buffer_active: false,
+            rest_buffer_hours_left: 0,
+            rekindling_boost_active: false,
+            ember_floor_pct: 12,
+            status_label: "Unlit hearth · Start a lesson or review to spark your Loci Flame"
+                .to_string(),
+        };
+    }
+
+    // Anchor ember floor & cooling half-life to real FSRS stability + completed lessons.
+    let card_states = crate::fsrs::derive_card_states(events, now_utc);
+    let avg_stability = if card_states.is_empty() {
+        5.0
+    } else {
+        card_states.values().map(|c| c.stability_days).sum::<f64>() / card_states.len() as f64
+    };
+    let completed_lessons = ordered
+        .iter()
+        .filter(|(_, ev)| ev.verb == "completed" && ev.target.item_id.is_none())
+        .filter_map(|(_, ev)| ev.target.lesson_id.as_deref())
+        .collect::<HashSet<_>>()
+        .len();
+    let stability_anchor = (avg_stability + (completed_lessons as f64 * 0.75).min(30.0)).clamp(3.0, 90.0);
+    let ember_floor = (12.0 + (stability_anchor / 90.0) * 16.0).clamp(12.0, 28.0);
+    let half_life_days = (7.0 + stability_anchor * 0.45).clamp(8.0, 45.0);
+
+    let mut study_charge = 0.0f64;
+    let mut study_peak = 0.0f64;
+    let mut study_last: Option<DateTime<Utc>> = None;
+    let mut study_rekindle_until: Option<DateTime<Utc>> = None;
+
+    let mut craft_charge = 0.0f64;
+    let mut craft_peak = 0.0f64;
+    let mut craft_last: Option<DateTime<Utc>> = None;
+    let mut craft_rekindle_until: Option<DateTime<Utc>> = None;
+
+    let mut give_charge = 0.0f64;
+    let mut give_peak = 0.0f64;
+    let mut give_last: Option<DateTime<Utc>> = None;
+    let mut give_rekindle_until: Option<DateTime<Utc>> = None;
+
+    let mut daily_study_raw: HashMap<NaiveDate, f64> = HashMap::new();
+
+    for (dt, ev) in ordered {
+        let verb = ev.verb.trim().to_ascii_lowercase();
+        if is_give_event(ev) {
+            if let Some(prev) = give_last {
+                let gap_hours = ((dt - prev).num_seconds().max(0) as f64) / 3600.0;
+                give_charge = cool_flame_charge(give_charge, give_peak, gap_hours, ember_floor, half_life_days);
+                if gap_hours > REST_BUFFER_HOURS {
+                    give_rekindle_until = Some(dt + Duration::hours(24));
+                }
+            }
+            let base = if matches!(verb.as_str(), "donated" | "contributed" | "mentored") {
+                15.0
+            } else {
+                12.0
+            };
+            let dur_bonus = (ev.result.duration_sec.unwrap_or(0).min(1800) as f64 / 60.0) * 1.2;
+            let mult = if give_rekindle_until.is_some_and(|u| dt <= u) {
+                2.0
+            } else {
+                1.0
+            };
+            give_charge = (give_charge + (base + dur_bonus) * mult).clamp(0.0, 100.0);
+            if give_charge > give_peak {
+                give_peak = give_charge;
+            }
+            give_last = Some(dt);
+        } else if is_craft_event(ev) {
+            if let Some(prev) = craft_last {
+                let gap_hours = ((dt - prev).num_seconds().max(0) as f64) / 3600.0;
+                craft_charge = cool_flame_charge(craft_charge, craft_peak, gap_hours, ember_floor, half_life_days);
+                if gap_hours > REST_BUFFER_HOURS {
+                    craft_rekindle_until = Some(dt + Duration::hours(24));
+                }
+            }
+            let base = if matches!(verb.as_str(), "published" | "authored" | "built") {
+                14.0
+            } else {
+                10.0
+            };
+            let dur_bonus = (ev.result.duration_sec.unwrap_or(0).min(1800) as f64 / 60.0) * 1.5;
+            let mult = if craft_rekindle_until.is_some_and(|u| dt <= u) {
+                2.0
+            } else {
+                1.0
+            };
+            craft_charge = (craft_charge + (base + dur_bonus) * mult).clamp(0.0, 100.0);
+            if craft_charge > craft_peak {
+                craft_peak = craft_charge;
+            }
+            craft_last = Some(dt);
+        } else {
+            if let Some(prev) = study_last {
+                let gap_hours = ((dt - prev).num_seconds().max(0) as f64) / 3600.0;
+                study_charge = cool_flame_charge(study_charge, study_peak, gap_hours, ember_floor, half_life_days);
+                if gap_hours > REST_BUFFER_HOURS {
+                    study_rekindle_until = Some(dt + Duration::hours(24));
+                }
+            }
+            let raw_gain = if verb == "completed" && ev.target.item_id.is_none() {
+                14.0
+            } else if verb == "completed" || verb == "attempted" {
+                8.0 + ev.result.score.unwrap_or(0.75).clamp(0.0, 1.0) * 8.0
+            } else if verb == "reviewed" {
+                let passed = ev
+                    .evaluations
+                    .first()
+                    .is_some_and(|e| e.fsrs_rating.unwrap_or(3) >= 3 || e.outcome == "pass");
+                if passed { 2.8 } else { 1.8 }
+            } else if verb == "practiced" {
+                5.0
+            } else if verb == "watched" || verb == "listened" {
+                ((ev.result.duration_sec.unwrap_or(45).min(600) as f64 / 60.0) * 2.2).max(1.5)
+            } else {
+                2.5
+            };
+            // Gentle anti-grind taper beyond 38 Study points in a single day.
+            let day_slot = daily_study_raw.entry(dt.date_naive()).or_insert(0.0);
+            let tapered = if *day_slot >= 38.0 {
+                raw_gain * 0.35
+            } else {
+                raw_gain
+            };
+            *day_slot += raw_gain;
+
+            let mult = if study_rekindle_until.is_some_and(|u| dt <= u) {
+                2.0
+            } else {
+                1.0
+            };
+            study_charge = (study_charge + tapered * mult).clamp(0.0, 100.0);
+            if study_charge > study_peak {
+                study_peak = study_charge;
+            }
+            study_last = Some(dt);
+        }
+    }
+
+    // Cool all three bars from their last activity to `now_utc`.
+    let study_gap_h = study_last.map(|t| ((now_utc - t).num_seconds().max(0) as f64) / 3600.0);
+    let craft_gap_h = craft_last.map(|t| ((now_utc - t).num_seconds().max(0) as f64) / 3600.0);
+    let give_gap_h = give_last.map(|t| ((now_utc - t).num_seconds().max(0) as f64) / 3600.0);
+
+    if let Some(gh) = study_gap_h {
+        study_charge = cool_flame_charge(study_charge, study_peak, gh, ember_floor, half_life_days);
+    }
+    if let Some(gh) = craft_gap_h {
+        craft_charge = cool_flame_charge(craft_charge, craft_peak, gh, ember_floor, half_life_days);
+    }
+    if let Some(gh) = give_gap_h {
+        give_charge = cool_flame_charge(give_charge, give_peak, gh, ember_floor, half_life_days);
+    }
+
+    let most_recent_gap_h = [study_gap_h, craft_gap_h, give_gap_h]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min);
+
+    let rest_buffer_active = most_recent_gap_h.is_some_and(|h| h <= REST_BUFFER_HOURS);
+    let rest_buffer_hours_left = most_recent_gap_h
+        .map(|h| (REST_BUFFER_HOURS - h).ceil().clamp(0.0, REST_BUFFER_HOURS) as u8)
+        .unwrap_or(0);
+    let rekindling_boost_active = study_rekindle_until.is_some_and(|u| now_utc <= u)
+        || craft_rekindle_until.is_some_and(|u| now_utc <= u)
+        || give_rekindle_until.is_some_and(|u| now_utc <= u)
+        || study_gap_h.is_some_and(|h| study_peak > 0.0 && h > REST_BUFFER_HOURS)
+        || craft_gap_h.is_some_and(|h| craft_peak > 0.0 && h > REST_BUFFER_HOURS)
+        || give_gap_h.is_some_and(|h| give_peak > 0.0 && h > REST_BUFFER_HOURS);
+
+    let study_pct = study_charge.round().clamp(0.0, 100.0) as u8;
+    let craft_pct = craft_charge.round().clamp(0.0, 100.0) as u8;
+    let give_pct = give_charge.round().clamp(0.0, 100.0) as u8;
+    let combined_pct = ((study_pct as u16 + craft_pct as u16 + give_pct as u16) / 3) as u8;
+
+    let status_label = if rest_buffer_active {
+        format!("Steady flame · {}h rest buffer", rest_buffer_hours_left)
+    } else if rekindling_boost_active {
+        "Warm ember · 2× Rekindling boost ready".to_string()
+    } else {
+        "Steady flame".to_string()
+    };
+
+    LociFlameState {
+        study_pct,
+        craft_pct,
+        give_pct,
+        combined_pct,
+        rest_buffer_active,
+        rest_buffer_hours_left,
+        rekindling_boost_active,
+        ember_floor_pct: ember_floor.round().clamp(0.0, 100.0) as u8,
+        status_label,
+    }
+}
+
+/// Compute retroactive streaks, three-bar Loci Flame, per-course completion counts, and quiz
+/// averages directly from the append-only `LearningEvent` list.
 pub fn compute_streak_summary(events: &[LearningEvent], today_local: NaiveDate) -> StreakSummary {
     let yesterday_local = today_local - Duration::days(1);
     let mut active_days: BTreeSet<NaiveDate> = BTreeSet::new();
@@ -286,6 +642,17 @@ pub fn compute_streak_summary(events: &[LearningEvent], today_local: NaiveDate) 
         .map(|(k, v)| (k, v.len()))
         .collect();
 
+    let now_ref = if today_local == Local::now().date_naive() {
+        Utc::now()
+    } else {
+        today_local
+            .and_hms_opt(23, 59, 59)
+            .and_then(|ndt| ndt.and_local_timezone(Local).single())
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(Utc::now)
+    };
+    let flame = compute_loci_flame(events, now_ref);
+
     StreakSummary {
         current_streak,
         longest_streak,
@@ -299,6 +666,7 @@ pub fn compute_streak_summary(events: &[LearningEvent], today_local: NaiveDate) 
         total_study_minutes: total_duration_sec / 60,
         total_events: events.len(),
         last_activity_at,
+        flame,
     }
 }
 
@@ -472,5 +840,187 @@ mod tests {
         let prog = compute_course_progress(&events, "german-foundations");
         assert!(prog.completed_lessons.contains(&"01_Mod/01_Intro".to_string()));
         assert_eq!(prog.video_positions.get("01_Mod/01_Intro"), Some(&142));
+    }
+
+    #[test]
+    fn loci_flame_holds_steady_across_72h_rest_buffer() {
+        let ev = LearningEvent {
+            id: "s1".into(),
+            timestamp: "2026-12-10T10:00:00Z".into(),
+            client: "test".into(),
+            verb: "completed".into(),
+            modality: "video".into(),
+            target: EventTarget {
+                course_id: Some("de".into()),
+                lesson_id: Some("l1".into()),
+                ..Default::default()
+            },
+            evaluations: vec![],
+            result: EventResult::default(),
+            dedupe_key: None,
+        };
+        let t0 = DateTime::parse_from_rfc3339("2026-12-10T10:00:00Z").unwrap().with_timezone(&Utc);
+        let t60h = t0 + Duration::hours(60);
+        let f0 = compute_loci_flame(std::slice::from_ref(&ev), t0);
+        let f60 = compute_loci_flame(std::slice::from_ref(&ev), t60h);
+        assert_eq!(f0.study_pct, f60.study_pct);
+        assert!(f60.rest_buffer_active);
+        assert!(f60.rest_buffer_hours_left >= 11);
+    }
+
+    #[test]
+    fn loci_flame_cools_to_warm_ember_never_zero_and_rekindles_2x() {
+        let base_ev = LearningEvent {
+            id: "s1".into(),
+            timestamp: "2026-12-01T10:00:00Z".into(),
+            client: "test".into(),
+            verb: "completed".into(),
+            modality: "video".into(),
+            target: EventTarget {
+                course_id: Some("de".into()),
+                lesson_id: Some("l1".into()),
+                ..Default::default()
+            },
+            evaluations: vec![],
+            result: EventResult::default(),
+            dedupe_key: None,
+        };
+        let far_future = DateTime::parse_from_rfc3339("2027-06-01T10:00:00Z").unwrap().with_timezone(&Utc);
+        let cooled = compute_loci_flame(std::slice::from_ref(&base_ev), far_future);
+        assert!(cooled.study_pct >= cooled.ember_floor_pct);
+        assert!(cooled.study_pct > 0);
+        assert!(cooled.rekindling_boost_active);
+
+        // Returning after > 72h grants 2× rekindling gain (+28 instead of +14 for a lesson).
+        let ret = LearningEvent {
+            id: "s2".into(),
+            timestamp: "2026-12-10T10:00:00Z".into(),
+            client: "test".into(),
+            verb: "completed".into(),
+            modality: "video".into(),
+            target: EventTarget {
+                course_id: Some("de".into()),
+                lesson_id: Some("l2".into()),
+                ..Default::default()
+            },
+            evaluations: vec![],
+            result: EventResult::default(),
+            dedupe_key: None,
+        };
+        let t_ret = DateTime::parse_from_rfc3339("2026-12-10T11:00:00Z").unwrap().with_timezone(&Utc);
+        let after_ret = compute_loci_flame(&[base_ev, ret], t_ret);
+        assert!(after_ret.study_pct >= 38, "expected 2x rekindling boost, got {:?}", after_ret);
+    }
+
+    #[test]
+    fn loci_flame_charges_learn_craft_and_give_bars_independently() {
+        let learn = LearningEvent {
+            id: "l1".into(),
+            timestamp: "2026-12-12T09:00:00Z".into(),
+            client: "test".into(),
+            verb: "completed".into(),
+            modality: "video".into(),
+            target: EventTarget {
+                course_id: Some("de".into()),
+                lesson_id: Some("les1".into()),
+                ..Default::default()
+            },
+            evaluations: vec![],
+            result: EventResult::default(),
+            dedupe_key: None,
+        };
+        let craft = LearningEvent {
+            id: "c1".into(),
+            timestamp: "2026-12-12T10:00:00Z".into(),
+            client: "test".into(),
+            verb: "authored".into(),
+            modality: "craft".into(),
+            target: EventTarget {
+                platform: Some("blender".into()),
+                title: Some("Garden lantern".into()),
+                ..Default::default()
+            },
+            evaluations: vec![],
+            result: EventResult::default(),
+            dedupe_key: None,
+        };
+        let give = LearningEvent {
+            id: "g1".into(),
+            timestamp: "2026-12-12T10:30:00Z".into(),
+            client: "test".into(),
+            verb: "seeded".into(),
+            modality: "seeding".into(),
+            target: EventTarget {
+                platform: Some("seed-bank".into()),
+                title: Some("German A1 video".into()),
+                ..Default::default()
+            },
+            evaluations: vec![],
+            result: EventResult::default(),
+            dedupe_key: None,
+        };
+        let now = DateTime::parse_from_rfc3339("2026-12-12T11:00:00Z").unwrap().with_timezone(&Utc);
+
+        let f_learn = compute_loci_flame(std::slice::from_ref(&learn), now);
+        assert!(f_learn.study_pct >= 14);
+        assert_eq!(f_learn.craft_pct, 0);
+        assert_eq!(f_learn.give_pct, 0);
+
+        let f_craft = compute_loci_flame(std::slice::from_ref(&craft), now);
+        assert_eq!(f_craft.study_pct, 0);
+        assert!(f_craft.craft_pct >= 14);
+        assert_eq!(f_craft.give_pct, 0);
+
+        let f_give = compute_loci_flame(std::slice::from_ref(&give), now);
+        assert_eq!(f_give.study_pct, 0);
+        assert_eq!(f_give.craft_pct, 0);
+        assert!(f_give.give_pct >= 12);
+
+        // Voice contributions belong strictly to Give, not Craft.
+        let voice = LearningEvent {
+            id: "g2".into(),
+            timestamp: "2026-12-12T10:45:00Z".into(),
+            client: "test".into(),
+            verb: "recorded".into(),
+            modality: "audio".into(),
+            target: EventTarget {
+                platform: Some("voice-contribution".into()),
+                ..Default::default()
+            },
+            evaluations: vec![],
+            result: EventResult::default(),
+            dedupe_key: None,
+        };
+        assert!(is_give_event(&voice));
+        assert!(!is_craft_event(&voice));
+
+        // 72h rest buffer holds Give steady; long breaks cool to warm ember and grant 2x rekindling.
+        let t60h = now + Duration::hours(60);
+        let f_give_60 = compute_loci_flame(std::slice::from_ref(&give), t60h);
+        assert_eq!(f_give.give_pct, f_give_60.give_pct);
+        assert!(f_give_60.rest_buffer_active);
+
+        let far_future = DateTime::parse_from_rfc3339("2027-06-01T10:00:00Z").unwrap().with_timezone(&Utc);
+        let cooled = compute_loci_flame(std::slice::from_ref(&give), far_future);
+        assert!(cooled.give_pct >= cooled.ember_floor_pct);
+        assert!(cooled.rekindling_boost_active);
+
+        let give_ret = LearningEvent {
+            id: "g3".into(),
+            timestamp: "2026-12-20T10:00:00Z".into(),
+            client: "test".into(),
+            verb: "donated".into(),
+            modality: "donation".into(),
+            target: EventTarget {
+                platform: Some("seed-bank".into()),
+                ..Default::default()
+            },
+            evaluations: vec![],
+            result: EventResult::default(),
+            dedupe_key: None,
+        };
+        let t_ret = DateTime::parse_from_rfc3339("2026-12-20T11:00:00Z").unwrap().with_timezone(&Utc);
+        let rekindled = compute_loci_flame(&[give, give_ret], t_ret);
+        assert!(rekindled.give_pct >= 38, "expected 2x rekindling boost for give, got {:?}", rekindled);
     }
 }

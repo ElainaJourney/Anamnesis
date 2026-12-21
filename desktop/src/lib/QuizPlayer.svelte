@@ -20,8 +20,10 @@
    *   - Submitting logs a SPEC v1.1 `LearningEvent` into `state/events.jsonl` so
    *     streaks, quiz averages, and FSRS cards update immediately.
    */
+  import { renderStudyRichText } from './markdown.js';
   import {
     addCustomFlashcard,
+    evaluateOpenResponseFeedback,
     getSavedQuizAnswers,
     recordEvent,
     saveQuizAnswers
@@ -32,8 +34,10 @@
     courseId = '',
     courseTitle = '',
     lessonId = '',
+    subjectUdc = '',
     platform = 'local',
-    onCompleted = () => {}
+    onCompleted = () => {},
+    onJumpToLesson = null
   } = $props();
 
   // Displayed question order (can be shuffled or filtered to missed-only)
@@ -46,6 +50,10 @@
   let scoreSummary = $state(null);
   let savedMessage = $state('');
   let flashcardNotice = $state('');
+  let diagByQ = $state({});
+  let diagBusyQ = $state('');
+  let diagErrByQ = $state({});
+  let loggedSelfCheckQ = new Set();
 
   let loadSeq = 0;
 
@@ -358,6 +366,52 @@
     flashcardNotice = `Saved to "${reviewDeckTitle()}"`;
   }
 
+  async function requestDiagnosticFeedback(q) {
+    const typed = String(answers[q.id] || '').trim();
+    if (!typed) return;
+    diagBusyQ = q.id;
+    diagErrByQ = { ...diagErrByQ, [q.id]: '' };
+    try {
+      const fb = await evaluateOpenResponseFeedback({
+        courseId: courseId || null,
+        subjectUdc: subjectUdc || '',
+        prompt: q.question || '',
+        learnerResponse: typed,
+        expectedAnswer: hasKnownAnswer(q) ? formatCorrectSummary(q) : null,
+        teacherNotes: q.feedback || null
+      });
+      if (fb) {
+        diagByQ = { ...diagByQ, [q.id]: fb };
+        if (!hasKnownAnswer(q) && !loggedSelfCheckQ.has(q.id)) {
+          loggedSelfCheckQ.add(q.id);
+          await recordEvent({
+            id: '',
+            timestamp: '',
+            client: 'anamnesis-desktop',
+            verb: 'practiced',
+            modality: 'reading',
+            target: {
+              courseId,
+              lessonId,
+              itemId: `${courseId}/${lessonId}/${q.id}`,
+              platform,
+              title: q.question || 'Open response'
+            },
+            evaluations: [],
+            result: {
+              graded: false,
+              gradingSource: fb.gradingSource || 'self'
+            }
+          }).catch(() => {});
+        }
+      }
+    } catch (err) {
+      diagErrByQ = { ...diagErrByQ, [q.id]: String(err || 'Could not evaluate response.') };
+    } finally {
+      diagBusyQ = '';
+    }
+  }
+
   async function promoteMissedToFlashcards() {
     const missed = visibleQuestions.filter(
       (q) => gradeQuestion(q) === 'incorrect' && formatCorrectSummary(q)
@@ -444,9 +498,9 @@
 
       {#if q.type === 'context'}
         <div class="q-card q-context">
-          <h4>{q.question}</h4>
+          <h4>{@html renderStudyRichText(q.question)}</h4>
           {#if q.body}
-            <p class="q-body">{q.body}</p>
+            <p class="q-body">{@html renderStudyRichText(q.body)}</p>
           {/if}
           {#each q.images || [] as img}
             <img class="q-img" src={img} alt="Quiz reference" />
@@ -461,7 +515,7 @@
         >
           <div class="q-prompt-row">
             <span class="q-num">Q{idx + 1}</span>
-            <div class="q-prompt">{q.question}</div>
+            <div class="q-prompt">{@html renderStudyRichText(q.question)}</div>
             {#if verdict === 'correct'}
               <span class="badge ok">✓ Correct</span>
             {:else if verdict === 'incorrect'}
@@ -487,7 +541,7 @@
                     checked={answers[q.id] === opt}
                     onchange={() => setSingleAnswer(q.id, opt)}
                   />
-                  <span>{opt}</span>
+                  <span>{@html renderStudyRichText(opt)}</span>
                 </label>
               {/each}
             </div>
@@ -502,7 +556,7 @@
                     checked={Array.isArray(answers[q.id]) && answers[q.id].includes(opt)}
                     onchange={() => toggleCheckboxAnswer(q.id, opt)}
                   />
-                  <span>{opt}</span>
+                  <span>{@html renderStudyRichText(opt)}</span>
                 </label>
               {/each}
             </div>
@@ -529,6 +583,59 @@
               value={answers[q.id] || ''}
               oninput={(e) => setSingleAnswer(q.id, e.currentTarget.value)}
             />
+            {#if (submitted || !hasKnownAnswer(q)) && String(answers[q.id] || '').trim().length > 0}
+              <div class="diag-action-row">
+                <button
+                  type="button"
+                  class="secondary small"
+                  disabled={diagBusyQ === q.id}
+                  onclick={() => requestDiagnosticFeedback(q)}
+                >
+                  {diagBusyQ === q.id ? 'Checking…' : '🩺 Diagnostic Feedback'}
+                </button>
+              </div>
+            {/if}
+            {#if diagErrByQ[q.id]}
+              <div class="diag-err">{diagErrByQ[q.id]}</div>
+            {/if}
+            {#if diagByQ[q.id]}
+              {@const fb = diagByQ[q.id]}
+              <div class="diag-card" class:strong={fb.verdict === 'strong'} class:partial={fb.verdict === 'partial'}>
+                <div class="diag-head">
+                  <strong>{fb.headline}</strong>
+                  <span class="diag-badge">{fb.gradingSource} · {fb.origin}</span>
+                </div>
+                <div class="diag-body">{fb.explanation}</div>
+                {#if fb.nextTip}
+                  <div class="diag-tip"><strong>Tip:</strong> {fb.nextTip}</div>
+                {/if}
+                {#if fb.clipHits?.length}
+                  <div class="diag-clips">
+                    {#each fb.clipHits as hit}
+                      <div class="diag-clip-row">
+                        <span>
+                          <strong>{hit.courseTitle}:</strong> {hit.lessonTitle}
+                          {#if hit.startSec !== null && hit.startSec !== undefined}
+                            ({Math.round(hit.startSec)}s)
+                          {:else if hit.page}
+                            (p. {hit.page})
+                          {/if}
+                        </span>
+                        {#if onJumpToLesson && hit.courseId}
+                          <button
+                            type="button"
+                            class="secondary small"
+                            onclick={() => onJumpToLesson(hit.courseId, hit.moduleId || '', hit.lessonId || '', hit.startSec ?? null)}
+                          >
+                            Open
+                          </button>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
 
           <!-- Grid Questions (grid-radio / grid-checkbox) -->
           {:else if q.type === 'grid-radio' || q.type === 'grid-checkbox'}
@@ -617,6 +724,79 @@
     display: flex;
     flex-direction: column;
     gap: 0.9rem;
+  }
+
+  .diag-action-row {
+    margin-top: 0.45rem;
+  }
+
+  .diag-err {
+    margin-top: 0.35rem;
+    font-size: 0.82rem;
+    color: var(--err);
+  }
+
+  .diag-card {
+    margin-top: 0.5rem;
+    padding: 0.65rem 0.8rem;
+    border-radius: 8px;
+    border: 1px solid rgba(244, 46, 177, 0.45);
+    background: rgba(244, 46, 177, 0.06);
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    font-size: 0.86rem;
+  }
+
+  .diag-card.strong {
+    border-color: rgba(23, 232, 226, 0.5);
+    background: rgba(23, 232, 226, 0.08);
+  }
+
+  .diag-card.partial {
+    border-color: rgba(255, 196, 86, 0.5);
+    background: rgba(255, 196, 86, 0.07);
+  }
+
+  .diag-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .diag-badge {
+    font-size: 0.72rem;
+    padding: 0.08rem 0.4rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+
+  .diag-tip {
+    font-size: 0.82rem;
+    color: var(--cyan);
+  }
+
+  .diag-clips {
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+    margin-top: 0.2rem;
+  }
+
+  .diag-clip-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+    padding: 0.25rem 0.45rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
   }
 
   .quiz-header {

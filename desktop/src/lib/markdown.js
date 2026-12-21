@@ -53,8 +53,94 @@ export function extractRelativeImagePaths(markdown) {
   return Array.from(paths);
 }
 
+const LATEX_SYMBOLS = {
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ',
+  lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ',
+  tau: 'τ', phi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Pi: 'Π', Sigma: 'Σ',
+  Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+  sum: '∑', prod: '∏', int: '∫', iint: '∬', oint: '∮', infty: '∞',
+  pm: '±', mp: '∓', times: '×', div: '÷', cdot: '·', ast: '∗',
+  leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠',
+  approx: '≈', equiv: '≡', sim: '∼', propto: '∝',
+  rightarrow: '→', to: '→', leftarrow: '←', leftrightarrow: '↔',
+  Rightarrow: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔', iff: '⇔',
+  in: '∈', notin: '∉', subset: '⊂', subseteq: '⊆', supset: '⊃',
+  cup: '∪', cap: '∩', emptyset: '∅', forall: '∀', exists: '∃',
+  nabla: '∇', partial: '∂', degree: '°', deg: '°', angle: '∠', perp: '⊥',
+  parallel: '∥', therefore: '∴', because: '∵', ldots: '…', cdots: '⋯'
+};
+
+function renderLatexExpr(escapedExpr) {
+  let s = String(escapedExpr || '').trim();
+  // Unwrap simple text wrappers & chemistry formulas
+  s = s.replace(/\\(?:text|mathrm|mathbf|mathit|ce)\{([^{}]+)\}/g, '$1');
+  // Replace stacked fractions `\frac{a}{b}` (up to 2 passes for simple nesting)
+  for (let pass = 0; pass < 2; pass++) {
+    s = s.replace(
+      /\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g,
+      '<span class="study-frac"><span class="num">$1</span><span class="den">$2</span></span>'
+    );
+  }
+  // Square roots `\sqrt{x}`
+  s = s.replace(/\\sqrt\{([^{}]+)\}/g, '√<span class="study-rad">$1</span>');
+  // Replace known TeX command names with Unicode symbols
+  s = s.replace(/\\([A-Za-z]+)/g, (m, cmd) => LATEX_SYMBOLS[cmd] || m);
+  // Superscripts `^{...}` / `^x` and subscripts `_{...}` / `_x`
+  s = s.replace(/\^\{([^{}]+)\}/g, '<sup>$1</sup>');
+  s = s.replace(/\^([A-Za-z0-9+\-])/g, '<sup>$1</sup>');
+  s = s.replace(/_\{([^{}]+)\}/g, '<sub>$1</sub>');
+  s = s.replace(/_([A-Za-z0-9+\-])/g, '<sub>$1</sub>');
+  // Clean remaining bare braces & escaped spaces
+  s = s.replace(/\\[,;! ]/g, ' ').replace(/\\left|\\right/g, '').replace(/[{}]/g, '');
+  return `<span class="study-math">${s}</span>`;
+}
+
+function replaceMathExpressions(escapedText) {
+  let out = escapedText;
+  // Display math: \[ ... \], $$ ... $$, [latex] ... [/latex]
+  out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => `<div class="study-math-block">${renderLatexExpr(expr)}</div>`);
+  out = out.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => `<div class="study-math-block">${renderLatexExpr(expr)}</div>`);
+  out = out.replace(/\[latex\]([\s\S]+?)\[\/latex\]/gi, (_, expr) => renderLatexExpr(expr));
+  // Inline math: \( ... \)
+  out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_, expr) => renderLatexExpr(expr));
+  // Non-currency inline `$...$` (must not start/end with whitespace or match simple prices like `$10`)
+  out = out.replace(/\$([^\s$](?:[^$]*[^\s$])?)\$/g, (m, expr) => {
+    if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) return m;
+    if (!/[\\^_{}=+\-*/<>]/.test(expr) && expr.trim().length > 18) return m;
+    return renderLatexExpr(expr);
+  });
+  return out;
+}
+
 /**
- * Render inline Markdown (images, links, code spans, bold, italic).
+ * XSS-safe rich text renderer for flashcards, Expedition prompts/choices, and Quiz items.
+ * Handles fenced/inline code blocks and Anki/TeX math expressions with zero external libraries.
+ */
+export function renderStudyRichText(raw) {
+  const src = String(raw ?? '').replace(/\r\n/g, '\n');
+  if (!src) return '';
+  const codeBlocks = [];
+  let work = src.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre class="study-code"><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`);
+    return `\u0000BLK${idx}\u0000`;
+  });
+  let out = escapeHtml(work);
+  const inlineCodes = [];
+  out = out.replace(/`([^`]+)`/g, (_, code) => {
+    const idx = inlineCodes.length;
+    inlineCodes.push(`<code class="study-inline-code">${code}</code>`);
+    return `\u0000INL${idx}\u0000`;
+  });
+  out = replaceMathExpressions(out);
+  out = out.replace(/\u0000INL(\d+)\u0000/g, (_, idx) => inlineCodes[Number(idx)] || '');
+  out = out.replace(/\u0000BLK(\d+)\u0000/g, (_, idx) => codeBlocks[Number(idx)] || '');
+  return out;
+}
+
+/**
+ * Render inline Markdown (images, links, code spans, math, bold, italic).
  * Expects already-escaped HTML text.
  */
 function renderInline(escapedText, options) {
@@ -70,6 +156,9 @@ function renderInline(escapedText, options) {
     codeSpans.push(`<code>${code}</code>`);
     return `\u0000CODE${idx}\u0000`;
   });
+
+  // 1b. Inline & display math expressions (`\(..\)`, `\[..\]`, `$$..$$`, `$..$`)
+  out = replaceMathExpressions(out);
 
   // 2. Images: ![alt](src)
   out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (_, alt, rawSrc) => {
@@ -100,8 +189,10 @@ function renderInline(escapedText, options) {
       return `<a class="md-ext-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label} ↗</a>`;
     }
 
-    // Other relative local asset link (e.g., PDF or attachment)
-    return `<button type="button" class="md-asset-link" data-asset-href="${escapeHtml(href)}">📎 ${label}</button>`;
+    // Other relative local asset link (e.g., audio, PDF, or attachment)
+    const isAudioHref = /\.(mp3|m4a|wav|ogg|oga|flac|opus|aac|weba)(\?|$|#)/i.test(href);
+    const icon = isAudioHref ? '🎧' : '📎';
+    return `<button type="button" class="md-asset-link" data-asset-href="${escapeHtml(href)}">${icon} ${label}</button>`;
   });
 
   // 4. Bold (**text** or __text__) and Italic (*text* or _text_)

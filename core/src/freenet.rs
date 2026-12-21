@@ -333,6 +333,92 @@ pub fn publish_pack_descriptor(
     save_contract_and_queue(user_state_root, kind, &pack.pack_id, payload)
 }
 
+/// Load a previously mirrored `FreenetPackDescriptor` from the local Freenet contract store.
+pub fn load_pack_descriptor(
+    user_state_root: &Path,
+    pack_id: &str,
+) -> Option<FreenetPackDescriptor> {
+    let contract_key = derive_contract_key(FreenetContractKind::Pack, pack_id);
+    let path = contracts_dir(user_state_root).join(contract_file_name(&contract_key));
+    let raw = fs::read_to_string(path).ok()?;
+    let rec = serde_json::from_str::<FreenetContractRecord>(&raw).ok()?;
+    serde_json::from_value::<FreenetPackDescriptor>(rec.payload).ok()
+}
+
+/// Mirror & queue a `CommunityBridgePack` into a commutative Freenet `anm.pack.v1` contract.
+/// Merges entries with any existing local mirror so updates stay idempotent & order-independent.
+pub fn publish_bridge_pack_contract(
+    user_state_root: &Path,
+    pack: &crate::practice::CommunityBridgePack,
+    udc_code: &str,
+) -> Result<FreenetOutboxEntry, String> {
+    let scope = format!("bridge:{}", pack.applies_to_activity_id.trim());
+    let contract_key = derive_contract_key(FreenetContractKind::Pack, &scope);
+    let existing_path = contracts_dir(user_state_root).join(contract_file_name(&contract_key));
+    let mut merged_pack = pack.clone();
+    if let Some(prev_pack) = fs::read_to_string(&existing_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<FreenetContractRecord>(&raw).ok())
+        .and_then(|rec| rec.payload.get("bridgePack").cloned())
+        .and_then(|v| serde_json::from_value::<crate::practice::CommunityBridgePack>(v).ok())
+    {
+        merged_pack.entries =
+            crate::practice::merge_bridge_entries(&prev_pack.entries, &pack.entries);
+    }
+
+    let json_bytes = serde_json::to_vec(&merged_pack)
+        .map_err(|e| format!("Failed to serialize bridge pack: {}", e))?;
+    let content_hash = sha256_hex(&json_bytes);
+    let descriptor = FreenetPackDescriptor {
+        schema_version: FREENET_CONTRACT_SCHEMA_VERSION,
+        pack_id: merged_pack.id.clone(),
+        pack_kind: "bridge_pack".to_string(),
+        title: format!("Community Bridges · {}", merged_pack.applies_to_activity_id),
+        udc_code: udc_code.to_string(),
+        language: None,
+        content_hash,
+        size_bytes: json_bytes.len() as u64,
+        iroh_ticket: None,
+        https_fallback_url: None,
+        peertube_url: None,
+        vtt_hash: None,
+        reticulum_audio_ticket: None,
+        origin: "user".to_string(),
+        updated_at: now_iso(),
+    };
+    let mut payload = serde_json::to_value(&descriptor)
+        .map_err(|e| format!("Failed to encode bridge descriptor: {}", e))?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "bridgePack".to_string(),
+            serde_json::to_value(&merged_pack)
+                .map_err(|e| format!("Failed to embed bridge pack JSON: {}", e))?,
+        );
+    }
+    save_contract_and_queue(user_state_root, FreenetContractKind::Pack, &scope, payload)
+}
+
+/// Pull any locally mirrored Freenet `bridge_pack` contracts into `<archive_root>/packs/bridges/`.
+/// Returns the total count of newly added bridge entries.
+pub fn sync_mirrored_bridge_packs_to_archive(
+    user_state_root: &Path,
+    archive_root: &Path,
+) -> Result<usize, String> {
+    let mut total_added = 0usize;
+    for rec in list_local_contracts(user_state_root) {
+        if rec.kind != FreenetContractKind::Pack {
+            continue;
+        }
+        let Some(bp_val) = rec.payload.get("bridgePack") else {
+            continue;
+        };
+        if let Ok(bp) = serde_json::from_value::<crate::practice::CommunityBridgePack>(bp_val.clone()) {
+            total_added += crate::practice::merge_incoming_bridge_pack(archive_root, &bp)?;
+        }
+    }
+    Ok(total_added)
+}
+
 /// Load all pending outbound Freenet contract mutations.
 pub fn load_outbox(user_state_root: &Path) -> Vec<FreenetOutboxEntry> {
     let path = outbox_path(user_state_root);
@@ -459,13 +545,14 @@ pub struct SeedBankItem {
     #[serde(default)]
     pub estimated_seeders: u32,
     pub last_accessed_at: String,
-    /// Pinned items are kept forever to support favorite creators/resources.
-    /// Pinned watched videos still count toward the donated watched-cache storage space (`budget_mb`).
+    /// Pinned items are kept forever to support favorite creators/resources and are exempt
+    /// from the dynamic watched-cache storage cap (`budget_mb`).
     #[serde(default)]
     pub pinned: bool,
-    /// Active on-device content (installed plugins and actively shelved courses currently in use)
-    /// is seeded without counting against the learner's watched-content storage donation budget.
-    /// Watched videos and one-off media (`active_on_device == false`) DO count toward `budget_mb`.
+    /// Active on-device content (installed plugins, voice models, packs, and actively shelved courses
+    /// currently in use) is seeded without counting against the learner's watched-content storage
+    /// donation budget. Unpinned watched videos and one-off media (`active_on_device == false`)
+    /// DO count toward `budget_mb`.
     #[serde(default)]
     pub active_on_device: bool,
 }
@@ -474,11 +561,14 @@ pub struct SeedBankItem {
 #[serde(rename_all = "camelCase")]
 pub struct SeedBankSnapshot {
     pub config: SeedBankConfig,
-    /// Donated watched-cache storage used (items where `!active_on_device`, including pinned watched videos).
+    /// Donated watched-cache storage used (unpinned opportunistic watched media only;
+    /// active tools/voice models, packs, shelved courses, and pinned items are exempt).
     pub total_bytes: u64,
-    /// Active installed plugins / actively shelved courses seeded without using watched-cache donation space.
+    /// Active installed plugins, voice models, packs, and shelved courses (unpinned) seeded
+    /// without using watched-cache donation space.
     #[serde(default)]
     pub on_device_shared_bytes: u64,
+    /// Explicitly pinned items kept forever to support creators (exempt from `budget_bytes`).
     pub pinned_bytes: u64,
     pub budget_bytes: u64,
     #[serde(default)]
@@ -544,18 +634,33 @@ fn seed_bank_path(user_state_root: &Path) -> PathBuf {
     freenet_dir(user_state_root).join("seed-bank.json")
 }
 
+/// True when `kind` represents an active pack, plugin, voice model, or course rather than
+/// opportunistic watched-history media cache.
+pub fn is_pack_or_active_tool_kind(kind: &str) -> bool {
+    let k = kind.trim().to_ascii_lowercase();
+    k.ends_with("_pack") || matches!(k.as_str(), "pack" | "plugin" | "voice" | "model" | "course")
+}
+
+/// True when a `SeedBankItem` is exempt from the dynamic watched-cache storage cap (`budget_mb`):
+/// - Content/models/plugins/courses currently in use on device (`active_on_device`),
+/// - Packs (`lang_pack`, `bridge_pack`, `world_pack`, `avatar_pack`, `voice_pack`, etc.), or
+/// - Videos/items the learner explicitly pinned to keep seeding (`pinned == true`).
+pub fn is_exempt_from_storage_cap(item: &SeedBankItem) -> bool {
+    item.active_on_device || item.pinned || is_pack_or_active_tool_kind(&item.kind)
+}
+
 fn build_seed_snapshot(mut file: SeedBankFile) -> SeedBankSnapshot {
     normalize_billing_month(&mut file);
     let total_bytes = file
         .items
         .iter()
-        .filter(|i| !i.active_on_device)
+        .filter(|i| !is_exempt_from_storage_cap(i))
         .map(|i| i.size_bytes)
         .sum();
     let on_device_shared_bytes = file
         .items
         .iter()
-        .filter(|i| i.active_on_device)
+        .filter(|i| !i.pinned && is_exempt_from_storage_cap(i))
         .map(|i| i.size_bytes)
         .sum();
     let pinned_bytes = file
@@ -626,7 +731,7 @@ fn write_seed_bank_file(user_state_root: &Path, file: &SeedBankFile) -> Result<(
 ///   - **Scarcity bonus:** `10_000 / max(1, estimated_seeders)`
 ///   - **Recency bonus:** `0..=2000` decaying smoothly over 30 days.
 pub fn seed_priority_score(item: &SeedBankItem, now_epoch_secs: i64) -> u64 {
-    if item.pinned || item.active_on_device {
+    if is_exempt_from_storage_cap(item) {
         return u64::MAX;
     }
     if is_last_seeder(item) {
@@ -646,8 +751,8 @@ pub fn seed_priority_score(item: &SeedBankItem, now_epoch_secs: i64) -> u64 {
 }
 
 /// Return `content_hash`es of lowest-priority donated items to evict until donated `used <= budget_bytes`.
-/// - Never evicts `pinned` or `active_on_device` items (active on-device content does not count
-///   toward donated extra storage).
+/// - Never evicts `pinned`, pack, or `active_on_device` items (none of these count toward the
+///   donated watched-cache storage cap).
 /// - Anti-extinction guard: when `budget_bytes > 0`, never evicts `estimated_seeders <= 1` items
 ///   so community content never drops to zero seeds while a seeder is participating.
 pub fn plan_seed_evictions(
@@ -657,7 +762,7 @@ pub fn plan_seed_evictions(
 ) -> Vec<String> {
     let mut donated_total: u64 = items
         .iter()
-        .filter(|i| !i.active_on_device)
+        .filter(|i| !is_exempt_from_storage_cap(i))
         .map(|i| i.size_bytes)
         .sum();
     if donated_total <= budget_bytes {
@@ -668,7 +773,7 @@ pub fn plan_seed_evictions(
     let mut evictable: Vec<(&SeedBankItem, u64)> = items
         .iter()
         .filter(|i| {
-            !i.pinned && !i.active_on_device && !(protect_last_seeder && is_last_seeder(i))
+            !is_exempt_from_storage_cap(i) && !(protect_last_seeder && is_last_seeder(i))
         })
         .map(|i| (i, seed_priority_score(i, now_epoch_secs)))
         .collect();
@@ -703,7 +808,7 @@ pub fn select_watch_history_reseed_candidates(
     let mut sorted: Vec<&SeedBankItem> = candidates
         .iter()
         .filter(|c| {
-            !c.active_on_device
+            !is_exempt_from_storage_cap(c)
                 && !c.content_hash.trim().is_empty()
                 && user_watch_history_hashes.contains(&c.content_hash)
                 && c.size_bytes <= free_budget_bytes
@@ -848,9 +953,6 @@ pub fn record_watched_file_for_seeding(
     lesson_title: &str,
 ) -> Result<Option<SeedBankSnapshot>, String> {
     let existing_file = read_seed_bank_file(user_state_root);
-    if !existing_file.config.enabled || existing_file.config.budget_mb == 0 {
-        return Ok(None);
-    }
     let abs_path = crate::spec::resolve_course_file(archive_root, course_id, relative_file)?;
     if !abs_path.is_file() {
         return Ok(None);
@@ -862,10 +964,15 @@ pub fn record_watched_file_for_seeding(
         return Ok(None);
     }
     let content_hash = fast_media_content_hash(&abs_path, size_bytes)?;
-    let existing_seeders = existing_file
+    let existing_item = existing_file
         .items
         .iter()
-        .find(|i| i.content_hash == content_hash)
+        .find(|i| i.content_hash == content_hash);
+    let already_pinned = existing_item.is_some_and(|i| i.pinned);
+    if !already_pinned && (!existing_file.config.enabled || existing_file.config.budget_mb == 0) {
+        return Ok(None);
+    }
+    let existing_seeders = existing_item
         .map(|i| i.estimated_seeders.max(1))
         .unwrap_or(1);
 
@@ -879,7 +986,11 @@ pub fn record_watched_file_for_seeding(
     let item = SeedBankItem {
         content_hash,
         title,
-        kind: "video".to_string(),
+        kind: if crate::analysis::is_audio_path(relative_file) {
+            "audio".to_string()
+        } else {
+            "video".to_string()
+        },
         creator: course_title.trim().to_string(),
         size_bytes,
         estimated_seeders: existing_seeders,
@@ -898,6 +1009,20 @@ pub fn set_seed_item_pinned(
     let mut file = read_seed_bank_file(user_state_root);
     if let Some(item) = file.items.iter_mut().find(|i| i.content_hash == content_hash) {
         item.pinned = pinned;
+        if !pinned {
+            let budget_bytes = if file.config.enabled {
+                file.config.budget_mb.saturating_mul(1024 * 1024)
+            } else {
+                0
+            };
+            let evicted: HashSet<String> =
+                plan_seed_evictions(&file.items, budget_bytes, Utc::now().timestamp())
+                    .into_iter()
+                    .collect();
+            if !evicted.is_empty() {
+                file.items.retain(|i| !evicted.contains(&i.content_hash));
+            }
+        }
         write_seed_bank_file(user_state_root, &file)?;
     }
     Ok(build_seed_snapshot(file))
@@ -1021,8 +1146,12 @@ mod tests {
             },
         ];
 
-        // Budget fits 2 items (1200 bytes): "popular" must be evicted, keeping "rare" + "pinned-popular".
-        let evicted = plan_seed_evictions(&items, 1200, now);
+        // `pinned-popular` is exempt from dynamic watched-cache budget, so 1200 fits both
+        // unpinned items (`popular` + `rare` = 1200) without eviction!
+        assert!(plan_seed_evictions(&items, 1200, now).is_empty());
+
+        // Dynamic budget of 600 fits 1 unpinned item: "popular" must be evicted, keeping "rare" + "pinned-popular".
+        let evicted = plan_seed_evictions(&items, 600, now);
         assert_eq!(evicted, vec!["popular".to_string()]);
 
         // Under a tight NON-ZERO budget, the anti-extinction guard keeps sole-seeder items (`seeders <= 1`) AND pinned items.
@@ -1072,22 +1201,45 @@ mod tests {
     #[test]
     fn watched_videos_count_toward_storage_donation_and_unseen_content_is_never_downloaded() {
         let dir = temp_dir("seed_consent");
-        let watched_video = SeedBankItem {
-            content_hash: "watched-one".to_string(),
+        let unpinned_video = SeedBankItem {
+            content_hash: "watched-unpinned".to_string(),
             title: "Watched Grammar Lesson".to_string(),
             kind: "video".to_string(),
             creator: "Creator A".to_string(),
             size_bytes: 250_000,
             estimated_seeders: 1,
             last_accessed_at: now_iso(),
-            pinned: true,
+            pinned: false,
             active_on_device: false,
         };
-        let snap = record_seed_bank_item(&dir, watched_video).unwrap();
-        // Watched videos (even when pinned) DO count toward the learner's storage space donation.
+        let snap = record_seed_bank_item(&dir, unpinned_video).unwrap();
+        // Unpinned watched videos DO count toward the learner's dynamic storage space donation.
         assert_eq!(snap.total_bytes, 250_000);
-        assert_eq!(snap.pinned_bytes, 250_000);
+        assert_eq!(snap.pinned_bytes, 0);
         assert_eq!(snap.on_device_shared_bytes, 0);
+
+        // Explicitly pinning the video exempts it from `total_bytes`.
+        let snap_pinned = set_seed_item_pinned(&dir, "watched-unpinned", true).unwrap();
+        assert_eq!(snap_pinned.total_bytes, 0);
+        assert_eq!(snap_pinned.pinned_bytes, 250_000);
+        assert_eq!(snap_pinned.on_device_shared_bytes, 0);
+
+        // Packs (even if `active_on_device: false`) are also exempt from `total_bytes`.
+        let lang_pack = SeedBankItem {
+            content_hash: "pack-de".to_string(),
+            title: "German Language Pack".to_string(),
+            kind: "lang_pack".to_string(),
+            creator: "Community".to_string(),
+            size_bytes: 500_000,
+            estimated_seeders: 4,
+            last_accessed_at: now_iso(),
+            pinned: false,
+            active_on_device: false,
+        };
+        let snap_pack = record_seed_bank_item(&dir, lang_pack).unwrap();
+        assert_eq!(snap_pack.total_bytes, 0);
+        assert_eq!(snap_pack.pinned_bytes, 250_000);
+        assert_eq!(snap_pack.on_device_shared_bytes, 500_000);
 
         // Hard consent rule: unseen content is NEVER selected even if it has only 1 seeder.
         let cands = vec![
@@ -1184,15 +1336,29 @@ mod tests {
         assert_eq!(snap2.items.len(), 1);
         assert!(snap2.items[0].pinned);
 
-        // When watched-cache space donation is Off (0 MB), watching does NOT add unpinned media.
+        // When watched-cache space donation is Off (0 MB), re-watching an already-pinned video
+        // still succeeds (since pinned items are exempt), while a brand-new unpinned video is skipped.
         save_seed_bank_settings(&dir, 0, None).unwrap();
-        let skipped = record_watched_file_for_seeding(
+        let kept_pinned = record_watched_file_for_seeding(
             &dir,
             &dir,
             "demo-course",
             "Demo Course",
             "01_Mod/01_Les/video.mp4",
             "Lesson One",
+        )
+        .unwrap();
+        assert!(kept_pinned.is_some());
+
+        let video2_path = lesson_dir.join("video2.mp4");
+        fs::write(&video2_path, vec![99u8; 1024]).unwrap();
+        let skipped = record_watched_file_for_seeding(
+            &dir,
+            &dir,
+            "demo-course",
+            "Demo Course",
+            "01_Mod/01_Les/video2.mp4",
+            "Lesson Two",
         )
         .unwrap();
         assert!(skipped.is_none());

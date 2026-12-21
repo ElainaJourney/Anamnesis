@@ -15,16 +15,25 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-/// Optional pinned Ed25519 release public key (64 hex chars). Can also be supplied at runtime
-/// via `ANAMNESIS_RELEASE_PUBKEY_HEX`.
+/// Optional pinned Ed25519 release public key (64 hex chars). Can also be supplied at
+/// compile time or runtime via `ANAMNESIS_RELEASE_PUBKEY_HEX`.
 pub const RELEASE_PUBKEY_HEX: &str = "";
 
 fn active_pubkey_hex() -> String {
-    std::env::var("ANAMNESIS_RELEASE_PUBKEY_HEX")
+    if let Some(runtime_key) = std::env::var("ANAMNESIS_RELEASE_PUBKEY_HEX")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| RELEASE_PUBKEY_HEX.to_string())
+    {
+        return runtime_key;
+    }
+    if let Some(compile_key) = option_env!("ANAMNESIS_RELEASE_PUBKEY_HEX")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return compile_key.to_string();
+    }
+    RELEASE_PUBKEY_HEX.trim().to_string()
 }
 
 fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
@@ -84,6 +93,7 @@ pub async fn check_updates(
 
     // 2. Fallback to GitHub Releases `latest.json` with a short timeout (offline-safe).
     let url = custom_url.unwrap_or(DEFAULT_GITHUB_UPDATE_URL);
+    crate::ensure_rustls_crypto_provider();
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .user_agent(format!("Anamnesis/{}", current_version))
@@ -190,6 +200,7 @@ pub async fn download_update_installer(
     let final_path = downloads_dir.join(format!("Anamnesis-Update-{}.{}", safe_ver, ext));
     let part_path = downloads_dir.join(format!("Anamnesis-Update-{}.{}.part", safe_ver, ext));
 
+    crate::ensure_rustls_crypto_provider();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .user_agent(format!("Anamnesis/{}", update.current_version))
@@ -230,4 +241,35 @@ pub async fn download_update_installer(
     })?;
 
     Ok(final_path.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    fn hex_encode(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn ed25519_update_signature_verifies_and_rejects_tampering() {
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let verifying_key = signing_key.verifying_key();
+        let other_key = SigningKey::from_bytes(&[9u8; 32]).verifying_key();
+
+        let payload = b"Anamnesis v1.1.0 installer bytes";
+        let digest_hex = sha256_hex(payload);
+        let sig = signing_key.sign(digest_hex.as_bytes());
+        let sig_hex = hex_encode(&sig.to_bytes());
+        let pk_hex = hex_encode(&verifying_key.to_bytes());
+        let wrong_pk_hex = hex_encode(&other_key.to_bytes());
+
+        assert!(verify_ed25519_signature(payload, &sig_hex, &pk_hex).is_ok());
+
+        let mut tampered = payload.to_vec();
+        tampered[0] ^= 0x01;
+        assert!(verify_ed25519_signature(&tampered, &sig_hex, &pk_hex).is_err());
+        assert!(verify_ed25519_signature(payload, &sig_hex, &wrong_pk_hex).is_err());
+    }
 }

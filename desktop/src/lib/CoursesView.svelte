@@ -14,18 +14,34 @@
   import { onMount } from 'svelte';
   import {
     addCustomFlashcard,
+    cancelCourseDownload,
+    evaluateOpenResponseFeedback,
     extractPdfWorksheetExercises,
+    getAppConfig,
+    getComplementaryCourseSuggestions,
     getCourse,
+    getCourseDownloadProgress,
     getCourseProgress,
+    getDeckDiscoverySnapshot,
     getLessonMarkdown,
+    getLessonMediaAssets,
     getLessonQuizzes,
+    getLessonSimulationHtml,
     getLibraryAnalysis,
     getUdcWings,
+    hydrateOutlineLessonMedia,
+    installCurriculumOutline,
+    startFullCourseDownload,
+    pickAndImportLocalCourseFolder,
+    pickAndImportLocalCoursePdf,
+    readBinaryAssetDataUrl,
     recordEvent,
     recordWatchedVideoSeed,
     refreshLibraryAnalysis,
+    rescuePdfWorksheetWithLlm,
     resolveAssetPath,
     resolveLessonCaptionsPath,
+    reviewRescuedWorksheetItem,
     searchUdc,
     setCourseUdc,
     synthesizeReadAloud,
@@ -36,15 +52,25 @@
     extractRelativeImagePaths,
     renderLessonMarkdown
   } from './markdown.js';
+  import AdaptiveJourneyView from './AdaptiveJourneyView.svelte';
   import LibraryInsightsView from './LibraryInsightsView.svelte';
   import LociAtlas2D from './LociAtlas2D.svelte';
+  import PlacementTestModal from './PlacementTestModal.svelte';
   import QuizPlayer from './QuizPlayer.svelte';
+  import UdcSubjectOnboarding from './UdcSubjectOnboarding.svelte';
 
   let {
     courses = [],
     lociWorld = { characters: [] },
     config = null,
     streak = {},
+    initialJump = null,
+    onClearInitialJump = () => {},
+    openSubjectExplorerRequested = false,
+    onClearOpenSubjectExplorer = () => {},
+    onStartExpedition = null,
+    onStartArcade = null,
+    onStartConversation = null,
     onRefresh = () => {},
     onConfigUpdated = () => {}
   } = $props();
@@ -60,6 +86,9 @@
   let activeVideoRelPath = $state('');
   let captionUrl = $state('');
   let videoEl = $state(null);
+  let audioEl = $state(null);
+  let audioCues = $state([]);
+  let activeAudioCueIdx = $state(-1);
   let playbackRate = $state(1.0);
   let resumeHint = $state('');
   let pendingJumpSec = $state(null);
@@ -72,6 +101,8 @@
   let lessonPdfs = $state([]); // [{ title, url }]
   let lessonAudios = $state([]); // [{ title, url }]
   let openPdfUrl = $state('');
+  let lessonSimulationHtml = $state('');
+  let simulationOpen = $state(true);
 
   let lessonQuizzes = $state([]);
   let activeQuizIndex = $state(0);
@@ -80,18 +111,51 @@
   let quizSectionEl = $state(null);
 
   // Open UDC (Universal Decimal Classification) Library Shelf filtering & picker state
-  let libraryViewMode = $state('atlas'); // 'atlas' | 'list' | 'insights'
+  let libraryViewMode = $state('atlas'); // 'journey' | 'atlas' | 'list' | 'insights'
+  let showWingsDrawer = $state(false);
+  let showLibraryToolsMenu = $state(false);
+  let hydratingLessonMedia = $state(false);
+  let hydrationError = $state('');
+  let prefetchingNextTitle = $state('');
+  let prefetchedNextReadyTitle = $state('');
+  const attemptedPrefetchKeys = new Set();
+  let shelfSuggestions = $state([]);
+  let courseSuggestions = $state([]);
+  let shelvingSuggestionId = $state('');
+  let shelvedSuggestionIds = $state({});
+  let sugBanner = $state('');
+  let courseDownloadsById = $state({});
+  let placementTarget = $state(null); // { courseId, udcCode }
+  let hasAnyDecks = $state(false);
+  let showSubjectExplorer = $state(false);
+  let showLocalImportModal = $state(false);
+  let localImportTitle = $state('');
+  let localImportUdc = $state('');
+  let localImportBusy = $state(false);
+  let localImportStatus = $state('');
+  let localImportError = $state('');
+
+  $effect(() => {
+    if (openSubjectExplorerRequested) {
+      selectedCourse = null;
+      showSubjectExplorer = true;
+      onClearOpenSubjectExplorer();
+    }
+  });
   let libraryAnalysis = $state(null);
   let analysisRefreshing = $state(false);
   let analysisError = $state('');
 
   // Inline PDF Worksheet Drill state
-  let worksheetDrill = $state(null); // { title, relativePath, totalExercises, solvedExercises, exercises }
+  let worksheetDrill = $state(null); // { title, relativePath, pdfSha256, totalExercises, solvedExercises, unresolvedCandidateCount, rescuedCount, usedOcrCache, exercises }
   let worksheetLoading = $state(false);
+  let rescuingWorksheet = $state(false);
   let worksheetError = $state('');
   let worksheetAnswers = $state({}); // { [exId]: string }
   let worksheetChecked = $state(false);
   let worksheetFlashcardNotice = $state('');
+  let wsDiagByEx = $state({});
+  let wsDiagBusyEx = $state('');
   let udcWings = $state([]);
   let activeWingCode = $state(''); // '' = All Wings, or '0'..'9'
   let editingUdcCourse = $state(null);
@@ -207,13 +271,20 @@
     return matches;
   });
 
+  async function refreshDeckPresence() {
+    const disc = await getDeckDiscoverySnapshot().catch(() => null);
+    hasAnyDecks = Boolean(disc && Array.isArray(disc.installedDecks) && disc.installedDecks.length > 0);
+  }
+
   onMount(async () => {
-    const [wings, analysis] = await Promise.all([
+    const [wings, analysis, disc] = await Promise.all([
       getUdcWings().catch(() => []),
-      getLibraryAnalysis().catch(() => null)
+      getLibraryAnalysis().catch(() => null),
+      getDeckDiscoverySnapshot().catch(() => null)
     ]);
     udcWings = wings;
     libraryAnalysis = analysis;
+    hasAnyDecks = Boolean(disc && Array.isArray(disc.installedDecks) && disc.installedDecks.length > 0);
   });
 
   async function handleRefreshAnalysis() {
@@ -243,6 +314,20 @@
     openPdfUrl = `${toMediaUrl(abs)}#page=${firstStart}`;
   }
 
+  function applyWorksheetPayload(title, relativePath, res) {
+    worksheetDrill = {
+      title,
+      relativePath,
+      pdfSha256: res.pdfSha256 || '',
+      totalExercises: res.totalExercises || 0,
+      solvedExercises: res.solvedExercises || 0,
+      unresolvedCandidateCount: res.unresolvedCandidateCount || 0,
+      rescuedCount: res.rescuedCount || 0,
+      usedOcrCache: Boolean(res.usedOcrCache),
+      exercises: res.exercises || []
+    };
+  }
+
   async function openWorksheetDrill(pdf) {
     if (!selectedCourse || !pdf || !pdf.relativePath) return;
     if (worksheetDrill && worksheetDrill.relativePath === pdf.relativePath) {
@@ -254,20 +339,77 @@
     worksheetAnswers = {};
     worksheetChecked = false;
     worksheetFlashcardNotice = '';
+    wsDiagByEx = {};
     try {
       const res = await extractPdfWorksheetExercises(selectedCourse.id, pdf.relativePath);
-      worksheetDrill = {
-        title: pdf.title,
-        relativePath: pdf.relativePath,
-        totalExercises: res.totalExercises || 0,
-        solvedExercises: res.solvedExercises || 0,
-        exercises: res.exercises || []
-      };
+      applyWorksheetPayload(pdf.title, pdf.relativePath, res);
     } catch (err) {
       worksheetError = String(err || 'Could not extract exercises from this PDF.');
       worksheetDrill = null;
     } finally {
       worksheetLoading = false;
+    }
+  }
+
+  async function handleRescueWorksheet() {
+    if (!selectedCourse || !worksheetDrill || rescuingWorksheet) return;
+    rescuingWorksheet = true;
+    worksheetError = '';
+    try {
+      const res = await rescuePdfWorksheetWithLlm(selectedCourse.id, worksheetDrill.relativePath);
+      if (res) {
+        applyWorksheetPayload(worksheetDrill.title, worksheetDrill.relativePath, res);
+      }
+    } catch (err) {
+      worksheetError = String(err || 'Could not rescue skipped exercises from this PDF.');
+    } finally {
+      rescuingWorksheet = false;
+    }
+  }
+
+  async function handleReviewRescuedItem(ex, action) {
+    if (!selectedCourse || !worksheetDrill) return;
+    worksheetError = '';
+    try {
+      const typed = String(worksheetAnswers[ex.id] || '').trim();
+      const updatedAnswer =
+        action === 'verify'
+          ? typed || expectedAnswersOf(ex)[0] || null
+          : null;
+      const res = await reviewRescuedWorksheetItem({
+        courseId: selectedCourse.id,
+        relativePdfPath: worksheetDrill.relativePath,
+        exerciseId: ex.id,
+        action,
+        updatedAnswer
+      });
+      if (res) {
+        applyWorksheetPayload(worksheetDrill.title, worksheetDrill.relativePath, res);
+      }
+    } catch (err) {
+      worksheetError = String(err || 'Could not update rescued item.');
+    }
+  }
+
+  async function handleWsDiagnostic(ex) {
+    const typed = String(worksheetAnswers[ex.id] || '').trim();
+    if (!typed || !selectedCourse) return;
+    wsDiagBusyEx = ex.id;
+    try {
+      const expected = expectedAnswersOf(ex);
+      const fb = await evaluateOpenResponseFeedback({
+        courseId: selectedCourse.id,
+        subjectUdc: selectedCourse.classification?.code || '',
+        prompt: ex.prompt || '',
+        learnerResponse: typed,
+        expectedAnswer: expected[0] || null,
+        teacherNotes: ex.grader?.feedback || null
+      });
+      if (fb) wsDiagByEx = { ...wsDiagByEx, [ex.id]: fb };
+    } catch (err) {
+      worksheetError = String(err || 'Could not check response.');
+    } finally {
+      wsDiagBusyEx = '';
     }
   }
 
@@ -302,9 +444,10 @@
   async function checkWorksheetAnswers() {
     if (!worksheetDrill || !selectedCourse || !activeMod || !activeLesson) return;
     worksheetChecked = true;
-    const total = worksheetDrill.exercises.length;
+    const gradable = worksheetDrill.exercises.filter((ex) => expectedAnswersOf(ex).length > 0);
+    const total = gradable.length;
     if (total === 0) return;
-    const correctCount = worksheetDrill.exercises.filter((ex) => isWorksheetItemCorrect(ex)).length;
+    const correctCount = gradable.filter((ex) => isWorksheetItemCorrect(ex)).length;
     const pct = Math.round((correctCount / total) * 100);
     await recordEvent({
       id: '',
@@ -353,6 +496,19 @@
     }
   }
 
+  $effect(() => {
+    if (initialJump && initialJump.courseId) {
+      const target = initialJump;
+      onClearInitialJump();
+      openCourse(
+        target.courseId,
+        target.moduleId || null,
+        target.lessonId || null,
+        typeof target.startSec === 'number' ? target.startSec : null
+      );
+    }
+  });
+
   // Sync persisted playback rate from app config when loaded
   $effect(() => {
     if (config && typeof config.playbackRate === 'number' && config.playbackRate >= 0.5) {
@@ -367,6 +523,317 @@
   const archivedQuizzes = $derived(lessonQuizzes.filter((q) => q.status === 'archived' && q.quiz));
   const pendingQuizzes = $derived(lessonQuizzes.filter((q) => q.status !== 'archived' || !q.quiz));
   const activeQuizEntry = $derived(archivedQuizzes[activeQuizIndex] || null);
+  const activeOutlineMediaAsset = $derived.by(() => {
+    if (!activeLesson || !Array.isArray(activeLesson.assets)) return null;
+    const outlineAssets = activeLesson.assets.filter((a) => a && a.status === 'outline');
+    for (const a of outlineAssets) {
+      const kind = a.assetType || a.type || '';
+      if (kind === 'simulation' && !lessonSimulationHtml) return a;
+      if (kind === 'video' && !videoUrl) return a;
+      if (kind === 'pdf' && !lessonPdfs.some((p) => p && p.url)) return a;
+    }
+    return null;
+  });
+
+  function outlineOriginLabel(asset) {
+    const src = String((asset && asset.sourcePlatform) || '').toLowerCase();
+    if (src.startsWith('ia:')) return 'Internet Archive (MIT OpenCourseWare)';
+    if (src.startsWith('peertube:')) return 'Blender Foundation PeerTube (video.blender.org)';
+    if (src.startsWith('phet:')) return 'PhET Interactive Simulations (CU Boulder)';
+    if (src.startsWith('dib_kap:')) return 'COERLL Deutsch im Blick (UT Austin)';
+    if (src.startsWith('pdf:')) return 'Open Textbook PDF origin';
+    return 'Kolibri Studio open storage';
+  }
+
+  const courseAttribution = $derived.by(() => {
+    if (!selectedCourse) return null;
+    const lic = String(selectedCourse.license || '').toUpperCase();
+    const plat = String(selectedCourse.sourcePlatform || '').toLowerCase();
+    const inst = selectedCourse.instructor || '';
+    const url = selectedCourse.sourceUrl || '';
+    if (plat.includes('mit-ocw')) {
+      return {
+        badge: 'CC BY-NC-SA 4.0 (Non-Commercial)',
+        text: `${inst ? `${inst}, ` : ''}${selectedCourse.title}, Massachusetts Institute of Technology: MIT OpenCourseWare (`,
+        linkText: 'ocw.mit.edu',
+        linkUrl: url || 'https://ocw.mit.edu',
+        tail: '). Independent open player — not affiliated with or endorsed by MIT.'
+      };
+    }
+    if (plat.includes('blender-studio')) {
+      return {
+        badge: 'CC BY 4.0',
+        text: `Official open training by ${inst || 'Blender Foundation'} (`,
+        linkText: 'video.blender.org',
+        linkUrl: url || 'https://video.blender.org',
+        tail: '). Optional companion tool: Blender 4.x Bridge plugin.'
+      };
+    }
+    if (plat.includes('phet-labs')) {
+      return {
+        badge: 'CC BY 4.0',
+        text: 'Interactive HTML5 simulations by PhET Interactive Simulations, University of Colorado Boulder (',
+        linkText: 'phet.colorado.edu',
+        linkUrl: url || 'https://phet.colorado.edu',
+        tail: '). Runs 100% offline once downloaded.'
+      };
+    }
+    if (plat.includes('openstax')) {
+      return {
+        badge: 'CC BY 4.0',
+        text: 'Access for free at ',
+        linkText: 'openstax.org',
+        linkUrl: url || 'https://openstax.org',
+        tail: ' — Peer-reviewed open textbook from Rice University.'
+      };
+    }
+    if (plat.includes('coerll')) {
+      return {
+        badge: 'CC BY 4.0',
+        text: 'Deutsch im Blick open German course by COERLL, University of Texas at Austin (',
+        linkText: 'coerll.utexas.edu/dib',
+        linkUrl: url || 'https://coerll.utexas.edu/dib/',
+        tail: ').'
+      };
+    }
+    if (lic === 'CC-BY-NC-SA-4.0' || plat.includes('khan')) {
+      return {
+        badge: 'CC BY-NC-SA 4.0 (Non-Commercial)',
+        text: 'Note: All Khan Academy content is available for free at ',
+        linkText: 'www.khanacademy.org',
+        linkUrl: 'https://www.khanacademy.org',
+        tail: '. Independent open player — not affiliated with or endorsed by Khan Academy.'
+      };
+    }
+    return null;
+  });
+
+  const courseHasOutlineLessons = $derived.by(() => {
+    if (!selectedCourse || !Array.isArray(selectedCourse.modules)) return false;
+    const prefixRe = /^(kolibri|ia|peertube|phet|pdf|dib_kap):/i;
+    for (const m of selectedCourse.modules) {
+      for (const l of activeLessonsOf(m)) {
+        if (Array.isArray(l.assets) && l.assets.some((a) => a && prefixRe.test(String(a.sourcePlatform || '')))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+
+  const hasUrgentCourseSuggestion = $derived(
+    courseSuggestions.some((s) => s.reasonKind === 'struggle_support' || s.reasonKind === 'course_ending')
+  );
+
+  function outlineAssetExpectedFile(asset) {
+    const kind = (asset && (asset.assetType || asset.type)) || '';
+    if (kind === 'simulation') return 'simulation.html';
+    if (kind === 'pdf') return 'document.pdf';
+    return 'video.mp4';
+  }
+
+  async function refreshShelfSuggestions() {
+    if (courses.length === 0 && !hasAnyDecks) {
+      shelfSuggestions = [];
+      return;
+    }
+    const list = await getComplementaryCourseSuggestions({
+      udcCode: activeWingCode || null,
+      limit: 3
+    }).catch(() => []);
+    shelfSuggestions = Array.isArray(list) ? list : [];
+  }
+
+  async function refreshCourseSuggestions(courseId) {
+    if (!courseId) {
+      courseSuggestions = [];
+      return;
+    }
+    const list = await getComplementaryCourseSuggestions({
+      focusCourseId: courseId,
+      limit: 3
+    }).catch(() => []);
+    courseSuggestions = Array.isArray(list) ? list : [];
+  }
+
+  async function refreshCourseDownloads() {
+    const prevRunningForSelected =
+      selectedCourse && courseDownloadsById[selectedCourse.id]?.state === 'running';
+    const list = await getCourseDownloadProgress(null).catch(() => []);
+    const map = {};
+    if (Array.isArray(list)) {
+      for (const p of list) map[p.courseId] = p;
+    }
+    courseDownloadsById = map;
+    if (
+      prevRunningForSelected &&
+      selectedCourse &&
+      map[selectedCourse.id] &&
+      map[selectedCourse.id].state !== 'running'
+    ) {
+      const targetId = selectedCourse.id;
+      // Silently refresh metadata only — never interrupt active <video> playback!
+      const refreshed = await getCourse(targetId).catch(() => null);
+      if (refreshed && selectedCourse && selectedCourse.id === targetId) {
+        selectedCourse = refreshed;
+      }
+    }
+  }
+
+  $effect(() => {
+    const anyRunning = Object.values(courseDownloadsById).some((p) => p && p.state === 'running');
+    if (!anyRunning) return;
+    const timer = setInterval(() => {
+      refreshCourseDownloads();
+    }, 1500);
+    return () => clearInterval(timer);
+  });
+
+  async function handleShelveSuggestedCourse(sug, mode = 'one_ahead') {
+    if (!sug || !sug.frameworkId || shelvingSuggestionId) return;
+    shelvingSuggestionId = sug.frameworkId;
+    sugBanner = '';
+    try {
+      const manifest = await installCurriculumOutline(sug.frameworkId, null, mode);
+      if (manifest) {
+        shelvedSuggestionIds = { ...shelvedSuggestionIds, [sug.frameworkId]: manifest.id };
+        if (mode === 'full_course') {
+          sugBanner = `Added "${manifest.title}" and started downloading all ${sug.topicCount} lessons offline in the background.`;
+          await refreshCourseDownloads();
+        } else {
+          sugBanner = `Added "${manifest.title}" in 1-Lesson-Ahead mode — Lesson 1 is downloading quietly offline.`;
+          getAppConfig().then((c) => c && onConfigUpdated(c)).catch(() => {});
+        }
+        onRefresh();
+      }
+    } catch (err) {
+      sugBanner = `Could not add "${sug.title}": ${err}`;
+    } finally {
+      shelvingSuggestionId = '';
+    }
+  }
+
+  async function handleStartFullCourseDownload(courseId) {
+    if (!courseId) return;
+    sugBanner = '';
+    hydrationError = '';
+    try {
+      await startFullCourseDownload(courseId);
+      await refreshCourseDownloads();
+    } catch (err) {
+      hydrationError = String(err || 'Could not start full-course download.');
+      sugBanner = hydrationError;
+    }
+  }
+
+  async function handleCancelFullCourseDownload(courseId) {
+    if (!courseId) return;
+    await cancelCourseDownload(courseId).catch(() => {});
+    await refreshCourseDownloads();
+  }
+
+  async function handlePlacementApplied(report) {
+    placementTarget = null;
+    if (report && report.message) {
+      statusBanner = report.message;
+      sugBanner = report.message;
+    }
+    getAppConfig().then((c) => c && onConfigUpdated(c)).catch(() => {});
+    onRefresh();
+    if (report && report.recommendedStart) {
+      const rs = report.recommendedStart;
+      await openCourse(rs.courseId, rs.moduleId, rs.lessonId);
+    } else if (selectedCourse) {
+      await openCourse(selectedCourse.id, activeMod?.id || null, activeLesson?.id || null);
+    }
+  }
+
+  async function togglePrefetchNextLesson(checked) {
+    const updated = await updateUserPreferences({ prefetchNextLesson: Boolean(checked) }).catch(() => null);
+    if (updated) onConfigUpdated(updated);
+    if (checked) {
+      maybePrefetchOneLessonAhead();
+    } else {
+      prefetchingNextTitle = '';
+      prefetchedNextReadyTitle = '';
+    }
+  }
+
+  async function maybePrefetchOneLessonAhead() {
+    if (!config || !config.prefetchNextLesson) return;
+    if (!selectedCourse || currentFlatIndex < 0 || hydratingLessonMedia || prefetchingNextTitle) return;
+    const nextItem = flatLessons[currentFlatIndex + 1];
+    if (!nextItem || !nextItem.mod || !nextItem.lesson) return;
+    const outlineAsset = (nextItem.lesson.assets || []).find((a) => a && a.status === 'outline');
+    if (!outlineAsset) return;
+
+    const targetCourseId = selectedCourse.id;
+    const targetModId = nextItem.mod.id;
+    const targetLessonId = nextItem.lesson.id;
+    const targetTitle = nextItem.lesson.title;
+    const key = `${targetCourseId}/${targetModId}/${targetLessonId}`;
+    if (attemptedPrefetchKeys.has(key)) return;
+
+    // Skip if already present on disk.
+    const expectedFile = outlineAssetExpectedFile(outlineAsset);
+    const existingAbs = await resolveAssetPath(targetCourseId, `${targetModId}/${targetLessonId}/${expectedFile}`).catch(() => '');
+    if (existingAbs) {
+      prefetchedNextReadyTitle = targetTitle;
+      attemptedPrefetchKeys.add(key);
+      return;
+    }
+
+    attemptedPrefetchKeys.add(key);
+    prefetchingNextTitle = targetTitle;
+    try {
+      const rep = await hydrateOutlineLessonMedia(targetCourseId, targetModId, targetLessonId);
+      if (rep && selectedCourse && selectedCourse.id === targetCourseId) {
+        // Silently refresh course metadata only — never interrupt active <video> playback!
+        const refreshed = await getCourse(targetCourseId).catch(() => null);
+        if (refreshed && selectedCourse && selectedCourse.id === targetCourseId) {
+          selectedCourse = refreshed;
+        }
+        prefetchedNextReadyTitle = targetTitle;
+      }
+    } catch (_) {
+      // Quiet best-effort prefetch: learner can still download manually on the next lesson.
+    } finally {
+      if (prefetchingNextTitle === targetTitle) prefetchingNextTitle = '';
+    }
+  }
+
+  $effect(() => {
+    courses.length;
+    activeWingCode;
+    hasAnyDecks;
+    if (!selectedCourse) {
+      refreshShelfSuggestions();
+    }
+  });
+
+  async function handleHydrateOutlineMedia() {
+    if (!selectedCourse || !activeMod || !activeLesson || hydratingLessonMedia) return;
+    hydratingLessonMedia = true;
+    hydrationError = '';
+    statusBanner = '';
+    try {
+      const rep = await hydrateOutlineLessonMedia(
+        selectedCourse.id,
+        activeMod.id,
+        activeLesson.id
+      );
+      if (rep) {
+        statusBanner = rep.message || 'Lesson media downloaded and ready offline.';
+        // Reload manifest & current lesson so the new video/captions mount immediately!
+        await openCourse(selectedCourse.id, activeMod.id, activeLesson.id);
+      }
+    } catch (err) {
+      hydrationError = String(err || 'Could not download lesson media right now.');
+    } finally {
+      hydratingLessonMedia = false;
+      maybePrefetchOneLessonAhead();
+    }
+  }
 
   const completedTokenSet = $derived(new Set(courseProgress.completedLessons || []));
 
@@ -441,6 +908,8 @@
 
     selectedCourse = manifest;
     courseProgress = prog;
+    refreshCourseSuggestions(courseId);
+    refreshCourseDownloads();
 
     // Jump straight to target lesson (from "Continue Learning") or first active lesson
     let chosenMod = null;
@@ -505,11 +974,17 @@
     renderedNotesHtml = '';
     lessonPdfs = [];
     lessonAudios = [];
+    audioCues = [];
+    activeAudioCueIdx = -1;
     openPdfUrl = '';
+    lessonSimulationHtml = '';
+    simulationOpen = true;
     lessonQuizzes = [];
     activeQuizIndex = 0;
     quizExpanded = true;
     statusBanner = '';
+    hydrationError = '';
+    hydratingLessonMedia = false;
     worksheetDrill = null;
     worksheetError = '';
     worksheetAnswers = {};
@@ -581,7 +1056,9 @@
       assets.find((a) => a.type === 'captions' && a.file);
     const capAbs = await resolveLessonFile(cap ? cap.file : '', [
       'video.vtt',
+      'audio.vtt',
       'captions.vtt',
+      'transcript.vtt',
       'subtitles.vtt'
     ]);
     if (capAbs) {
@@ -593,58 +1070,139 @@
       }
     }
 
-    // 2. PDF worksheets / slides (link every PDF; fall back to its source URL when not yet downloaded)
-    const pdfAssets = assets.filter(
-      (a) =>
-        (a.type === 'pdf' || (a.file && a.file.toLowerCase().endsWith('.pdf'))) &&
-        (a.file || a.externalUrl)
-    );
+    // 2. PDF worksheets / slides & archived audio files (Filesystem-as-Database discovery +
+    //    automatic magic-byte rescue for legacy `.pdf`-named audio downloads!)
+    const audioExtRe = /\.(mp3|m4a|wav|ogg|oga|flac|opus|aac|weba)$/i;
     const resolvedPdfs = [];
-    for (const p of pdfAssets) {
-      const abs = p.file ? await resolveLessonFile(p.file, []) : '';
-      if (abs) {
-        const cleanHint = String(p.file).replace(/^\/+/, '');
-        const relPath = cleanHint.includes('/')
-          ? cleanHint
-          : normalizeRelativeFromLesson(base, cleanHint);
-        resolvedPdfs.push({
-          title: p.file.split('/').pop() || 'Worksheet.pdf',
-          url: toMediaUrl(abs),
-          relativePath: relPath,
-          externalUrl: p.externalUrl || ''
-        });
-      } else if (p.externalUrl) {
-        resolvedPdfs.push({
-          title: (p.file ? p.file.split('/').pop() : '') || 'Worksheet.pdf',
-          url: '',
-          externalUrl: p.externalUrl
-        });
+    const resolvedAudios = [];
+
+    const discoveredMedia = await getLessonMediaAssets(courseId, mod.id, lesson.id).catch(() => []);
+    if (Array.isArray(discoveredMedia) && discoveredMedia.length > 0) {
+      for (const item of discoveredMedia) {
+        if (!item) continue;
+        if (item.kind === 'audio') {
+          let srcUrl = '';
+          if (item.misnamedAudioMime && item.courseRelativePath) {
+            srcUrl = await readBinaryAssetDataUrl(
+              courseId,
+              item.courseRelativePath,
+              item.misnamedAudioMime
+            ).catch(() => '');
+          }
+          if (!srcUrl && item.absolutePath) {
+            srcUrl = toMediaUrl(item.absolutePath);
+          }
+          if (srcUrl) {
+            resolvedAudios.push({
+              title: item.title || item.relativeFile.split('/').pop() || 'Audio',
+              url: srcUrl,
+              relativePath: item.courseRelativePath || '',
+              lessonRelativeFile: item.relativeFile || ''
+            });
+          }
+        } else if (item.kind === 'pdf') {
+          if (item.absolutePath) {
+            resolvedPdfs.push({
+              title: item.title || item.relativeFile.split('/').pop() || 'Worksheet.pdf',
+              url: toMediaUrl(item.absolutePath),
+              relativePath: item.courseRelativePath || '',
+              externalUrl: item.externalUrl || ''
+            });
+          } else if (item.externalUrl) {
+            resolvedPdfs.push({
+              title: item.title || 'Worksheet.pdf',
+              url: '',
+              externalUrl: item.externalUrl
+            });
+          }
+        }
+      }
+    } else {
+      // Fallback for web preview mode (when Tauri IPC is unavailable)
+      const pdfAssets = assets.filter(
+        (a) =>
+          (a.type === 'pdf' || (a.file && a.file.toLowerCase().endsWith('.pdf'))) &&
+          (a.file || a.externalUrl)
+      );
+      for (const p of pdfAssets) {
+        const abs = p.file ? await resolveLessonFile(p.file, []) : '';
+        if (abs) {
+          const cleanHint = String(p.file).replace(/^\/+/, '');
+          const relPath = cleanHint.includes('/')
+            ? cleanHint
+            : normalizeRelativeFromLesson(base, cleanHint);
+          resolvedPdfs.push({
+            title: p.file.split('/').pop() || 'Worksheet.pdf',
+            url: toMediaUrl(abs),
+            relativePath: relPath,
+            externalUrl: p.externalUrl || ''
+          });
+        } else if (p.externalUrl) {
+          resolvedPdfs.push({
+            title: (p.file ? p.file.split('/').pop() : '') || 'Worksheet.pdf',
+            url: '',
+            externalUrl: p.externalUrl
+          });
+        }
+      }
+
+      const audioAssets = assets.filter(
+        (a) => (a.type === 'audio' || audioExtRe.test(a.file || '')) && a.file
+      );
+      for (const a of audioAssets) {
+        const res = await resolveLessonFileWithRel(a.file, []);
+        if (res.abs) {
+          resolvedAudios.push({
+            title: a.file.split('/').pop() || 'Audio',
+            url: toMediaUrl(res.abs),
+            relativePath: res.rel,
+            lessonRelativeFile: a.file
+          });
+        }
+      }
+      if (resolvedAudios.length === 0) {
+        const fallbackAudio = await resolveLessonFileWithRel('', [
+          'audio.mp3',
+          'audio.m4a',
+          'audio.ogg',
+          'audio.wav',
+          'audio.opus',
+          'lesson.mp3',
+          'podcast.mp3'
+        ]);
+        if (fallbackAudio.abs) {
+          resolvedAudios.push({
+            title: fallbackAudio.rel.split('/').pop() || 'Audio',
+            url: toMediaUrl(fallbackAudio.abs),
+            relativePath: fallbackAudio.rel,
+            lessonRelativeFile: fallbackAudio.rel.split('/').pop() || ''
+          });
+        }
       }
     }
     lessonPdfs = resolvedPdfs;
-
-    // Archived audio files (podcasts, listen-along audio) rendered with an inline player
-    const audioAssets = assets.filter((a) => a.type === 'audio' && a.file);
-    const resolvedAudios = [];
-    for (const a of audioAssets) {
-      const abs = await resolveLessonFile(a.file, []);
-      if (abs) {
-        resolvedAudios.push({
-          title: a.file.split('/').pop() || 'Audio',
-          url: toMediaUrl(abs)
-        });
-      }
-    }
     lessonAudios = resolvedAudios;
 
-    // 3. Discover ALL quizzes on disk (even if course.json status was stale) + lesson notes
-    const [notesText, quizzes] = await Promise.all([
+    // Load clickable `.vtt` transcript cues for standalone audio lessons.
+    if (!videoUrl && resolvedAudios.length > 0 && captionUrl) {
+      fetch(captionUrl)
+        .then((r) => (r.ok ? r.text() : ''))
+        .then((raw) => {
+          if (raw) audioCues = parseInlineVttCues(raw);
+        })
+        .catch(() => {});
+    }
+
+    // 3. Discover ALL quizzes on disk (even if course.json status was stale), lesson notes, and offline simulation HTML
+    const [notesText, quizzes, simHtml] = await Promise.all([
       getLessonMarkdown(courseId, mod.id, lesson.id).catch(() => ''),
-      getLessonQuizzes(courseId, mod.id, lesson.id).catch(() => [])
+      getLessonQuizzes(courseId, mod.id, lesson.id).catch(() => []),
+      getLessonSimulationHtml(courseId, mod.id, lesson.id).catch(() => null)
     ]);
 
     lessonQuizzes = quizzes || [];
     lessonNotes = notesText || '';
+    lessonSimulationHtml = simHtml || '';
 
     // 4. Resolve local images referenced inside `lesson.md` & render clickable Markdown
     const relImgs = extractRelativeImagePaths(lessonNotes);
@@ -667,6 +1225,10 @@
       imageMap,
       archivedExternalUrls
     });
+
+    if (!activeOutlineMediaAsset) {
+      maybePrefetchOneLessonAhead();
+    }
   }
 
   /** Restore saved playback position & preferred playback speed once video metadata loads. */
@@ -747,7 +1309,99 @@
     }
   }
 
+  function parseVttTimeSec(raw) {
+    const token = String(raw || '').trim().split(/\s+/)[0].replace(',', '.');
+    const parts = token.split(':').map(Number);
+    if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    return null;
+  }
+
+  function parseInlineVttCues(raw) {
+    const lines = String(raw || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+    const cues = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      const arrow = line.indexOf('-->');
+      if (arrow === -1) continue;
+      const start = parseVttTimeSec(line.slice(0, arrow));
+      const end = parseVttTimeSec(line.slice(arrow + 3));
+      const textParts = [];
+      while (i + 1 < lines.length && lines[i + 1].trim() !== '') {
+        i++;
+        textParts.push(lines[i].replace(/<[^>]+>/g, '').trim());
+      }
+      const text = textParts.join(' ').trim();
+      if (start !== null && end !== null && text) {
+        cues.push({ start, end, text });
+      }
+    }
+    return cues;
+  }
+
+  function handleAudioMetadata() {
+    if (!audioEl || !activeMod || !activeLesson || videoUrl) return;
+    audioEl.playbackRate = playbackRate;
+    const lessonKey = `${activeMod.id}/${activeLesson.id}`;
+    const savedPos = (courseProgress.videoPositions && courseProgress.videoPositions[lessonKey]) || 0;
+    const duration = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
+    if (pendingJumpSec !== null) {
+      const target = Math.max(0, pendingJumpSec);
+      pendingJumpSec = null;
+      audioEl.currentTime = duration > 0 ? Math.min(duration, target) : target;
+      lastSavedSecond = target;
+      resumeHint = `Jumped to ${formatSeconds(target)}`;
+    } else if (savedPos > 5 && (duration === 0 || savedPos < duration - 5)) {
+      audioEl.currentTime = savedPos;
+      lastSavedSecond = savedPos;
+      resumeHint = `Resumed at ${formatSeconds(savedPos)}`;
+    }
+  }
+
+  function handleAudioTimeUpdate() {
+    if (!audioEl || videoUrl) return;
+    const t = audioEl.currentTime || 0;
+    if (audioCues.length > 0) {
+      const idx = audioCues.findIndex((c) => t >= c.start && t <= c.end + 0.25);
+      if (idx !== activeAudioCueIdx) activeAudioCueIdx = idx;
+    }
+    const nowSec = Math.floor(t);
+    if (nowSec > 5 && Math.abs(nowSec - lastSavedSecond) >= 15) {
+      saveMediaPosition(nowSec, false, 'audio');
+    }
+  }
+
+  async function handleAudioEnded(audio) {
+    if (!selectedCourse || !activeMod || !activeLesson) return;
+    const duration = audioEl && Number.isFinite(audioEl.duration) ? Math.floor(audioEl.duration) : 0;
+    if (duration > 0 && !videoUrl) {
+      await saveMediaPosition(duration, true, 'audio');
+    }
+    if (audio && audio.relativePath) {
+      recordWatchedVideoSeed({
+        courseId: selectedCourse.id,
+        courseTitle: selectedCourse.title,
+        relativeVideoPath: audio.relativePath,
+        lessonTitle: activeLesson.title
+      }).catch(() => {});
+    }
+    if (!videoUrl && !isLessonCompleted(activeMod, activeLesson)) {
+      await markLessonComplete(true);
+    }
+  }
+
+  function seekAudioCue(sec) {
+    if (!audioEl) return;
+    audioEl.currentTime = Math.max(0, sec);
+    audioEl.play().catch(() => {});
+  }
+
   async function saveVideoPosition(positionSec, force = false) {
+    return saveMediaPosition(positionSec, force, 'video');
+  }
+
+  async function saveMediaPosition(positionSec, force = false, mediaModality = 'video') {
     if (!selectedCourse || !activeMod || !activeLesson) return;
     if (!force && Math.abs(positionSec - lastSavedSecond) < 10) return;
 
@@ -764,15 +1418,16 @@
       }
     };
 
-    const duration = videoEl && Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+    const el = mediaModality === 'audio' ? audioEl : videoEl;
+    const duration = el && Number.isFinite(el.duration) ? el.duration : 0;
     const progress = duration > 0 ? Math.min(1, Number((positionSec / duration).toFixed(3))) : null;
 
     await recordEvent({
       id: '',
       timestamp: '',
       client: 'anamnesis-desktop',
-      verb: 'watched',
-      modality: 'video',
+      verb: mediaModality === 'audio' ? 'listened' : 'watched',
+      modality: mediaModality,
       target: {
         courseId: selectedCourse.id,
         lessonId: lessonKey,
@@ -812,27 +1467,31 @@
     if (videoEl) {
       videoEl.playbackRate = rate;
     }
+    if (audioEl) {
+      audioEl.playbackRate = rate;
+    }
     const updated = await updateUserPreferences({ playbackRate: rate }).catch(() => null);
     if (updated) onConfigUpdated(updated);
   }
 
-  /** Keyboard shortcuts while watching a lesson (Space play/pause, ←/→ seek ±10s). */
+  /** Keyboard shortcuts while watching or listening to a lesson (Space play/pause, ←/→ seek ±10s). */
   function handleKeydown(event) {
-    if (!selectedCourse || !videoEl) return;
+    const mediaEl = videoEl || audioEl;
+    if (!selectedCourse || !mediaEl) return;
     const tag = (event.target && event.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
 
     if (event.code === 'Space') {
       event.preventDefault();
-      if (videoEl.paused) videoEl.play().catch(() => {});
-      else videoEl.pause();
+      if (mediaEl.paused) mediaEl.play().catch(() => {});
+      else mediaEl.pause();
     } else if (event.code === 'ArrowLeft') {
       event.preventDefault();
-      videoEl.currentTime = Math.max(0, (videoEl.currentTime || 0) - 10);
+      mediaEl.currentTime = Math.max(0, (mediaEl.currentTime || 0) - 10);
     } else if (event.code === 'ArrowRight') {
       event.preventDefault();
-      const maxT = Number.isFinite(videoEl.duration) ? videoEl.duration : Infinity;
-      videoEl.currentTime = Math.min(maxT, (videoEl.currentTime || 0) + 10);
+      const maxT = Number.isFinite(mediaEl.duration) ? mediaEl.duration : Infinity;
+      mediaEl.currentTime = Math.min(maxT, (mediaEl.currentTime || 0) + 10);
     }
   }
 
@@ -900,8 +1559,52 @@
       const rawHref = (assetBtn.getAttribute('data-asset-href') || '').trim();
       const base = `${activeMod.id}/${activeLesson.id}`;
       const courseRel = normalizeRelativeFromLesson(base, rawHref);
+      const lowerCourseRel = courseRel.toLowerCase();
+      const lowerRaw = rawHref.replace(/^\.\//, '').toLowerCase();
+
+      // Match audio player track first (also catches legacy misnamed `.pdf` files detected as audio!)
+      const audioIdx = lessonAudios.findIndex((a) => {
+        const rel = String(a.relativePath || '').toLowerCase();
+        const lRel = String(a.lessonRelativeFile || '').toLowerCase();
+        const titleLower = String(a.title || '').toLowerCase();
+        return (
+          (rel && rel === lowerCourseRel) ||
+          (lRel && lRel === lowerRaw) ||
+          (titleLower && lowerRaw.endsWith('/' + titleLower)) ||
+          (titleLower && lowerRaw === titleLower)
+        );
+      });
+      if (audioIdx >= 0) {
+        requestAnimationFrame(() => {
+          const targetEl = document.querySelector(`audio[data-audio-idx="${audioIdx}"]`);
+          if (targetEl) {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            targetEl.play().catch(() => {});
+          }
+        });
+        return;
+      }
+
       const abs = await resolveAssetPath(selectedCourse.id, courseRel).catch(() => '');
-      if (abs && rawHref.toLowerCase().endsWith('.pdf')) {
+      if (abs && /\.(mp3|m4a|wav|ogg|oga|flac|opus|aac|weba)(\?|$|#)/i.test(rawHref)) {
+        const nextIdx = lessonAudios.length;
+        lessonAudios = [
+          ...lessonAudios,
+          {
+            title: rawHref.split('/').pop() || 'Audio',
+            url: toMediaUrl(abs),
+            relativePath: courseRel,
+            lessonRelativeFile: rawHref.replace(/^\.\//, '')
+          }
+        ];
+        requestAnimationFrame(() => {
+          const targetEl = document.querySelector(`audio[data-audio-idx="${nextIdx}"]`);
+          if (targetEl) {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            targetEl.play().catch(() => {});
+          }
+        });
+      } else if (abs && rawHref.toLowerCase().endsWith('.pdf')) {
         openPdfUrl = toMediaUrl(abs);
       } else if (abs) {
         statusBanner = `Local attachment resolved: ${abs}`;
@@ -956,6 +1659,41 @@
   function courseCompletedCount(courseId) {
     return (streak.completedLessonsByCourse && streak.completedLessonsByCourse[courseId]) || 0;
   }
+
+  function openCoursesShelfFromAtlas() {
+    showSubjectExplorer = false;
+    if (activeWingCode && filteredCourses.length === 0) {
+      activeWingCode = '';
+    }
+    libraryViewMode = 'list';
+  }
+
+  async function runLocalCourseImport(mode) {
+    if (localImportBusy) return;
+    localImportBusy = true;
+    localImportError = '';
+    localImportStatus = '';
+    try {
+      const titleArg = localImportTitle.trim() || null;
+      const udcArg = localImportUdc.trim() || null;
+      const rep =
+        mode === 'pdf'
+          ? await pickAndImportLocalCoursePdf(titleArg, udcArg)
+          : await pickAndImportLocalCourseFolder(titleArg, udcArg);
+      if (!rep) {
+        localImportBusy = false;
+        return;
+      }
+      localImportStatus = `Imported "${rep.title}" (${rep.lessonsCount} lesson${rep.lessonsCount === 1 ? '' : 's'}, UDC ${rep.udcCode}). Assessing automatically in the background…`;
+      localImportTitle = '';
+      localImportUdc = '';
+      onRefresh();
+    } catch (err) {
+      localImportError = String(err || 'Could not import local course.');
+    } finally {
+      localImportBusy = false;
+    }
+  }
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
@@ -964,37 +1702,146 @@
   <div class="library-header">
     <div>
       <h2>The Library of Loci</h2>
-      <p class="muted">
-        Your offline courses, mapped across the open UDC branches of your World of <em>Loci</em>.
-      </p>
     </div>
     <div style="display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center;">
+      <div class="seg-group" role="tablist" aria-label="Atlas view">
+        <button
+          type="button"
+          class={libraryViewMode === 'atlas' ? 'small' : 'secondary small'}
+          onclick={() => (libraryViewMode = 'atlas')}
+        >
+          🗺️ Map
+        </button>
+        <button
+          type="button"
+          class={libraryViewMode === 'journey' ? 'small' : 'secondary small'}
+          onclick={() => (libraryViewMode = 'journey')}
+        >
+          🧭 Path
+        </button>
+        <button
+          type="button"
+          class={libraryViewMode === 'list' ? 'small' : 'secondary small'}
+          onclick={() => (libraryViewMode = 'list')}
+        >
+          📚 Shelves
+        </button>
+      </div>
+      <div class="tools-menu-wrap">
+        <button
+          type="button"
+          class={showLibraryToolsMenu || activeWingCode || libraryViewMode === 'insights' ? 'small' : 'secondary small'}
+          onclick={() => (showLibraryToolsMenu = !showLibraryToolsMenu)}
+          title="Library tools: filter wings, import files, and insights"
+        >
+          ⋯ {activeWingCode ? `UDC ${activeWingCode}` : libraryViewMode === 'insights' ? 'Insights' : 'Tools'}
+        </button>
+        {#if showLibraryToolsMenu}
+          <div class="tools-popover card">
+            <button
+              type="button"
+              class="tools-item"
+              onclick={() => {
+                showLibraryToolsMenu = false;
+                showWingsDrawer = !showWingsDrawer;
+              }}
+            >
+              🏷 {showWingsDrawer ? 'Hide UDC Wings' : 'Filter by UDC Wing'}
+            </button>
+            <button
+              type="button"
+              class="tools-item"
+              onclick={() => {
+                showLibraryToolsMenu = false;
+                showLocalImportModal = true;
+                localImportError = '';
+                localImportStatus = '';
+              }}
+            >
+              📥 Import Local Folder / PDF
+            </button>
+            <button
+              type="button"
+              class="tools-item"
+              onclick={() => {
+                showLibraryToolsMenu = false;
+                libraryViewMode = libraryViewMode === 'insights' ? 'atlas' : 'insights';
+              }}
+            >
+              ◈ {libraryViewMode === 'insights' ? 'Back to Concept Map' : 'Library Insights'}
+            </button>
+            {#if courses.length > 0}
+              <button
+                type="button"
+                class="tools-item"
+                onclick={() => {
+                  showLibraryToolsMenu = false;
+                  const udc = activeWingCode || orderedCourses[0]?.classification?.code || null;
+                  placementTarget = { courseId: null, udcCode: udc };
+                }}
+              >
+                🎯 Subject Placement Test
+              </button>
+            {/if}
+          </div>
+        {/if}
+      </div>
       <button
         type="button"
-        class={libraryViewMode === 'atlas' ? 'small' : 'secondary small'}
-        onclick={() => (libraryViewMode = 'atlas')}
+        class={showSubjectExplorer ? 'secondary small' : 'small'}
+        onclick={() => {
+          showLibraryToolsMenu = false;
+          showSubjectExplorer = !showSubjectExplorer;
+        }}
       >
-        ✦ Atlas Map
+        {showSubjectExplorer ? '✕ Close' : '+ Add / Import'}
       </button>
-      <button
-        type="button"
-        class={libraryViewMode === 'list' ? 'small' : 'secondary small'}
-        onclick={() => (libraryViewMode = 'list')}
-      >
-        ☰ Shelf List
-      </button>
-      <button
-        type="button"
-        class={libraryViewMode === 'insights' ? 'small' : 'secondary small'}
-        onclick={() => (libraryViewMode = 'insights')}
-      >
-        ◈ Library Insights
-      </button>
-      <button class="secondary small" onclick={onRefresh}>Refresh Shelves</button>
     </div>
   </div>
 
-  <!-- One-click Continue Learning banner -->
+  {#if showLocalImportModal}
+    <div class="card" style="display:flex;flex-direction:column;gap:0.65rem;border-color:var(--border-glow);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+        <div>
+          <strong>Import Local Lectures, Notes, or PDF Textbook</strong>
+          <div class="muted" style="font-size:0.84rem;">
+            Pick any folder of videos/audio/PDFs/Markdown/captions (or a single PDF book). Anamnesis automatically indexes and places it into your map &amp; study flow.
+          </div>
+        </div>
+        <button type="button" class="secondary small" onclick={() => (showLocalImportModal = false)}>Close</button>
+      </div>
+      <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+        <input
+          type="text"
+          bind:value={localImportTitle}
+          placeholder="Optional title (auto-detected from folder/file name)"
+          style="flex:1;min-width:220px;"
+        />
+        <input
+          type="text"
+          bind:value={localImportUdc}
+          placeholder="Optional UDC code (e.g. 53, 781, 811.112.2)"
+          style="width:220px;"
+        />
+      </div>
+      <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+        <button type="button" class="small" disabled={localImportBusy} onclick={() => runLocalCourseImport('folder')}>
+          {localImportBusy ? 'Importing…' : '📁 Import Lecture Folder'}
+        </button>
+        <button type="button" class="secondary small" disabled={localImportBusy} onclick={() => runLocalCourseImport('pdf')}>
+          {localImportBusy ? 'Importing…' : '📄 Import PDF Textbook'}
+        </button>
+      </div>
+      {#if localImportStatus}
+        <div class="badge ok" style="align-self:flex-start;">{localImportStatus}</div>
+      {/if}
+      {#if localImportError}
+        <div class="muted" style="color:#ff7b9f;font-size:0.84rem;">{localImportError}</div>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Sleek Single-Row Trailhead Resume Strip -->
   {#if config && config.lastOpened && courses.some((c) => c.id === config.lastOpened.courseId)}
     <div class="card resume-card">
       <div>
@@ -1002,65 +1849,115 @@
         <strong>{config.lastOpened.courseTitle}</strong>
         <span class="muted"> · {config.lastOpened.lessonTitle}</span>
       </div>
-      <button
-        onclick={() =>
-          openCourse(
-            config.lastOpened.courseId,
-            config.lastOpened.moduleId,
-            config.lastOpened.lessonId
-          )}
-      >
-        Resume Lesson →
-      </button>
+      <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+        {#if onStartExpedition}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={() => onStartExpedition({ courseId: config.lastOpened.courseId })}
+          >
+            ⚡ Quick Practice
+          </button>
+        {/if}
+        <button
+          onclick={() =>
+            openCourse(
+              config.lastOpened.courseId,
+              config.lastOpened.moduleId,
+              config.lastOpened.lessonId
+            )}
+        >
+          Resume Lesson →
+        </button>
+      </div>
     </div>
-  {/if}
-
-  {#if companion}
+  {:else if companion}
     <div class="card companion-strip">
-      <strong>{companion.name}</strong> ({companion.role}):
+      <strong>{companion.name}</strong>
       <span class="muted">"{companion.greeting || 'Ready to learn something new today?'}"</span>
     </div>
   {/if}
 
-  {#if courses.length === 0}
-    <div class="card">
-      <h3>The Library shelves are empty</h3>
-      <p class="muted">
-        Download any Thinkific lesson or course with the Firefox extension, or point Anamnesis to your
-        existing archive folder in the <strong>Friends &amp; Sync</strong> tab.
-      </p>
-    </div>
+  {#if (courses.length === 0 && !hasAnyDecks) || showSubjectExplorer}
+    <UdcSubjectOnboarding
+      onImported={async () => {
+        hasAnyDecks = true;
+        await refreshDeckPresence();
+        onRefresh();
+      }}
+      onOpenLocalImport={() => {
+        showSubjectExplorer = false;
+        showLocalImportModal = true;
+        localImportError = '';
+        localImportStatus = '';
+      }}
+      onOpenMap={() => {
+        showSubjectExplorer = false;
+        libraryViewMode = 'atlas';
+      }}
+      onStartExpedition={onStartExpedition
+        ? (opts) => {
+            showSubjectExplorer = false;
+            onStartExpedition(opts);
+          }
+        : null}
+      onStartArcade={onStartArcade
+        ? (opts) => {
+            showSubjectExplorer = false;
+            onStartArcade(opts);
+          }
+        : null}
+      onClose={courses.length > 0 || hasAnyDecks ? () => (showSubjectExplorer = false) : null}
+    />
+  {:else if courses.length === 0 && hasAnyDecks && libraryViewMode === 'atlas'}
+    <LociAtlas2D
+      courses={orderedCourses}
+      {udcWings}
+      {activeWingCode}
+      {streak}
+      onSelectWing={(code) => (activeWingCode = code)}
+      onBrowseCourses={openCoursesShelfFromAtlas}
+      onOpenCourse={(id, modId, lesId) => openCourse(id, modId, lesId)}
+      {onStartExpedition}
+      {onStartArcade}
+      onExploreNewSubject={() => (showSubjectExplorer = true)}
+    />
   {:else}
-    <!-- Open UDC (Universal Decimal Classification) Library Wing Shelf Bar -->
-    <div class="card udc-shelf-bar">
-      <div class="udc-shelf-head">
-        <strong>Library Wings (Open UDC)</strong>
-        <span class="muted udc-note">
-          Organized with the open Universal Decimal Classification (CC BY-SA) — infinite decimal branches for your map of <em>Loci</em>.
-        </span>
-      </div>
-      <div class="udc-wings-row">
-        <button
-          class="wing-chip"
-          class:active={activeWingCode === ''}
-          onclick={() => (activeWingCode = '')}
-        >
-          All ({courses.length})
-        </button>
-        {#each udcWings as w}
-          {@const count = courses.filter((c) => c.classification && String(c.classification.code || '').startsWith(w.code)).length}
+    <!-- Collapsible Open UDC Library Wing Drawer (clean default screen, 1 click away) -->
+    {#if showWingsDrawer || activeWingCode || editingUdcCourse}
+      <div class="card udc-shelf-bar">
+        <div class="udc-shelf-head">
+          <strong>Library Wings (Open UDC)</strong>
+          <div style="display:flex;gap:0.4rem;align-items:center;">
+            <button type="button" class="secondary small" onclick={onRefresh}>↻ Refresh Shelves</button>
+            {#if !editingUdcCourse}
+              <button type="button" class="secondary small" onclick={() => (showWingsDrawer = false)}>Hide</button>
+            {/if}
+          </div>
+        </div>
+        <div class="udc-wings-row">
           <button
             class="wing-chip"
-            class:active={activeWingCode === w.code}
-            class:dim={count === 0}
-            onclick={() => (activeWingCode = activeWingCode === w.code ? '' : w.code)}
-            title={`UDC Wing ${w.code}: ${w.label}`}
+            class:active={activeWingCode === ''}
+            onclick={() => (activeWingCode = '')}
           >
-            {w.code} · {w.label.split(',')[0]}{count > 0 ? ` (${count})` : ''}
+            All ({courses.length})
           </button>
-        {/each}
+          {#each udcWings as w}
+            {@const count = courses.filter((c) => c.classification && String(c.classification.code || '').startsWith(w.code)).length}
+            <button
+              class="wing-chip"
+              class:active={activeWingCode === w.code}
+              class:dim={count === 0}
+              onclick={() => (activeWingCode = activeWingCode === w.code ? '' : w.code)}
+              title={`UDC Wing ${w.code}: ${w.label}`}
+            >
+              {w.code} · {w.label.split(',')[0]}{count > 0 ? ` (${count})` : ''}
+            </button>
+          {/each}
+        </div>
       </div>
-    </div>
+    {/if}
 
     <!-- Inline UDC Shelf Picker when re-shelving a course -->
     {#if editingUdcCourse}
@@ -1113,73 +2010,174 @@
         refreshing={analysisRefreshing}
         error={analysisError}
         onRefreshAnalysis={handleRefreshAnalysis}
+        onAnalysisUpdated={(updated) => {
+          if (updated) libraryAnalysis = updated;
+        }}
         onOpenLesson={(cId, mId, lId, jumpSec = null) => openCourse(cId, mId, lId, jumpSec)}
+      />
+    {:else if libraryViewMode === 'journey'}
+      <AdaptiveJourneyView
+        {activeWingCode}
+        onOpenLesson={(cId, mId, lId, jumpSec = null) => openCourse(cId, mId, lId, jumpSec)}
+        onSwitchToClassic={() => (libraryViewMode = 'list')}
+        onCourseShelved={() => onRefresh()}
+        onOpenPlacement={(udc) => (placementTarget = { courseId: null, udcCode: udc })}
       />
     {:else if libraryViewMode === 'atlas'}
       <LociAtlas2D
         courses={orderedCourses}
-        {filteredCourses}
         {udcWings}
         {activeWingCode}
         {streak}
-        lastOpened={config && config.lastOpened}
         onSelectWing={(code) => (activeWingCode = code)}
+        onBrowseCourses={openCoursesShelfFromAtlas}
         onOpenCourse={(id, modId, lesId) => openCourse(id, modId, lesId)}
-        onChangeUdc={(course, ev) => openUdcPicker(course, ev)}
+        {onStartExpedition}
+        {onStartArcade}
+        onExploreNewSubject={() => (showSubjectExplorer = true)}
+        onCourseShelved={() => onRefresh()}
+        onOpenPlacement={(udc) => (placementTarget = { courseId: null, udcCode: udc })}
       />
     {:else}
-      <div class="course-grid">
-        {#each filteredCourses as c}
-          {@const done = Math.min(c.lessonsCount, courseCompletedCount(c.id))}
-          {@const pct = c.lessonsCount > 0 ? Math.round((done / c.lessonsCount) * 100) : 0}
-          {@const ac = analysisByCourseId.get(c.id)}
-          <div class="course-card-wrap">
-            <button class="course-card" onclick={() => openCourse(c.id)}>
-              {#if c.logoPath}
-                <img class="course-logo" src={toMediaUrl(c.logoPath)} alt={c.title} />
-              {/if}
-              <div class="course-title">{c.title}</div>
-              <div class="muted">{c.modulesCount} modules · {c.lessonsCount} lessons</div>
-              {#if ac && (ac.isPrimer || ac.cefrLevel || ac.inferredLevel || (ac.seriesPosition && ac.seriesSize))}
-                <div class="udc-badge-row">
-                  {#if ac.isPrimer}
-                    <span class="badge ok">Primer · Start Here</span>
-                  {/if}
-                  {#if ac.cefrLevel}
-                    <span class="badge">{ac.cefrLevel}</span>
-                  {:else if ac.inferredLevel}
-                    <span class="badge">~{ac.inferredLevel}</span>
-                  {/if}
-                  {#if ac.seriesPosition && ac.seriesSize}
-                    <span class="badge">Step {ac.seriesPosition} of {ac.seriesSize}</span>
-                  {/if}
-                </div>
-              {/if}
-              {#if c.classification}
-                <div class="udc-badge-row">
-                  <span class="udc-badge">
-                    UDC {c.classification.code} · {c.classification.label}
-                  </span>
-                </div>
-              {/if}
-              <div class="progress-wrap">
-                <div class="progress-bar">
-                  <div class="progress-fill" style={`width:${pct}%`}></div>
-                </div>
-                <span class="progress-label">{done}/{c.lessonsCount} done ({pct}%)</span>
-              </div>
-            </button>
-            <button
-              type="button"
-              class="shelve-btn secondary small"
-              onclick={(e) => openUdcPicker(c, e)}
-              title="Assign or change this course's UDC Library call number"
-            >
-              {c.classification ? 'Change UDC' : '+ Assign UDC'}
-            </button>
+      {#if courses.length === 0}
+        <div class="card" style="text-align:center;padding:2rem 1.25rem;">
+          <h3 style="margin:0 0 0.4rem;">No individual courses shelved yet</h3>
+          <p class="muted" style="margin:0 0 1rem;max-width:48ch;margin-inline:auto;">
+            Courses archived from the browser extension appear here automatically. Your flashcard decks are ready on the map or in Practice.
+          </p>
+          <div style="display:flex;gap:0.5rem;justify-content:center;flex-wrap:wrap;">
+            <button type="button" class="secondary small" onclick={() => (libraryViewMode = 'atlas')}>← Back to Map</button>
+            <button type="button" class="secondary small" onclick={() => (showLocalImportModal = true)}>📥 Import Folder / PDF</button>
+            <button type="button" class="small" onclick={() => (showSubjectExplorer = true)}>+ Add Subject</button>
           </div>
-        {/each}
-      </div>
+        </div>
+      {:else}
+        <div class="course-grid">
+          {#each filteredCourses as c}
+            {@const done = Math.min(c.lessonsCount, courseCompletedCount(c.id))}
+            {@const pct = c.lessonsCount > 0 ? Math.round((done / c.lessonsCount) * 100) : 0}
+            {@const ac = analysisByCourseId.get(c.id)}
+            <div class="course-card-wrap">
+              <button class="course-card" onclick={() => openCourse(c.id)}>
+                {#if c.logoPath}
+                  <img class="course-logo" src={toMediaUrl(c.logoPath)} alt={c.title} />
+                {/if}
+                <div class="course-title">{c.title}</div>
+                <div class="muted">{c.modulesCount} modules · {c.lessonsCount} lessons</div>
+                {#if ac && (ac.isPrimer || ac.cefrLevel || ac.inferredLevel || (ac.seriesPosition && ac.seriesSize))}
+                  <div class="udc-badge-row">
+                    {#if ac.isPrimer}
+                      <span class="badge ok">Primer · Start Here</span>
+                    {/if}
+                    {#if ac.cefrLevel}
+                      <span class="badge">{ac.cefrLevel}</span>
+                    {:else if ac.inferredLevel}
+                      <span class="badge">~{ac.inferredLevel}</span>
+                    {/if}
+                    {#if ac.seriesPosition && ac.seriesSize}
+                      <span class="badge">Step {ac.seriesPosition} of {ac.seriesSize}</span>
+                    {/if}
+                  </div>
+                {/if}
+                {#if c.classification}
+                  <div class="udc-badge-row">
+                    <span class="udc-badge">
+                      UDC {c.classification.code} · {c.classification.label}
+                    </span>
+                  </div>
+                {/if}
+                <div class="progress-wrap">
+                  <div class="progress-bar">
+                    <div class="progress-fill" style={`width:${pct}%`}></div>
+                  </div>
+                  <span class="progress-label">{done}/{c.lessonsCount} done ({pct}%)</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                class="shelve-btn secondary small"
+                onclick={(e) => openUdcPicker(c, e)}
+                title="Assign or change this course's UDC Library call number"
+              >
+                {c.classification ? 'Change UDC' : '+ Assign UDC'}
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      {#if courses.length > 0 && shelfSuggestions.length > 0}
+        <section class="card" style="margin-top:1.1rem;">
+          <div class="udc-shelf-head" style="margin-bottom:0.55rem;">
+            <div>
+              <strong>🧭 Suggested Complementary Courses</strong>
+              <span class="muted" style="font-size:0.84rem;margin-left:0.4rem;">
+                Gap fills, extra support &amp; next paths · 0 MB upfront
+              </span>
+            </div>
+          </div>
+          {#if sugBanner}
+            <div class="status-ok" style="margin-bottom:0.55rem;">{sugBanner}</div>
+          {/if}
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0.75rem;">
+            {#each shelfSuggestions as sug (sug.frameworkId)}
+              {@const addedId = shelvedSuggestionIds[sug.frameworkId]}
+              <div style="border:1px solid var(--border);border-radius:10px;padding:0.75rem;display:flex;flex-direction:column;gap:0.35rem;background:rgba(255,255,255,0.02);">
+                <div style="display:flex;gap:0.35rem;flex-wrap:wrap;align-items:center;">
+                  <span class="badge" class:ok={sug.reasonKind === 'struggle_support' || sug.reasonKind === 'course_ending'}>{sug.reasonBadge}</span>
+                  <span class="badge">{sug.udcCode}</span>
+                  <span class="badge ok">{sug.license}</span>
+                </div>
+                <strong style="font-size:0.95rem;">{sug.title}</strong>
+                <div class="muted" style="font-size:0.8rem;">{sug.unitCount} units · {sug.topicCount} lessons</div>
+                <p class="muted" style="font-size:0.83rem;margin:0;flex:1;">{sug.reason}</p>
+                <div style="display:flex;flex-direction:column;gap:0.35rem;margin-top:0.25rem;">
+                  {#if courseDownloadsById[sug.frameworkId]?.state === 'running'}
+                    {@const dl = courseDownloadsById[sug.frameworkId]}
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem;">
+                      <span class="muted" style="font-size:0.78rem;">Downloading {dl.completedLessons}/{dl.totalLessons}…</span>
+                      <button type="button" class="secondary small" onclick={() => handleCancelFullCourseDownload(dl.courseId)}>✕ Stop</button>
+                    </div>
+                    <div style="height:5px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;">
+                      <div style={`height:100%;background:var(--cyan,#17e8e2);width:${dl.totalLessons > 0 ? Math.round((dl.completedLessons / dl.totalLessons) * 100) : 0}%`}></div>
+                    </div>
+                  {:else if addedId}
+                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                      <button type="button" class="secondary small" onclick={() => openCourse(addedId)}>
+                        ✓ On Shelf — Open →
+                      </button>
+                      {#if courseDownloadsById[addedId]?.state !== 'completed'}
+                        <button type="button" class="secondary small" onclick={() => handleStartFullCourseDownload(addedId)}>
+                          ⬇ Full Course
+                        </button>
+                      {/if}
+                    </div>
+                  {:else}
+                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                      <button
+                        type="button"
+                        class="small"
+                        disabled={shelvingSuggestionId === sug.frameworkId}
+                        onclick={() => handleShelveSuggestedCourse(sug, 'one_ahead')}
+                      >
+                        {shelvingSuggestionId === sug.frameworkId ? 'Adding…' : '+ 1 Lesson Ahead'}
+                      </button>
+                      <button
+                        type="button"
+                        class="secondary small"
+                        disabled={shelvingSuggestionId === sug.frameworkId}
+                        onclick={() => handleShelveSuggestedCourse(sug, 'full_course')}
+                      >
+                        ⬇ Full Course
+                      </button>
+                    </div>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
     {/if}
   {/if}
 {:else}
@@ -1206,8 +2204,31 @@
       >
         Next →
       </button>
+      {#if flatLessons.length >= 2}
+        <button
+          type="button"
+          class="secondary small"
+          onclick={() => (placementTarget = { courseId: selectedCourse.id, udcCode: null })}
+          title="Optional adaptive placement test — skip units you already know"
+        >
+          🎯 Placement
+        </button>
+      {/if}
       {#if activeLesson}
         {@const alreadyDone = isLessonCompleted(activeMod, activeLesson)}
+        {#if onStartConversation && selectedCourse}
+          <button
+            class="secondary small"
+            onclick={() =>
+              onStartConversation({
+                scenarioId: `course:${selectedCourse.id}:${activeLesson.id}`,
+                udcWing: (selectedCourse.classification?.code || selectedCourse.classification?.udcCode || '').startsWith('8') ? '8' : ''
+              })}
+            title="Practice this lesson with a Loci companion"
+          >
+            💬 Practice
+          </button>
+        {/if}
         <button class="small" class:secondary={alreadyDone} onclick={() => markLessonComplete(false)}>
           {alreadyDone ? '✓ Completed' : '✓ Mark Complete'}
         </button>
@@ -1217,6 +2238,21 @@
 
   {#if statusBanner}
     <div class="card status-ok">{statusBanner}</div>
+  {/if}
+
+  {#if activeCourseCompletedCount === 0 && flatLessons.length >= 3}
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:0.65rem;flex-wrap:wrap;padding:0.6rem 0.9rem;border-left:3px solid var(--cyan);">
+      <span class="muted" style="font-size:0.86rem;">
+        Already know some of <strong>{selectedCourse.title}</strong>? Take a 2-minute placement check to jump right to your starting unit.
+      </span>
+      <button
+        type="button"
+        class="secondary small"
+        onclick={() => (placementTarget = { courseId: selectedCourse.id, udcCode: null })}
+      >
+        🎯 Find My Starting Point
+      </button>
+    </div>
   {/if}
 
   <div class="player-layout">
@@ -1258,6 +2294,133 @@
             <span class="badge ok">{resumeHint}</span>
           {/if}
         </div>
+
+        {#if courseAttribution}
+          <div class="card attribution-bar">
+            <div>
+              <strong>{courseAttribution.badge}</strong>
+              <span class="muted">
+                · {courseAttribution.text}<a href={courseAttribution.linkUrl} target="_blank" rel="noopener noreferrer">{courseAttribution.linkText}</a>{courseAttribution.tail}
+              </span>
+            </div>
+          </div>
+        {/if}
+
+        {#if activeOutlineMediaAsset}
+          <div class="card outline-media-card">
+            <div>
+              <strong>On-Demand Lesson Media</strong>
+              <div class="muted" style="font-size:0.86rem;margin-top:0.2rem;">
+                This starter outline takes 0 MB until you need a lesson. Download checks your local P2P cache &amp; Freenet first, then falls back to {outlineOriginLabel(activeOutlineMediaAsset)}.
+              </div>
+              {#if hydrationError}
+                <div class="ws-error" style="margin-top:0.4rem;">{hydrationError}</div>
+              {/if}
+            </div>
+            <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+              <button
+                type="button"
+                class="small"
+                disabled={hydratingLessonMedia}
+                onclick={handleHydrateOutlineMedia}
+              >
+                {hydratingLessonMedia
+                  ? 'Downloading…'
+                  : (activeOutlineMediaAsset.assetType || activeOutlineMediaAsset.type) === 'simulation'
+                    ? '⬇ Download Interactive Lab (P2P → Origin)'
+                    : (activeOutlineMediaAsset.assetType || activeOutlineMediaAsset.type) === 'pdf'
+                      ? '⬇ Download PDF Workbook (P2P → Origin)'
+                      : '⬇ Download Lesson Media (P2P → Origin)'}
+              </button>
+              {#if activeOutlineMediaAsset.externalUrl || activeLesson.sourceUrl}
+                <a
+                  class="pdf-ext-pill"
+                  href={activeOutlineMediaAsset.externalUrl || activeLesson.sourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open Source Lesson ↗
+                </a>
+              {/if}
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:0.65rem;flex-wrap:wrap;margin-top:0.55rem;">
+              <label class="muted" style="display:flex;align-items:center;gap:0.4rem;font-size:0.82rem;cursor:pointer;">
+                <input
+                  type="checkbox"
+                  checked={Boolean(config && config.prefetchNextLesson)}
+                  onchange={(e) => togglePrefetchNextLesson(e.currentTarget.checked)}
+                />
+                <span>Automatically download 1 lesson ahead for offline study</span>
+              </label>
+              {#if selectedCourse && courseDownloadsById[selectedCourse.id]?.state === 'running'}
+                {@const dl = courseDownloadsById[selectedCourse.id]}
+                <div style="display:flex;align-items:center;gap:0.45rem;">
+                  <span class="badge">⬇ {dl.completedLessons}/{dl.totalLessons} lessons</span>
+                  <button type="button" class="secondary small" onclick={() => handleCancelFullCourseDownload(selectedCourse.id)}>✕ Stop</button>
+                </div>
+              {:else if selectedCourse && courseDownloadsById[selectedCourse.id]?.state === 'completed'}
+                <span class="badge ok">✓ Full course offline</span>
+              {:else if selectedCourse}
+                <button type="button" class="secondary small" onclick={() => handleStartFullCourseDownload(selectedCourse.id)}>
+                  ⬇ Download Full Course
+                </button>
+              {/if}
+            </div>
+          </div>
+        {:else if courseHasOutlineLessons}
+          <div class="card" style="padding:0.55rem 0.85rem;display:flex;align-items:center;justify-content:space-between;gap:0.65rem;flex-wrap:wrap;font-size:0.83rem;">
+            <label class="muted" style="display:flex;align-items:center;gap:0.45rem;cursor:pointer;">
+              <input
+                type="checkbox"
+                checked={Boolean(config && config.prefetchNextLesson)}
+                onchange={(e) => togglePrefetchNextLesson(e.currentTarget.checked)}
+              />
+              <span>Automatically download 1 lesson ahead for offline study</span>
+            </label>
+            <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+              {#if prefetchingNextTitle}
+                <span class="badge">Downloading next: {prefetchingNextTitle}…</span>
+              {:else if prefetchedNextReadyTitle}
+                <span class="badge ok">✓ Next lesson ready offline</span>
+              {/if}
+              {#if selectedCourse && courseDownloadsById[selectedCourse.id]?.state === 'running'}
+                {@const dl = courseDownloadsById[selectedCourse.id]}
+                <span class="badge">⬇ {dl.completedLessons}/{dl.totalLessons} lessons</span>
+                <button type="button" class="secondary small" onclick={() => handleCancelFullCourseDownload(selectedCourse.id)}>✕ Stop</button>
+              {:else if selectedCourse && courseDownloadsById[selectedCourse.id]?.state === 'completed'}
+                <span class="badge ok">✓ Full course offline</span>
+              {:else if selectedCourse}
+                <button type="button" class="secondary small" onclick={() => handleStartFullCourseDownload(selectedCourse.id)}>
+                  ⬇ Download Full Course
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/if}
+
+        {#if lessonSimulationHtml}
+          <div class="card">
+            <div class="pdf-head">
+              <h3>🔬 Interactive Lab Simulation (Offline HTML5)</h3>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={() => (simulationOpen = !simulationOpen)}
+              >
+                {simulationOpen ? 'Collapse Lab' : 'Open Lab'}
+              </button>
+            </div>
+            {#if simulationOpen}
+              <iframe
+                class="pdf-frame"
+                style="height: 620px; background: #fff;"
+                sandbox="allow-scripts"
+                srcdoc={lessonSimulationHtml}
+                title={`Interactive Simulation: ${activeLesson.title}`}
+              ></iframe>
+            {/if}
+          </div>
+        {/if}
 
         {#if activeLessonBookPages.length > 0 || activeLessonRelated.length > 0}
           <div class="card context-links-card">
@@ -1330,14 +2493,70 @@
         {/if}
 
         {#if lessonAudios.length > 0}
-          <div class="card">
+          <div class="card lesson-audio-card">
             <h3>Lesson Audio</h3>
-            {#each lessonAudios as audio}
+            {#each lessonAudios as audio, i}
               <div class="audio-row">
-                <div class="audio-label">{audio.title}</div>
-                <audio controls preload="metadata" src={audio.url}></audio>
+                <div class="audio-label">🎧 {audio.title}</div>
+                {#if i === 0}
+                  <audio
+                    bind:this={audioEl}
+                    data-audio-idx={i}
+                    controls
+                    preload="metadata"
+                    src={audio.url}
+                    onloadedmetadata={handleAudioMetadata}
+                    ontimeupdate={handleAudioTimeUpdate}
+                    onpause={() => audioEl && !videoUrl && saveMediaPosition(Math.floor(audioEl.currentTime || 0), true, 'audio')}
+                    onended={() => handleAudioEnded(audio)}
+                  ></audio>
+                {:else}
+                  <audio
+                    data-audio-idx={i}
+                    controls
+                    preload="metadata"
+                    src={audio.url}
+                    onended={() => handleAudioEnded(audio)}
+                  ></audio>
+                {/if}
               </div>
             {/each}
+            {#if !videoUrl}
+              <div class="video-controls-bar" style="margin-top:0.55rem;">
+                <div class="speed-group">
+                  <span class="muted">Speed:</span>
+                  {#each SPEED_OPTIONS as spd}
+                    <button
+                      type="button"
+                      class="small"
+                      class:secondary={playbackRate !== spd}
+                      onclick={() => setSpeed(spd)}
+                    >
+                      {spd}x
+                    </button>
+                  {/each}
+                </div>
+                <span class="muted shortcut-hint">Space: Play/Pause · ←/→: ±10s</span>
+              </div>
+              {#if audioCues.length > 0}
+                <div class="audio-transcript-box">
+                  <div class="muted" style="font-size:0.78rem;margin-bottom:0.35rem;">
+                    Interactive Transcript (click any line to jump)
+                  </div>
+                  {#each audioCues as cue, cIdx}
+                    <button
+                      type="button"
+                      class="cue-line"
+                      class:cue-active={cIdx === activeAudioCueIdx}
+                      onclick={() => seekAudioCue(cue.start)}
+                    >
+                      <span class="cue-ts">{formatSeconds(cue.start)}</span>
+                      <span>{cue.text}</span>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            {/if}
           </div>
         {/if}
 
@@ -1402,29 +2621,78 @@
                 <div class="ws-drill-head">
                   <div>
                     <strong>Interactive Worksheet Drill: {worksheetDrill.title}</strong>
-                    <div class="muted ws-sub">
-                      {worksheetDrill.exercises.length} playable items from {worksheetDrill.solvedExercises}/{worksheetDrill.totalExercises} matched exercises (origin: tier1)
+                    <div class="muted ws-sub" title="Analysis provenance: automatic extraction with optional local review">
+                      {worksheetDrill.exercises.length} playable item(s) · {worksheetDrill.solvedExercises}/{worksheetDrill.totalExercises} auto-detected{#if worksheetDrill.rescuedCount > 0} · {worksheetDrill.rescuedCount} recovered{/if}{#if worksheetDrill.usedOcrCache} · OCR{/if}
                     </div>
                   </div>
-                  <button type="button" class="secondary small" onclick={() => (worksheetDrill = null)}>
-                    Close Drill
-                  </button>
+                  <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+                    {#if worksheetDrill.unresolvedCandidateCount > 0}
+                      <button
+                        type="button"
+                        class="small"
+                        disabled={rescuingWorksheet}
+                        onclick={handleRescueWorksheet}
+                        title="Uses your optional local assistant to recover skipped worksheet items"
+                      >
+                        {#if rescuingWorksheet}
+                          Extracting…
+                        {:else if worksheetDrill.rescuedCount > 0}
+                          ↻ Re-check Additional Items
+                        {:else}
+                          ✨ Extract {worksheetDrill.unresolvedCandidateCount} Additional Exercise(s)
+                        {/if}
+                      </button>
+                    {/if}
+                    <button type="button" class="secondary small" onclick={() => (worksheetDrill = null)}>
+                      Close Drill
+                    </button>
+                  </div>
                 </div>
 
                 {#if worksheetDrill.exercises.length === 0}
                   <p class="muted ws-status">
-                    No 1-to-1 solved exercises were detected in this PDF (it may be a vocab list, handout, or scanned image PDF).
+                    {#if worksheetDrill.unresolvedCandidateCount > 0}
+                      Click <strong>Extract Additional Exercise(s)</strong> above to recover exercises that couldn’t be matched automatically.
+                    {:else}
+                      No 1-to-1 solved exercises were detected in this PDF (it may be a vocab list, handout, or scanned image PDF).
+                    {/if}
                   </p>
                 {:else}
                   <div class="ws-items">
                     {#each worksheetDrill.exercises.slice(0, 30) as ex, idx}
                       {@const expected = expectedAnswersOf(ex)}
-                      {@const ok = worksheetChecked && isWorksheetItemCorrect(ex)}
-                      {@const bad = worksheetChecked && !ok}
+                      {@const hasKey = expected.length > 0}
+                      {@const ok = worksheetChecked && hasKey && isWorksheetItemCorrect(ex)}
+                      {@const bad = worksheetChecked && hasKey && !ok}
                       <div class="ws-item" class:ws-ok={ok} class:ws-bad={bad}>
-                        <div class="ws-prompt">
-                          <span class="badge">{idx + 1} · {ex.kind}</span>
-                          <span>{ex.prompt}</span>
+                        <div class="ws-prompt" style="justify-content:space-between;flex-wrap:wrap;">
+                          <div style="display:flex;gap:0.45rem;align-items:center;flex-wrap:wrap;">
+                            <span class="badge">{idx + 1} · {ex.kind}</span>
+                            {#if ex.origin === 'user'}
+                              <span class="badge ok">✓ Verified</span>
+                            {:else if ex.origin === 'tier3'}
+                              <span class="badge" title="Recovered automatically — verify or dismiss">Draft — verify</span>
+                            {/if}
+                            <span>{ex.prompt}</span>
+                          </div>
+                          {#if ex.origin === 'tier3'}
+                            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                              <button
+                                type="button"
+                                class="small"
+                                onclick={() => handleReviewRescuedItem(ex, 'verify')}
+                              >
+                                ✓ Verify
+                              </button>
+                              <button
+                                type="button"
+                                class="secondary small"
+                                onclick={() => handleReviewRescuedItem(ex, 'dismiss')}
+                              >
+                                ✕ Dismiss
+                              </button>
+                            </div>
+                          {/if}
                         </div>
                         {#if ex.kind === 'choice.single' && ex.payload && Array.isArray(ex.payload.options)}
                           <div class="ws-choices">
@@ -1452,9 +2720,28 @@
                             }}
                           />
                         {/if}
+                        {#if (!hasKey || ex.origin === 'tier3') && String(worksheetAnswers[ex.id] || '').trim().length > 0}
+                          <div style="margin-top:0.35rem;">
+                            <button
+                              type="button"
+                              class="secondary small"
+                              disabled={wsDiagBusyEx === ex.id}
+                              onclick={() => handleWsDiagnostic(ex)}
+                            >
+                              {wsDiagBusyEx === ex.id ? 'Checking…' : '🩺 Diagnostic Feedback'}
+                            </button>
+                          </div>
+                        {/if}
+                        {#if wsDiagByEx[ex.id]}
+                          <div class="muted ws-sub" style="margin-top:0.3rem;">
+                            <strong>{wsDiagByEx[ex.id].headline}:</strong> {wsDiagByEx[ex.id].explanation}
+                          </div>
+                        {/if}
                         {#if worksheetChecked}
                           <div class="ws-feedback">
-                            {#if ok}
+                            {#if !hasKey}
+                              <span class="muted">Self-check / open item (no key in PDF)</span>
+                            {:else if ok}
                               <span class="ws-ok-text">✓ Correct</span>
                             {:else}
                               <span class="ws-bad-text">✗ Answer: {expected[0] || '—'}</span>
@@ -1566,8 +2853,10 @@
                 courseId={selectedCourse.id}
                 courseTitle={selectedCourse.title}
                 lessonId={`${activeMod.id}/${activeLesson.id}`}
+                subjectUdc={selectedCourse.classification?.code || ''}
                 platform={selectedCourse.sourcePlatform || 'local'}
                 onCompleted={handleQuizCompleted}
+                onJumpToLesson={(cId, mId, lId, sec = null) => openCourse(cId, mId, lId, sec)}
               />
             {/if}
             <div class="quiz-complete-row">
@@ -1607,9 +2896,87 @@
             </ul>
           </div>
         {/if}
+
+        {#if courseSuggestions.length > 0}
+          <details class="card" open={hasUrgentCourseSuggestion} style="margin-top:0.35rem;">
+            <summary style="cursor:pointer;font-weight:650;display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <span>🧭 Complementary &amp; Next Courses ({courseSuggestions.length})</span>
+              {#if hasUrgentCourseSuggestion}
+                <span class="badge ok">{courseSuggestions[0].reasonBadge}</span>
+              {/if}
+            </summary>
+            {#if sugBanner}
+              <div class="status-ok" style="margin-top:0.6rem;">{sugBanner}</div>
+            {/if}
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:0.7rem;margin-top:0.7rem;">
+              {#each courseSuggestions as sug (sug.frameworkId)}
+                {@const addedId = shelvedSuggestionIds[sug.frameworkId]}
+                <div style="border:1px solid var(--border);border-radius:10px;padding:0.7rem;display:flex;flex-direction:column;gap:0.32rem;background:rgba(255,255,255,0.02);">
+                  <div style="display:flex;gap:0.35rem;flex-wrap:wrap;align-items:center;">
+                    <span class="badge" class:ok={sug.reasonKind === 'struggle_support' || sug.reasonKind === 'course_ending'}>{sug.reasonBadge}</span>
+                    <span class="badge">{sug.udcCode}</span>
+                  </div>
+                  <strong style="font-size:0.92rem;">{sug.title}</strong>
+                  <p class="muted" style="font-size:0.82rem;margin:0;flex:1;">{sug.reason}</p>
+                  <div style="margin-top:0.2rem;display:flex;flex-direction:column;gap:0.3rem;">
+                    {#if courseDownloadsById[sug.frameworkId]?.state === 'running'}
+                      {@const dl = courseDownloadsById[sug.frameworkId]}
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem;">
+                        <span class="muted" style="font-size:0.78rem;">Downloading {dl.completedLessons}/{dl.totalLessons}…</span>
+                        <button type="button" class="secondary small" onclick={() => handleCancelFullCourseDownload(dl.courseId)}>✕ Stop</button>
+                      </div>
+                      <div style="height:5px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;">
+                        <div style={`height:100%;background:var(--cyan,#17e8e2);width:${dl.totalLessons > 0 ? Math.round((dl.completedLessons / dl.totalLessons) * 100) : 0}%`}></div>
+                      </div>
+                    {:else if addedId}
+                      <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                        <button type="button" class="secondary small" onclick={() => openCourse(addedId)}>
+                          ✓ On Shelf — Open →
+                        </button>
+                        {#if courseDownloadsById[addedId]?.state !== 'completed'}
+                          <button type="button" class="secondary small" onclick={() => handleStartFullCourseDownload(addedId)}>
+                            ⬇ Full Course
+                          </button>
+                        {/if}
+                      </div>
+                    {:else}
+                      <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                        <button
+                          type="button"
+                          class="small"
+                          disabled={shelvingSuggestionId === sug.frameworkId}
+                          onclick={() => handleShelveSuggestedCourse(sug, 'one_ahead')}
+                        >
+                          {shelvingSuggestionId === sug.frameworkId ? 'Adding…' : '+ 1 Lesson Ahead'}
+                        </button>
+                        <button
+                          type="button"
+                          class="secondary small"
+                          disabled={shelvingSuggestionId === sug.frameworkId}
+                          onclick={() => handleShelveSuggestedCourse(sug, 'full_course')}
+                        >
+                          ⬇ Full Course
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </details>
+        {/if}
       {/if}
     </section>
   </div>
+{/if}
+
+{#if placementTarget}
+  <PlacementTestModal
+    courseId={placementTarget.courseId}
+    udcCode={placementTarget.udcCode}
+    onClose={() => (placementTarget = null)}
+    onApplied={handlePlacementApplied}
+  />
 {/if}
 
 <style>
@@ -2330,5 +3697,111 @@
 
   .shelve-btn {
     align-self: flex-end;
+  }
+
+  .audio-transcript-box {
+    margin-top: 0.7rem;
+    padding: 0.65rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .cue-line {
+    display: flex;
+    align-items: baseline;
+    gap: 0.55rem;
+    text-align: left;
+    padding: 0.35rem 0.5rem;
+    border-radius: 6px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text);
+    font-size: 0.88rem;
+    font-weight: 400;
+    cursor: pointer;
+  }
+
+  .cue-line:hover {
+    background: rgba(23, 232, 226, 0.08);
+  }
+
+  .cue-active {
+    background: rgba(23, 232, 226, 0.14);
+    border-color: rgba(23, 232, 226, 0.38);
+    color: var(--cyan);
+  }
+
+  .cue-ts {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.76rem;
+    color: var(--cyan);
+    min-width: 2.8rem;
+    flex-shrink: 0;
+  }
+
+  .seg-group {
+    display: inline-flex;
+    gap: 0.25rem;
+    padding: 0.18rem;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--card-bg);
+  }
+
+  .tools-menu-wrap {
+    position: relative;
+  }
+
+  .tools-popover {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 0.4rem);
+    min-width: 220px;
+    z-index: 35;
+    padding: 0.4rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+  }
+
+  .tools-item {
+    text-align: left;
+    background: transparent;
+    color: var(--text);
+    border: 1px solid transparent;
+    box-shadow: none;
+    padding: 0.48rem 0.65rem;
+    border-radius: 8px;
+    font-size: 0.86rem;
+    font-weight: 550;
+  }
+
+  .tools-item:hover {
+    background: rgba(23, 232, 226, 0.12);
+    border-color: var(--border);
+  }
+
+  .attribution-bar {
+    padding: 0.6rem 0.9rem;
+    font-size: 0.83rem;
+    line-height: 1.4;
+    border-left: 3px solid var(--cyan);
+  }
+
+  .outline-media-card {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+    border-color: var(--border-glow);
+    background: linear-gradient(135deg, rgba(23, 232, 226, 0.07), rgba(204, 0, 255, 0.06));
   }
 </style>

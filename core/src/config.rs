@@ -60,6 +60,129 @@ pub struct UserConfig {
     /// Most recently viewed lesson for instant one-click resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_opened: Option<LastOpenedLesson>,
+    /// Learner's primary/native ISO-639-1 language code (e.g. `"en"`, `"de"`, `"es"`)
+    /// used for NPC mentors and general read-aloud across all subjects.
+    #[serde(default = "default_native_language")]
+    pub native_language: String,
+    /// True only when the learner explicitly chose Barebones to opt out of automatic
+    /// background speech/voice model downloads.
+    #[serde(default)]
+    pub speech_auto_download_disabled: bool,
+    /// Preferred listen-and-repeat reference voice register (`""`, `"fem"`, or `"masc"`).
+    #[serde(default)]
+    pub practice_voice_style: String,
+    /// Preferred reference voice source in Pronunciation Trainer (`""`, `"fem"`, `"masc"`, or `"char:<id>"`).
+    /// Never stores `"instructor"`, so toggling instructor override never forgets your generated voice default.
+    #[serde(default)]
+    pub practice_voice_source: String,
+    /// When true, use the learner's chosen TTS/character voice even on drills that have
+    /// an instructor recording, until switched back to `Instructor Recording`.
+    #[serde(default)]
+    pub practice_override_instructor: bool,
+    /// Opt-in: automatically fetch matching open-licensed Anki decks when new courses appear.
+    #[serde(default)]
+    pub auto_import_open_decks: bool,
+    /// Opt-in: quietly download 1 lesson ahead for offline study (never streams remotely).
+    #[serde(default)]
+    pub prefetch_next_lesson: bool,
+}
+
+/// Normalize a listen-and-repeat voice register preference (`"fem"` | `"masc"` | `""`).
+pub fn normalize_practice_voice_style(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fem" | "feminine" | "female" => "fem".to_string(),
+        "masc" | "masculine" | "male" => "masc".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Normalize a Pronunciation Trainer default generated/character voice (`"fem"`, `"masc"`, `"char:<id>"`, or `""`).
+/// Maps `"instructor"` and unknown values to `""` so `practice_override_instructor` tracks instructor override independently.
+pub fn normalize_practice_voice_source(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "fem" | "feminine" | "female" => "fem".to_string(),
+        "masc" | "masculine" | "male" => "masc".to_string(),
+        _ => {
+            if let Some(rest) = trimmed
+                .strip_prefix("char:")
+                .or_else(|| trimmed.strip_prefix("CHAR:"))
+            {
+                let id = rest.trim();
+                if id.is_empty() {
+                    String::new()
+                } else {
+                    format!("char:{id}")
+                }
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+/// Normalize a locale or language tag (e.g. `"en_US.UTF-8"`, `"de-AT"`) into a lowercase
+/// 2–3 letter ISO language code (`"en"`, `"de"`). Returns `""` for invalid/generic tags.
+pub fn normalize_language_iso(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let no_enc = trimmed.split(['.', '@']).next().unwrap_or("");
+    let primary = no_enc
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if primary.is_empty()
+        || matches!(primary.as_str(), "c" | "posix" | "auto")
+        || !(2..=3).contains(&primary.len())
+        || !primary.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return String::new();
+    }
+    primary
+}
+
+/// Detect the OS display/preferred language as a normalized ISO-639-1 code (cached once per run).
+pub fn detect_os_native_language() -> String {
+    static DETECTED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DETECTED
+        .get_or_init(|| {
+            for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+                if let Ok(val) = std::env::var(key) {
+                    let norm = normalize_language_iso(&val);
+                    if !norm.is_empty() {
+                        return norm;
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                use std::process::{Command, Stdio};
+                if let Ok(out) = Command::new("/usr/bin/defaults")
+                    .args(["read", "-g", "AppleLocale"])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                {
+                    if out.status.success() {
+                        let raw = String::from_utf8_lossy(&out.stdout);
+                        let norm = normalize_language_iso(&raw);
+                        if !norm.is_empty() {
+                            return norm;
+                        }
+                    }
+                }
+            }
+            "en".to_string()
+        })
+        .clone()
+}
+
+fn default_native_language() -> String {
+    detect_os_native_language()
 }
 
 fn default_theme() -> String {
@@ -87,6 +210,13 @@ impl Default for UserConfig {
             active_user_id: default_user_id(),
             user_state_root_override: None,
             last_opened: None,
+            native_language: default_native_language(),
+            speech_auto_download_disabled: false,
+            practice_voice_style: String::new(),
+            practice_voice_source: String::new(),
+            practice_override_instructor: false,
+            auto_import_open_decks: false,
+            prefetch_next_lesson: false,
         }
     }
 }
@@ -139,6 +269,14 @@ pub fn load_config(path: &Path) -> UserConfig {
     if !(0.5..=3.0).contains(&cfg.playback_rate) {
         cfg.playback_rate = 1.0;
     }
+    let norm_lang = normalize_language_iso(&cfg.native_language);
+    cfg.native_language = if norm_lang.is_empty() {
+        detect_os_native_language()
+    } else {
+        norm_lang
+    };
+    cfg.practice_voice_style = normalize_practice_voice_style(&cfg.practice_voice_style);
+    cfg.practice_voice_source = normalize_practice_voice_source(&cfg.practice_voice_source);
     cfg
 }
 
@@ -182,6 +320,13 @@ mod tests {
                 lesson_id: "02_M1_L1_What_is_noun_gender".to_string(),
                 lesson_title: "What is noun gender?".to_string(),
             }),
+            native_language: "en".to_string(),
+            speech_auto_download_disabled: true,
+            practice_voice_style: "fem".to_string(),
+            practice_voice_source: "fem".to_string(),
+            practice_override_instructor: true,
+            auto_import_open_decks: false,
+            prefetch_next_lesson: true,
         };
 
         save_config(&tmp, &cfg).unwrap();
@@ -193,5 +338,61 @@ mod tests {
         assert_eq!(loaded.playback_rate, 1.5);
         assert!(loaded.setup_complete);
         assert_eq!(loaded.last_opened, cfg.last_opened);
+        assert_eq!(loaded.native_language, "en");
+        assert!(loaded.speech_auto_download_disabled);
+        assert_eq!(loaded.practice_voice_style, "fem");
+        assert_eq!(loaded.practice_voice_source, "fem");
+        assert!(loaded.practice_override_instructor);
+        assert!(loaded.prefetch_next_lesson);
+    }
+
+    #[test]
+    fn normalizes_practice_voice_source_values() {
+        assert_eq!(normalize_practice_voice_source("Instructor"), "");
+        assert_eq!(normalize_practice_voice_source("  fem "), "fem");
+        assert_eq!(normalize_practice_voice_source("Masculine"), "masc");
+        assert_eq!(normalize_practice_voice_source("char: marta "), "char:marta");
+        assert_eq!(normalize_practice_voice_source("char:"), "");
+        assert_eq!(normalize_practice_voice_source("tts"), "");
+        assert_eq!(normalize_practice_voice_source("auto"), "");
+    }
+
+    #[test]
+    fn normalizes_practice_voice_style_values() {
+        assert_eq!(normalize_practice_voice_style("fem"), "fem");
+        assert_eq!(normalize_practice_voice_style("Feminine"), "fem");
+        assert_eq!(normalize_practice_voice_style("female"), "fem");
+        assert_eq!(normalize_practice_voice_style("masc"), "masc");
+        assert_eq!(normalize_practice_voice_style("Masculine"), "masc");
+        assert_eq!(normalize_practice_voice_style("male"), "masc");
+        assert_eq!(normalize_practice_voice_style("instructor"), "");
+        assert_eq!(normalize_practice_voice_style(""), "");
+    }
+
+    #[test]
+    fn legacy_config_defaults_speech_auto_download_enabled() {
+        let tmp = std::env::temp_dir().join(format!(
+            "anamnesis_cfg_legacy_{}.json",
+            std::process::id()
+        ));
+        fs::write(&tmp, r#"{"archiveRoot":"/tmp/legacy","theme":"dark","playbackRate":1.0}"#).unwrap();
+        let loaded = load_config(&tmp);
+        let _ = fs::remove_file(&tmp);
+        assert!(!loaded.speech_auto_download_disabled);
+        assert_eq!(loaded.practice_voice_style, "");
+        assert_eq!(loaded.practice_voice_source, "");
+        assert!(!loaded.practice_override_instructor);
+        assert!(!loaded.prefetch_next_lesson);
+    }
+
+    #[test]
+    fn normalizes_locale_strings_into_iso_codes() {
+        assert_eq!(normalize_language_iso("en_US.UTF-8"), "en");
+        assert_eq!(normalize_language_iso("de-AT"), "de");
+        assert_eq!(normalize_language_iso("fr_FR@euro"), "fr");
+        assert_eq!(normalize_language_iso("C.UTF-8"), "");
+        assert_eq!(normalize_language_iso("POSIX"), "");
+        assert_eq!(normalize_language_iso("auto"), "");
+        assert_eq!(normalize_language_iso(""), "");
     }
 }

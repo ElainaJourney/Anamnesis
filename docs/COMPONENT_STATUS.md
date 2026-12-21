@@ -29,7 +29,16 @@ Legend: **implemented** = present and wired; **partial** = some paths work, some
 | `spec` (course/quiz/markdown) | implemented | read-only content reader + lesson tombstones |
 | `events` (events.jsonl, streaks, progress) | implemented | deduped append |
 | `fsrs` | implemented | lightweight FSRS-inspired |
-| `decks` | implemented | Anki `.txt`/`.csv`; `.apkg` aspirational |
+| `decks` | implemented | Anki `.txt`/`.csv` + native `.apkg`/CrowdAnki & image occlusion (`anki_apkg.rs`) |
+| `anki_apkg` | implemented | native `.apkg` / `.colpkg` & CrowdAnki ZIP importer with media & image occlusion |
+| `classical_ml` | implemented | zero-LLM char n-grams, BKT/Elo tracking, auto-cloze mining & refreshers |
+| `curriculum` | implemented | adaptive curriculum sequencing and milestone mapping |
+| `expedition` | implemented | guided interactive expedition sessions & branching scenarios |
+| `local_import` | implemented | local folder / deck ingestion helpers |
+| `placement` | implemented | adaptive placement assessment & initial level calibration |
+| `prosody` | implemented | WAV codec, YIN/DTW pitch/rhythm/stress prosody trainer & scoring |
+| `situations` | implemented | situational atlas & real-world scenario grouping |
+| `text_hygiene` | implemented | shared text normalization & cleanup utilities |
 | `classification` (UDC) | implemented | |
 | `loci` (vault reader & beat parser) | implemented | `parse_markdown_beats` (`## Scene / Dialogue` → `Activity`) |
 | `practice` (indexing & dialogue contracts) | implemented | pure-Rust runtime traits, Rung-1 matcher, `CreatorSignal` log, bridge packs, OCR/VTT caches, background job discovery, grapheme-to-IPA pronunciation scorer |
@@ -55,7 +64,11 @@ Legend: **implemented** = present and wired; **partial** = some paths work, some
 | System tray | implemented | native `tray-icon` background tray honoring `keepBackgroundTray` (keeps `:47291` bridge, `iroh` P2P & Freenet Seed Bank alive on close) |
 | ONNX Runtime Manager | implemented | `onnx_runtime.rs` (on-demand verified `libonnxruntime` fetcher, background OCR/STT queue status, Piper TTS read-aloud w/ Web Speech fallback) |
 | Auto-updater | implemented | `updater_service.rs` (Freenet-first + HTTPS GitHub fallback, SHA-256/Ed25519 verified `.part` download) |
-| `.apkg` import | aspirational | |
+| `.apkg` import | implemented | native `.apkg` / `.colpkg` & CrowdAnki via `core/src/anki_apkg.rs` |
+| `llm_bridge` | implemented | optional local `llama-server` sidecar manager & verified binary fetcher |
+| `media_worker` | implemented | background media decoding, silence-aligned chunking & OCR/STT queue |
+| `native_audio` | implemented | OS-native microphone capture & system TTS fallback (macOS/Linux/Windows) |
+| `onnx_embed` | implemented | local ONNX embedding runtime loader & tokenizer for Tier 2 analysis |
 
 ## loci-godot/
 

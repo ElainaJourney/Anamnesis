@@ -73,71 +73,175 @@ const UDC_WINGS: &[(&str, &str)] = &[
 const UDC_CATALOG: &[StaticUdcRow] = &[
     // 0 — Knowledge, Computer Science, Information
     StaticUdcRow { code: "0", label: "Science, Knowledge & Computing", keywords: "general knowledge information library research" },
-    StaticUdcRow { code: "004", label: "Computer Science & Technology", keywords: "computer science cs computing tech it systems" },
-    StaticUdcRow { code: "004.4", label: "Software & Programming", keywords: "programming coding software rust python javascript svelte web dev" },
-    StaticUdcRow { code: "004.7", label: "Computer Networks & Decentralized Systems", keywords: "networking p2p freenet internet protocols webrtc mesh" },
-    StaticUdcRow { code: "004.8", label: "Artificial Intelligence & Machine Learning", keywords: "ai ml machine learning embeddings neural" },
-    StaticUdcRow { code: "004.9", label: "Computer Graphics, 3D & Game Engines", keywords: "godot blender 3d graphics game dev vr ar xr shaders" },
-    // 1 — Philosophy & Psychology
+    StaticUdcRow { code: "001", label: "Research, Study Skills & General Knowledge", keywords: "research study skills logic general trivia methodology" },
+    StaticUdcRow { code: "004", label: "Computer Science & Digital Creation", keywords: "computer science cs computing tech it systems" },
+    StaticUdcRow { code: "004.056", label: "Computer Security & Cryptography", keywords: "security cryptography encryption privacy infosec cybersecurity" },
+    StaticUdcRow { code: "004.4", label: "Software & Programming", keywords: "programming coding software git version control dev" },
+    StaticUdcRow { code: "004.42", label: "Algorithms & Data Structures", keywords: "algorithms data structures complexity sorting graphs trees" },
+    StaticUdcRow { code: "004.43", label: "Programming Languages & Systems", keywords: "rust python javascript typescript c cpp go compilers" },
+    StaticUdcRow { code: "004.45", label: "Linux & Operating Systems", keywords: "linux unix operating systems kernel bash shell sysadmin" },
+    StaticUdcRow { code: "004.65", label: "Databases & Data Engineering", keywords: "databases sql sqlite postgres data modeling nosql" },
+    StaticUdcRow { code: "004.7", label: "Computer Networks & Decentralized Systems", keywords: "networking p2p freenet internet protocols webrtc mesh quic" },
+    StaticUdcRow { code: "004.738.5", label: "Web Development & Open Standards", keywords: "web html css svelte react frontend backend http api" },
+    StaticUdcRow { code: "004.8", label: "Machine Learning & Data Science", keywords: "ml machine learning embeddings neural statistics data science" },
+    StaticUdcRow { code: "004.9", label: "3D Graphics, Design & Game Engines", keywords: "3d graphics design game dev vr ar xr shaders" },
+    StaticUdcRow { code: "004.92", label: "3D Design & Modeling (Blender & CAD)", keywords: "blender 3d modeling sculpting mesh cad rigging animation" },
+    StaticUdcRow { code: "004.94", label: "Game Engines & XR Worlds (Godot)", keywords: "godot gdscript game engine xr vr openxr unity unreal" },
+    StaticUdcRow { code: "02", label: "Library & Archival Science", keywords: "library archive cataloging metadata classification udc curation" },
+    StaticUdcRow { code: "070", label: "Media Literacy & Open Journalism", keywords: "journalism media literacy open publishing news reporting" },
+    // 1 — Philosophy, Logic & Psychology
     StaticUdcRow { code: "1", label: "Philosophy & Psychology", keywords: "philosophy thinking ethics logic mind" },
-    StaticUdcRow { code: "159.9", label: "Psychology & Cognitive Science", keywords: "psychology memory cognition learning habits mind" },
-    StaticUdcRow { code: "16", label: "Logic & Critical Thinking", keywords: "logic reasoning critical thinking argument" },
-    StaticUdcRow { code: "17", label: "Ethics & Moral Philosophy", keywords: "ethics morality values philosophy" },
-    // 2 — Religion & Mythology
+    StaticUdcRow { code: "11", label: "Epistemology & Philosophy of Science", keywords: "epistemology metaphysics ontology scientific method knowledge" },
+    StaticUdcRow { code: "141", label: "Dialectics & Systems Philosophy", keywords: "dialectics materialism systems theory phenomenology existentialism" },
+    StaticUdcRow { code: "159.9", label: "Psychology & Cognitive Science", keywords: "psychology cognition learning habits perception mind" },
+    StaticUdcRow { code: "159.922", label: "Developmental & Social Psychology", keywords: "developmental social psychology empathy group dynamics behavior" },
+    StaticUdcRow { code: "159.95", label: "Memory, Attention & Mnemonics", keywords: "memory mnemonics loci recall spaced repetition fsrs attention" },
+    StaticUdcRow { code: "16", label: "Logic & Critical Thinking", keywords: "logic reasoning critical thinking argument fallacies" },
+    StaticUdcRow { code: "164", label: "Formal & Symbolic Logic", keywords: "symbolic logic propositional predicate proof truth tables" },
+    StaticUdcRow { code: "17", label: "Ethics & Moral Philosophy", keywords: "ethics morality values virtue consequentialism deontology" },
+    StaticUdcRow { code: "172", label: "Social Ethics & Mutual Aid", keywords: "social ethics mutual aid solidarity justice community" },
+    // 2 — Religion & World Traditions (equal-footing; never auto-suggested outside Wing 2)
     StaticUdcRow { code: "2", label: "Religion, Theology & World Traditions", keywords: "religion theology mythology spirituality" },
-    // 3 — Social Sciences
-    StaticUdcRow { code: "3", label: "Social Sciences", keywords: "society culture politics sociology" },
-    StaticUdcRow { code: "33", label: "Economics & Personal Finance", keywords: "economics finance money accounting investing" },
-    StaticUdcRow { code: "34", label: "Law & Civics", keywords: "law legal rights civics" },
-    StaticUdcRow { code: "37", label: "Education & Pedagogy", keywords: "education teaching study skills pedagogy" },
+    StaticUdcRow { code: "21", label: "Comparative Religion & Mythology", keywords: "comparative religion mythology folklore world traditions" },
+    StaticUdcRow { code: "22", label: "Daoism & East Asian Traditions", keywords: "daoism taoism confucianism shinto east asian traditions" },
+    StaticUdcRow { code: "233", label: "Dharmic Traditions (Hinduism, Jainism & Sikhism)", keywords: "hinduism jainism sikhism dharmic vedas gita" },
+    StaticUdcRow { code: "24", label: "Buddhism & Contemplative Traditions", keywords: "buddhism zen theravada mahayana contemplative meditation" },
+    StaticUdcRow { code: "25", label: "Indigenous & Earth Traditions", keywords: "indigenous animism earth traditions oral mythology" },
+    StaticUdcRow { code: "26", label: "Judaism", keywords: "judaism torah talmud hebrew jewish tradition" },
+    StaticUdcRow { code: "27", label: "Christianity", keywords: "christianity bible gospel church history tradition" },
+    StaticUdcRow { code: "28", label: "Islam", keywords: "islam quran hadith islamic history tradition" },
+    StaticUdcRow { code: "299", label: "Secular Humanism & Freethought", keywords: "secular humanism agnosticism atheism freethought" },
+    // 3 — Social Sciences, Commons, Law & Education
+    StaticUdcRow { code: "3", label: "Social Sciences", keywords: "society culture civic sociology" },
+    StaticUdcRow { code: "304", label: "Social Ecology & Community Life", keywords: "social ecology community resilience municipalism civic life" },
+    StaticUdcRow { code: "314", label: "Demography & Population Studies", keywords: "demography population migration census urbanization" },
+    StaticUdcRow { code: "316", label: "Sociology, Social Movements & Civic Systems", keywords: "sociology culture social movements institutions inequality" },
+    StaticUdcRow { code: "32", label: "Political Science & Public Governance", keywords: "politics governance democracy policy federalism civics" },
+    StaticUdcRow { code: "33", label: "Political Economy & Resource Systems", keywords: "political economy economics systems distribution planning" },
+    StaticUdcRow { code: "330.1", label: "Ecological & Resource-Based Economics", keywords: "ecological economics resource based economy rbe sustainability degrowth steady state" },
+    StaticUdcRow { code: "331", label: "Labor Studies, Unions & Workplace Democracy", keywords: "labor unions worker cooperatives organizing wages workplace" },
+    StaticUdcRow { code: "334", label: "Cooperatives, Commons Governance & Mutual Aid", keywords: "cooperatives commons ostrom solidarity economy mutual aid" },
+    StaticUdcRow { code: "336", label: "Public Finance, Accounting & Bookkeeping", keywords: "public finance taxation budgeting accounting bookkeeping ledger" },
+    StaticUdcRow { code: "338", label: "Production, Infrastructure & Supply Systems", keywords: "production logistics infrastructure public goods supply chains" },
+    StaticUdcRow { code: "34", label: "Law & Legal Systems", keywords: "law legal jurisprudence courts contracts" },
+    StaticUdcRow { code: "342", label: "Constitutional Law & Human Rights", keywords: "human rights civil liberties constitutional law treaties" },
+    StaticUdcRow { code: "364", label: "Public Welfare & Community Care", keywords: "social work public welfare housing community care" },
+    StaticUdcRow { code: "37", label: "Open Pedagogy & Education", keywords: "education teaching pedagogy curriculum literacy learning theory" },
+    StaticUdcRow { code: "39", label: "Cultural Anthropology & Ethnography", keywords: "anthropology ethnography kinship folklore cultural studies" },
     // 5 — Mathematics & Natural Sciences
     StaticUdcRow { code: "5", label: "Mathematics & Natural Sciences", keywords: "science stem nature" },
-    StaticUdcRow { code: "51", label: "Mathematics", keywords: "math mathematics algebra calculus geometry statistics" },
-    StaticUdcRow { code: "52", label: "Astronomy & Astrophysics", keywords: "astronomy space planets cosmos stars" },
-    StaticUdcRow { code: "53", label: "Physics", keywords: "physics mechanics optics quantum electronics" },
-    StaticUdcRow { code: "54", label: "Chemistry", keywords: "chemistry organic molecules elements lab" },
-    StaticUdcRow { code: "55", label: "Earth Sciences & Geology", keywords: "geology weather climate earth" },
-    StaticUdcRow { code: "57", label: "Biology & Ecology", keywords: "biology ecology genetics evolution botany" },
+    StaticUdcRow { code: "51", label: "Mathematics", keywords: "math mathematics discrete proofs" },
+    StaticUdcRow { code: "511", label: "Arithmetic & Number Theory", keywords: "arithmetic number theory primes divisibility modular" },
+    StaticUdcRow { code: "512", label: "Algebra & Linear Algebra", keywords: "algebra linear equations matrices vectors eigenvalues" },
+    StaticUdcRow { code: "514", label: "Geometry, Trigonometry & Topology", keywords: "geometry trigonometry euclidean topology manifolds" },
+    StaticUdcRow { code: "517", label: "Calculus & Differential Equations", keywords: "calculus derivatives integrals differential equations analysis" },
+    StaticUdcRow { code: "519.2", label: "Probability & Statistics", keywords: "probability statistics inference bayesian regression distributions" },
+    StaticUdcRow { code: "52", label: "Astronomy & Astrophysics", keywords: "astronomy space planets cosmos stars orbital astrophysics" },
+    StaticUdcRow { code: "53", label: "Physics", keywords: "physics mechanics waves energy lab" },
+    StaticUdcRow { code: "531", label: "Classical Mechanics & Thermodynamics", keywords: "mechanics kinematics newton thermodynamics entropy heat" },
+    StaticUdcRow { code: "537", label: "Electromagnetism & Optics", keywords: "electromagnetism maxwell magnetism light optics lenses" },
+    StaticUdcRow { code: "539", label: "Quantum & Modern Physics", keywords: "quantum relativity atomic nuclear particle physics" },
+    StaticUdcRow { code: "54", label: "Chemistry", keywords: "chemistry periodic table molecules elements stoichiometry" },
+    StaticUdcRow { code: "546", label: "Inorganic & Physical Chemistry", keywords: "inorganic physical chemistry acids bases reactions" },
+    StaticUdcRow { code: "547", label: "Organic Chemistry & Biochemistry", keywords: "organic chemistry biochemistry functional groups proteins dna" },
+    StaticUdcRow { code: "55", label: "Earth Sciences & Geology", keywords: "geology rocks minerals tectonics earth" },
+    StaticUdcRow { code: "551", label: "Meteorology, Oceanography & Climate Science", keywords: "meteorology weather oceanography climate atmosphere hydrology" },
+    StaticUdcRow { code: "56", label: "Paleontology", keywords: "paleontology fossils dinosaurs geological eras" },
+    StaticUdcRow { code: "57", label: "Biology & Life Sciences", keywords: "biology cell organism life science" },
+    StaticUdcRow { code: "574", label: "Ecology, Ecosystems & Biosphere", keywords: "ecology ecosystems biodiversity conservation biosphere food web" },
+    StaticUdcRow { code: "575", label: "Genetics & Evolution", keywords: "genetics evolution dna inheritance natural selection" },
+    StaticUdcRow { code: "58", label: "Botany & Plant Science", keywords: "botany plants taxonomy flora fungi physiology" },
+    StaticUdcRow { code: "59", label: "Zoology & Animal Science", keywords: "zoology animals wildlife marine biology ethology" },
     // 6 — Applied Sciences, Medicine, Engineering & Practical Crafts
     StaticUdcRow { code: "6", label: "Applied Sciences, Medicine & Technology", keywords: "technology engineering craft maker practical" },
-    StaticUdcRow { code: "61", label: "Medicine, Anatomy & Health", keywords: "medicine anatomy health fitness nutrition first aid" },
-    StaticUdcRow { code: "611", label: "Human Anatomy & Physiology", keywords: "anatomy bones muscles skeleton medical z-anatomy figure" },
-    StaticUdcRow { code: "62", label: "Engineering & Hardware", keywords: "engineering mechanical cad freecad robotics" },
-    StaticUdcRow { code: "621.3", label: "Electrical Engineering & Electronics", keywords: "electronics circuits arduino soldering electrical kicad simulide pcb" },
+    StaticUdcRow { code: "61", label: "Medicine & Clinical Health", keywords: "medicine health clinical diagnosis fitness" },
+    StaticUdcRow { code: "611", label: "Human Anatomy", keywords: "anatomy bones muscles skeleton organs z-anatomy" },
+    StaticUdcRow { code: "612", label: "Human Physiology", keywords: "physiology metabolism nervous cardiovascular respiratory" },
+    StaticUdcRow { code: "614", label: "First Aid, Public Health & Epidemiology", keywords: "first aid cpr public health epidemiology sanitation" },
+    StaticUdcRow { code: "615", label: "Pharmacology & Toxicology", keywords: "pharmacology medications drugs toxicology dosing" },
+    StaticUdcRow { code: "616", label: "Nursing & Pathology", keywords: "nursing pathology clinical care patient assessment" },
+    StaticUdcRow { code: "62", label: "Engineering & Hardware", keywords: "engineering hardware cad freecad robotics" },
+    StaticUdcRow { code: "620.9", label: "Renewable Energy & Solar Engineering", keywords: "renewable solar wind hydro battery microgrid energy" },
+    StaticUdcRow { code: "621", label: "Mechanical Engineering & Machinery", keywords: "mechanical machines gears statics dynamics freecad" },
+    StaticUdcRow { code: "621.3", label: "Electrical Engineering & Circuits", keywords: "electronics circuits ohm arduino soldering kicad simulide" },
+    StaticUdcRow { code: "621.38", label: "Embedded Electronics & PCB Design", keywords: "pcb kicad microcontrollers sensors digital logic embedded" },
     StaticUdcRow { code: "621.7", label: "3D Printing, Fabrication & Manufacturing", keywords: "3d printing slicer orcaslicer prusaslicer cnc laser fabrication" },
-    StaticUdcRow { code: "63", label: "Agriculture, Gardening & Permaculture", keywords: "gardening plants farming permaculture solarpunk" },
-    StaticUdcRow { code: "641", label: "Cooking & Culinary Arts", keywords: "cooking baking culinary food recipes kitchen" },
+    StaticUdcRow { code: "621.791", label: "Welding & Metalworking", keywords: "welding machining lathe mill metallurgy fabrication" },
+    StaticUdcRow { code: "624", label: "Civil & Structural Engineering", keywords: "civil structural bridges concrete materials surveying" },
+    StaticUdcRow { code: "63", label: "Agroecology & Farming", keywords: "agriculture farming soil agroecology composting" },
+    StaticUdcRow { code: "635", label: "Gardening & Permaculture", keywords: "gardening horticulture permaculture seeds vegetables" },
+    StaticUdcRow { code: "641", label: "Cooking, Baking & Nutrition", keywords: "cooking baking culinary food recipes fermentation nutrition" },
+    StaticUdcRow { code: "655", label: "Printmaking, Typography & Book Arts", keywords: "typography printmaking bookbinding letterpress publishing" },
     StaticUdcRow { code: "674", label: "Woodworking & Carpentry", keywords: "woodworking carpentry furniture timber joinery" },
-    StaticUdcRow { code: "68", label: "Crafts, Sewing & Making", keywords: "sewing knitting leathercraft bookbinding making" },
-    StaticUdcRow { code: "687.016", label: "Pattern Making, Sewing & Garment Design", keywords: "sewing pattern drafting garment cloth fashion tailoring marvelous ac9 seamly2d draping" },
-    // 7 — Arts, Architecture, Music & Recreation
+    StaticUdcRow { code: "68", label: "Crafts, Leatherwork & Making", keywords: "crafts leatherwork repair making tinkering" },
+    StaticUdcRow { code: "687.016", label: "Pattern Making, Sewing & Garment Design", keywords: "sewing pattern drafting garment cloth fashion tailoring seamly2d draping" },
+    StaticUdcRow { code: "69", label: "Sustainable Building & Construction Trades", keywords: "construction plumbing electrical wiring insulation masonry passive house" },
+    // 7 — Arts, Architecture, Music, Film & Recreation
     StaticUdcRow { code: "7", label: "The Arts, Recreation & Sports", keywords: "art creative design craft" },
-    StaticUdcRow { code: "72", label: "Architecture & Spatial Design", keywords: "architecture buildings urbanism interior" },
-    StaticUdcRow { code: "74", label: "Drawing, Illustration & Design", keywords: "drawing sketching illustration graphic design ui ux" },
-    StaticUdcRow { code: "75", label: "Painting & Color", keywords: "painting watercolor oil acrylic color" },
-    StaticUdcRow { code: "77", label: "Photography & Cinematography", keywords: "photography camera photo video film" },
-    StaticUdcRow { code: "78", label: "Music & Music Theory", keywords: "music theory ear training piano guitar violin composition" },
-    StaticUdcRow { code: "79", label: "Games, Film, Theater & Sports", keywords: "games chess boardgames theater sports martial arts" },
-    // 8 — Language, Linguistics & Literature (UDC moved languages from 4 -> 81!)
+    StaticUdcRow { code: "71", label: "Urbanism & Landscape Design", keywords: "urban planning transit bikeable cities landscape design" },
+    StaticUdcRow { code: "72", label: "Architecture & Spatial Design (Bonsai BIM)", keywords: "architecture buildings bim bonsai ifc interior spatial" },
+    StaticUdcRow { code: "73", label: "Sculpture, Ceramics & Pottery", keywords: "sculpture ceramics pottery clay carving" },
+    StaticUdcRow { code: "74", label: "Drawing, Illustration & Concept Art", keywords: "drawing sketching illustration anatomy perspective krita" },
+    StaticUdcRow { code: "744", label: "Graphic & UI/UX Design", keywords: "graphic design ui ux layout vector inkscape accessibility" },
+    StaticUdcRow { code: "75", label: "Painting & Color Theory", keywords: "painting watercolor oil acrylic gouache color theory" },
+    StaticUdcRow { code: "77", label: "Photography & Optics", keywords: "photography camera exposure composition darkroom" },
+    StaticUdcRow { code: "78", label: "Music & Composition", keywords: "music composition songwriting orchestration" },
+    StaticUdcRow { code: "781", label: "Music Theory, Harmony & Ear Training", keywords: "music theory intervals chords scales harmony rhythm ear training" },
+    StaticUdcRow { code: "781.6", label: "Sound Design & Digital Audio (Ardour)", keywords: "audio mixing mastering synthesis ardour acoustics sound" },
+    StaticUdcRow { code: "786", label: "Piano & Keyboard", keywords: "piano keyboard sight reading chords" },
+    StaticUdcRow { code: "787", label: "Guitar, Bass & Strings", keywords: "guitar bass violin cello strings fretboard" },
+    StaticUdcRow { code: "79", label: "Performing Arts, Games & Recreation", keywords: "performing arts recreation games" },
+    StaticUdcRow { code: "791", label: "Cinema, Filmmaking & Editing", keywords: "cinema film filmmaking cinematography camera lighting kdenlive documentary" },
+    StaticUdcRow { code: "792", label: "Theater, Acting & Stagecraft", keywords: "theater acting stagecraft voice directing" },
+    StaticUdcRow { code: "794", label: "Strategy & Board Games (Chess & Go)", keywords: "chess go boardgames tactics endgame strategy" },
+    StaticUdcRow { code: "796", label: "Athletics, Movement & Outdoor Skills", keywords: "sports athletics climbing hiking yoga mobility" },
+    // 8 — Language, Linguistics & Literature (UDC keeps class 4 vacant; languages live under 81!)
     StaticUdcRow { code: "8", label: "Languages, Linguistics & Literature", keywords: "language linguistics literature writing" },
+    StaticUdcRow { code: "808", label: "Rhetoric, Debate & Academic Writing", keywords: "rhetoric essay academic writing debate technical writing" },
     StaticUdcRow { code: "81", label: "Linguistics & World Languages", keywords: "linguistics grammar vocabulary phonetics language learning" },
+    StaticUdcRow { code: "81'34", label: "Phonetics, Phonology & IPA", keywords: "phonetics phonology ipa articulation prosody linguistics" },
     StaticUdcRow { code: "811.111", label: "English Language", keywords: "english grammar esl writing" },
     StaticUdcRow { code: "811.112.2", label: "German Language", keywords: "german deutsch a1 a2 b1 b2 grammar noun gender laura fastlane" },
     StaticUdcRow { code: "811.112.5", label: "Dutch Language", keywords: "dutch nederlands" },
+    StaticUdcRow { code: "811.113.4", label: "Danish Language", keywords: "danish dansk" },
+    StaticUdcRow { code: "811.113.5", label: "Norwegian Language", keywords: "norwegian norsk bokmal" },
+    StaticUdcRow { code: "811.113.6", label: "Swedish Language", keywords: "swedish svenska" },
+    StaticUdcRow { code: "811.124", label: "Classical Latin", keywords: "latin classical roman declension conjugation" },
     StaticUdcRow { code: "811.131.1", label: "Italian Language", keywords: "italian italiano" },
     StaticUdcRow { code: "811.133.1", label: "French Language", keywords: "french francais" },
     StaticUdcRow { code: "811.134.2", label: "Spanish Language", keywords: "spanish espanol" },
     StaticUdcRow { code: "811.134.3", label: "Portuguese Language", keywords: "portuguese portugues" },
+    StaticUdcRow { code: "811.14'02", label: "Classical Greek", keywords: "ancient classical greek attic koine" },
+    StaticUdcRow { code: "811.14'06", label: "Modern Greek", keywords: "modern greek hellenic ellinika" },
     StaticUdcRow { code: "811.161.1", label: "Russian Language", keywords: "russian cyrillic" },
-    StaticUdcRow { code: "811.411.21", label: "Arabic Language", keywords: "arabic" },
+    StaticUdcRow { code: "811.161.2", label: "Ukrainian Language", keywords: "ukrainian" },
+    StaticUdcRow { code: "811.162.1", label: "Polish Language", keywords: "polish polski" },
+    StaticUdcRow { code: "811.162.3", label: "Czech Language", keywords: "czech cesky" },
+    StaticUdcRow { code: "811.214", label: "Hindi & Urdu", keywords: "hindi urdu devanagari hindustani" },
+    StaticUdcRow { code: "811.219", label: "Sign Languages (ASL & International)", keywords: "asl sign language deaf fingerspelling bsl" },
+    StaticUdcRow { code: "811.222.1", label: "Persian (Farsi)", keywords: "persian farsi dari" },
+    StaticUdcRow { code: "811.411.16", label: "Hebrew Language", keywords: "hebrew ivrit" },
+    StaticUdcRow { code: "811.411.21", label: "Arabic Language", keywords: "arabic fusha" },
+    StaticUdcRow { code: "811.432.875", label: "Swahili Language", keywords: "swahili kiswahili" },
+    StaticUdcRow { code: "811.512.161", label: "Turkish Language", keywords: "turkish turkce" },
     StaticUdcRow { code: "811.521", label: "Japanese Language", keywords: "japanese nihongo kanji hiragana katakana jlpt" },
     StaticUdcRow { code: "811.531", label: "Korean Language", keywords: "korean hangul topik" },
-    StaticUdcRow { code: "811.581", label: "Chinese Language", keywords: "chinese mandarin hsk hanzi" },
-    StaticUdcRow { code: "82", label: "Literature & Creative Writing", keywords: "literature novels poetry creative writing storytelling worldbuilding" },
-    // 9 — Geography, Biography & History
+    StaticUdcRow { code: "811.581", label: "Chinese Language (Mandarin)", keywords: "chinese mandarin hsk hanzi pinyin" },
+    StaticUdcRow { code: "811.612.91", label: "Vietnamese Language", keywords: "vietnamese tieng viet" },
+    StaticUdcRow { code: "811.621.25", label: "Indonesian Language", keywords: "indonesian bahasa indonesia" },
+    StaticUdcRow { code: "82", label: "Literature, Poetry & Screenwriting", keywords: "literature novels poetry creative writing storytelling worldbuilding screenplay" },
+    // 9 — Geography, Archaeology & World History
     StaticUdcRow { code: "9", label: "Geography, Biography & History", keywords: "history geography cartography maps" },
+    StaticUdcRow { code: "902", label: "Archaeology & Material Culture", keywords: "archaeology excavation artifacts ancient material culture" },
     StaticUdcRow { code: "91", label: "Geography, Cartography & OpenStreetMap", keywords: "geography maps cartography osm openstreetmap gis qgis surveying travel" },
-    StaticUdcRow { code: "93", label: "History & World Civilizations", keywords: "history ancient medieval modern world history" },
+    StaticUdcRow { code: "911", label: "World Countries, Capitals & Biomes", keywords: "countries capitals flags world map biomes geography" },
+    StaticUdcRow { code: "930", label: "Historiography & Primary Sources", keywords: "historiography primary sources archival research historical method" },
+    StaticUdcRow { code: "930.85", label: "Social, Labor & Cultural World History", keywords: "social history labor history cultural history civilizations world history" },
+    StaticUdcRow { code: "931", label: "Ancient Civilizations", keywords: "ancient history mesopotamia egypt greece rome indus" },
+    StaticUdcRow { code: "94", label: "Modern & European Social History", keywords: "european modern history revolutions industrialization labor movements" },
+    StaticUdcRow { code: "95", label: "Asian History", keywords: "asian history east south southeast asia silk road" },
+    StaticUdcRow { code: "96", label: "African History", keywords: "african history kingdoms decolonization continent" },
+    StaticUdcRow { code: "97", label: "Indigenous & Americas History", keywords: "indigenous history americas latin america north america" },
 ];
 
 /// Return the top-level UDC wing (`0`..`9`, skipping vacant `4`) for any UDC code.
@@ -191,6 +295,69 @@ fn to_udc_entry(row: &StaticUdcRow) -> UdcEntry {
         wing_code: wing_code.to_string(),
         wing_label: wing_label.to_string(),
         heading_deg: udc_branch_heading_deg(row.code),
+    }
+}
+
+/// A node inside the hierarchical UDC drill-down browser.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UdcTreeNode {
+    pub code: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_code: Option<String>,
+    pub has_children: bool,
+    pub heading_deg: f64,
+}
+
+/// True when `child` is a strict hierarchical UDC descendant of `parent`
+/// (e.g. `"611"` under `"61"`, `"004.92"` under `"004.9"`, `"811.112.2"` under `"81"`,
+/// while `"82"` is NOT under `"81"`).
+pub fn is_strict_udc_descendant(child: &str, parent: &str) -> bool {
+    let c = child.trim();
+    let p = parent.trim();
+    !p.is_empty() && c != p && c.starts_with(p)
+}
+
+/// Return the immediate child nodes beneath `parent_code` (or the 9 top-level wings when `None`).
+pub fn list_udc_children(parent_code: Option<&str>) -> Vec<UdcTreeNode> {
+    let parent = parent_code.map(str::trim).filter(|s| !s.is_empty());
+    match parent {
+        None => UDC_WINGS
+            .iter()
+            .map(|(code, label)| UdcTreeNode {
+                code: (*code).to_string(),
+                label: (*label).to_string(),
+                parent_code: None,
+                has_children: UDC_CATALOG
+                    .iter()
+                    .any(|r| is_strict_udc_descendant(r.code, code)),
+                heading_deg: udc_branch_heading_deg(code),
+            })
+            .collect(),
+        Some(p) => {
+            let mut nodes: Vec<UdcTreeNode> = UDC_CATALOG
+                .iter()
+                .filter(|row| is_strict_udc_descendant(row.code, p))
+                .filter(|row| {
+                    !UDC_CATALOG.iter().any(|mid| {
+                        is_strict_udc_descendant(mid.code, p)
+                            && is_strict_udc_descendant(row.code, mid.code)
+                    })
+                })
+                .map(|row| UdcTreeNode {
+                    code: row.code.to_string(),
+                    label: row.label.to_string(),
+                    parent_code: Some(p.to_string()),
+                    has_children: UDC_CATALOG
+                        .iter()
+                        .any(|r| is_strict_udc_descendant(r.code, row.code)),
+                    heading_deg: udc_branch_heading_deg(row.code),
+                })
+                .collect();
+            nodes.sort_by(|a, b| a.code.cmp(&b.code));
+            nodes
+        }
     }
 }
 
@@ -328,5 +495,49 @@ mod tests {
         assert!(h_cs < 40.0);
         assert!(h_de > 280.0 && h_de < 320.0);
         assert!(h_jp > h_de); // Sub-branches fan cleanly inside Wing 8!
+    }
+
+    #[test]
+    fn udc_tree_drills_down_from_wings_to_german_and_3d_design() {
+        let wings = list_udc_children(None);
+        assert_eq!(wings.len(), 9);
+        assert!(wings.iter().all(|w| w.has_children));
+
+        let lang_l1 = list_udc_children(Some("8"));
+        assert!(lang_l1.iter().any(|n| n.code == "81" && n.has_children));
+        assert!(lang_l1.iter().any(|n| n.code == "82"));
+        assert!(!lang_l1.iter().any(|n| n.code == "811.112.2"));
+
+        let lang_l2 = list_udc_children(Some("81"));
+        assert!(lang_l2.iter().any(|n| n.code == "811.112.2" && n.label.contains("German")));
+
+        let cs_l1 = list_udc_children(Some("0"));
+        assert!(cs_l1.iter().any(|n| n.code == "004" && n.has_children));
+        let cs_l2 = list_udc_children(Some("004"));
+        assert!(cs_l2.iter().any(|n| n.code == "004.9" && n.has_children));
+        let cs_l3 = list_udc_children(Some("004.9"));
+        assert!(cs_l3.iter().any(|n| n.code == "004.92" && n.label.contains("3D Design")));
+    }
+
+    #[test]
+    fn expanded_catalog_covers_all_nine_wings_with_rich_subdivisions() {
+        assert!(
+            UDC_CATALOG.len() >= 150,
+            "expected >= 150 UDC catalog entries, found {}",
+            UDC_CATALOG.len()
+        );
+        for wing in ["0", "1", "2", "3", "5", "6", "7", "8", "9"] {
+            let children = list_udc_children(Some(wing));
+            assert!(
+                children.len() >= 3,
+                "wing {wing} should have rich direct subdivisions, got {}",
+                children.len()
+            );
+        }
+        assert_eq!(suggest_udc_for_course("Resource-Based Economics", "").unwrap().code, "330.1");
+        assert_eq!(suggest_udc_for_course("Cooperatives & Commons", "").unwrap().code, "334");
+        assert_eq!(suggest_udc_for_course("Labor Studies & Unions", "").unwrap().code, "331");
+        assert_eq!(suggest_udc_for_course("Labor History", "").unwrap().code, "930.85");
+        assert_eq!(suggest_udc_for_course("Classical Latin", "").unwrap().code, "811.124");
     }
 }

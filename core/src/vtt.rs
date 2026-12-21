@@ -65,12 +65,14 @@ fn clean_cue_line(line: &str) -> String {
             out.push(ch);
         }
     }
-    out.replace("&nbsp;", " ")
+    let cleaned = out
+        .replace("&nbsp;", " ")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&#39;", "'")
+        .replace("&#39;", "'");
+    crate::text_hygiene::sanitize_text_encoding(&cleaned)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

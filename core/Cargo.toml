@@ -15,6 +15,8 @@ chrono = { version = "0.4", features = ["serde"] }
 pdf-extract = "0.12"
 # `regex` parses the regular "Exercise N:" / numbered-item / "(solution)" markers in worksheet text.
 regex = "1"
+# `flate2` decompresses DEFLATE entries inside native Anki `.apkg` / `.colpkg` ZIP archives (offline-cached).
+flate2 = "1.1"
 
 [dev-dependencies]
 # `lopdf` (already a pdf-extract dependency) exposes PDF image XObjects in `examples/pdfimages.rs`.

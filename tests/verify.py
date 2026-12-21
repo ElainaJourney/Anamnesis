@@ -801,6 +801,332 @@ def test_cross_browser_packaging():
         assert "sidebar_action" not in cr_manifest
 
 
+def test_reviewer_demo_and_update_manifest():
+    demo_root = os.path.join(ROOT, "docs/demo")
+    mp4_path = os.path.join(demo_root, "media/sample-lesson.mp4")
+    vtt_path = os.path.join(demo_root, "media/sample-lesson.vtt")
+    pdf_path = os.path.join(demo_root, "media/field-reference.pdf")
+    assert os.path.isfile(mp4_path), f"Missing demo video: {mp4_path}"
+    assert os.path.getsize(mp4_path) >= 100 * 1024, (
+        f"Demo video too small ({os.path.getsize(mp4_path)} bytes); must be >= 102400 bytes"
+    )
+    with open(vtt_path, "r", encoding="utf-8") as f:
+        assert f.read().startswith("WEBVTT"), "sample-lesson.vtt must start with WEBVTT"
+    with open(pdf_path, "rb") as f:
+        assert f.read(5) == b"%PDF-", "field-reference.pdf must be a valid PDF"
+
+    api_root = os.path.join(demo_root, "api/course_player/v2")
+    for rel in [
+        "courses/open-cartography-demo.json",
+        "lessons/101.json",
+        "quizzes/102.json",
+        "lessons/103.json",
+    ]:
+        p = os.path.join(api_root, rel)
+        assert os.path.isfile(p), f"Missing static demo API payload: {p}"
+        with open(p, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        if rel.endswith("quizzes/102.json"):
+            assert len(payload["questions"]) == 3, "Demo quiz must have 3 questions"
+        if rel.endswith("lessons/103.json"):
+            assert payload["lesson"]["drm_enabled"] is True, "Lesson 103 must declare drm_enabled: true"
+
+    assert os.path.isfile(os.path.join(demo_root, "AMO_REVIEWER_NOTES.md"))
+
+    # Verify update manifest target priority selection (deterministic best payload per OS/arch).
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for fname in [
+            "Anamnesis_1.1.0_amd64.deb",
+            "Anamnesis_1.1.0_amd64.AppImage",
+            "Anamnesis_1.1.0_aarch64.app.tar.gz",
+            "Anamnesis_1.1.0_aarch64.dmg",
+            "Anamnesis_1.1.0_x64_en-US.msi",
+            "Anamnesis_1.1.0_x64-setup.exe",
+        ]:
+            with open(os.path.join(tmpdir, fname), "wb") as f:
+                f.write(b"fake-installer-" + fname.encode("utf-8"))
+        out_json = os.path.join(tmpdir, "latest.json")
+        gen_script = os.path.join(ROOT, "packaging/generate_update_manifest.py")
+        proc = subprocess.run(
+            [sys.executable, gen_script, "v1.1.0", tmpdir, "https://example.invalid/rel", out_json],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "ANAMNESIS_RELEASE_SIGNING_KEY_HEX": ""},
+        )
+        assert proc.returncode == 0, f"generate_update_manifest.py failed:\n{proc.stderr}"
+        with open(out_json, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+        assert manifest["version"] == "1.1.0"
+        assert manifest["platforms"]["linux-x86_64"]["url"].endswith(".AppImage")
+        assert manifest["platforms"]["darwin-aarch64"]["url"].endswith(".dmg")
+        assert manifest["platforms"]["windows-x86_64"]["url"].endswith(".exe")
+        assert len(manifest["platforms"]["linux-x86_64"]["sha256"]) == 64
+
+
+def test_thinkific_audio_retry_and_quiz_decoding():
+    js_harness = f"""
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/spec.js'))});
+    load({json.dumps(os.path.join(EXT_DIR, 'lib/html-to-md.js'))});
+
+    function assertOk(cond, msg) {{
+      if (!cond) throw new Error(msg);
+    }}
+
+    const Spec = globalThis.AnamnesisSpec;
+    const Md = globalThis.AnamnesisMarkdown;
+
+    // 1. reconcileCourseManifest preserves distinct /audios/<id>, /quizzes/<id>, /pdfs/<id>, /presentations/<id> lessons
+    const rawManifest = Spec.buildCourseManifest({{
+      id: 'speedy-audio-test',
+      title: 'Speedy Audio Test',
+      modules: [{{
+        id: '01_Unit_1',
+        title: 'Unit 1',
+        lessons: [
+          {{
+            id: '01_Audio_A',
+            title: 'Dialogue A',
+            sourceUrl: 'https://school.example/courses/take/a1/audios/1001-dialogue-a',
+            assets: [{{ type: 'audio', file: 'assets/dialogue_a.mp3', status: 'archived' }}]
+          }},
+          {{
+            id: '02_Audio_B',
+            title: 'Dialogue B',
+            sourceUrl: 'https://school.example/courses/take/a1/audios/1002-dialogue-b',
+            assets: [{{ type: 'audio', file: 'assets/dialogue_b.mp3', status: 'archived' }}]
+          }},
+          {{
+            id: '03_Quiz_A',
+            title: 'Quiz A',
+            sourceUrl: 'https://school.example/courses/take/a1/quizzes/1003-quiz-a',
+            assets: [{{ type: 'quiz', file: 'quiz_01/quiz.json', status: 'archived' }}]
+          }},
+          {{
+            id: '04_Slides_A',
+            title: 'Slides A',
+            sourceUrl: 'https://school.example/courses/take/a1/presentations/1004-slides-a',
+            assets: [{{ type: 'pdf', file: 'assets/slides.pdf', status: 'archived' }}]
+          }},
+          {{
+            id: '02_Audio_B_dup',
+            title: 'Dialogue B Dup',
+            sourceUrl: 'https://school.example/courses/take/a1/audios/1002-dialogue-b?auto_play=true',
+            assets: [{{ type: 'notes', file: 'lesson.md', status: 'archived' }}]
+          }}
+        ]
+      }}]
+    }});
+    const rec = Spec.reconcileCourseManifest(rawManifest, {{ verifyDisk: false }});
+    const lessons = rec.manifest.modules[0].lessons;
+    assertOk(lessons.length === 4, 'expected 4 deduped lessons, got ' + lessons.length);
+    assertOk(lessons[0].assets.some(a => a.type === 'audio' && a.file === 'assets/dialogue_a.mp3'), 'audio_a preserved');
+    assertOk(lessons[1].assets.some(a => a.type === 'audio' && a.file === 'assets/dialogue_b.mp3'), 'audio_b preserved');
+    assertOk(lessons[1].assets.some(a => a.type === 'notes' && a.file === 'lesson.md'), 'dup audio lesson merged');
+    assertOk(rec.stats.mergedDuplicateLessons === 1, 'exactly 1 duplicate audio lesson merged');
+
+    // 2. htmlToMarkdown preserves <audio src="..."> and <audio><source src="..."></audio> with linkMap rewriting
+    const md1 = Md.htmlToMarkdown(
+      '<p>Listen:</p><audio controls src="https://cdn.example/dl/123?x=1"></audio>',
+      {{ linkMap: {{ 'https://cdn.example/dl/123?x=1': './assets/track_01.mp3' }} }}
+    );
+    assertOk(md1.includes('[🔊 Lesson Audio](./assets/track_01.mp3)'), 'direct audio tag not rewritten: ' + md1);
+
+    const md2 = Md.htmlToMarkdown(
+      '<audio controls><source src="https://cdn.example/audio/greet.m4a" type="audio/mp4"></audio>',
+      {{ linkMap: {{ 'https://cdn.example/audio/greet.m4a': './assets/greet.m4a' }} }}
+    );
+    assertOk(md2.includes('[🔊 Lesson Audio](./assets/greet.m4a)'), 'source audio tag not rewritten: ' + md2);
+
+    // 3. reconcileCourseManifest heals false-positive drm-protected Wistia/MP4 video assets
+    //    while preserving genuine Widevine/VdoCipher DRM streams.
+    const drmManifest = Spec.buildCourseManifest({{
+      id: 'drm-heal-test',
+      title: 'DRM Heal Test',
+      modules: [{{
+        id: '01_Unit',
+        title: 'Unit 1',
+        lessons: [
+          {{
+            id: '01_False_Pos',
+            title: 'Driver License Vocab',
+            sourceUrl: 'https://school.example/courses/take/a1/lessons/101',
+            assets: [{{
+              type: 'video',
+              file: 'video.mp4',
+              status: 'drm-protected',
+              streams: [{{ kind: 'wistia', url: 'https://fast.wistia.net/embed/iframe/abc12345', drmProtected: true }}]
+            }}]
+          }},
+          {{
+            id: '02_True_Drm',
+            title: 'Protected Video',
+            sourceUrl: 'https://school.example/courses/take/a1/lessons/102',
+            assets: [{{
+              type: 'video',
+              file: 'video.mp4',
+              status: 'drm-protected',
+              streams: [{{ kind: 'dash', url: 'https://demo.invalid/protected/manifest.mpd', drmProtected: true }}]
+            }}]
+          }},
+          {{
+            id: '03_Phantom_Drm',
+            title: 'Text Only Lesson',
+            sourceUrl: 'https://school.example/courses/take/a1/lessons/103',
+            assets: [
+              {{ type: 'notes', file: 'lesson.md', status: 'archived' }},
+              {{ type: 'video', file: 'video.mp4', status: 'drm-protected', streams: [] }}
+            ]
+          }}
+        ]
+      }}]
+    }});
+    const drmRec = Spec.reconcileCourseManifest(drmManifest, {{ verifyDisk: false }});
+    const fpAsset = drmRec.manifest.modules[0].lessons[0].assets[0];
+    const tpAsset = drmRec.manifest.modules[0].lessons[1].assets[0];
+    const phantomAssets = drmRec.manifest.modules[0].lessons[2].assets;
+    assertOk(fpAsset.status === 'expected', 'false-positive DRM should heal to expected, got ' + fpAsset.status);
+    assertOk(fpAsset.streams[0].drmProtected === false, 'false-positive stream flag should clear');
+    assertOk(tpAsset.status === 'drm-protected', 'real DASH/DRM stream with no MP4 must stay drm-protected');
+    assertOk(!phantomAssets.some(a => a.type === 'video'), 'phantom empty-stream DRM video must be removed');
+
+    print('thinkific audio/md ok');
+    """
+    out = run_jsc(js_harness)
+    assert out == "thinkific audio/md ok", out
+
+    with open(os.path.join(EXT_DIR, "adapters/thinkific.js"), "r", encoding="utf-8") as f:
+        thinkific_src = f.read()
+    for needle in [
+        "/api/course_player/v2/audios/",
+        "/api/course_player/v2/audio/",
+        "/api/course_player/v2/audio_files/",
+        "/api/course_player/v2/structured_lessons/",
+        "/api/course_player/v2/presentations/",
+        "inferAudioExtFromHints",
+        "inferPdfFromUrlHints",
+        "extractPolymorphicId",
+        "extractPolymorphicType",
+        "isDrmProtectedUrl",
+        "fetchThinkificContentPlayHtml",
+        "parseRetryAfterMs",
+        "checkpointOnly: !isFinal",
+        "innerType.includes('audio')",
+        "res.isAudio && res.audioUrl",
+        "audiosSaved",
+    ]:
+        assert needle in thinkific_src, f"Missing expected Thinkific safeguard: {needle}"
+
+    # 4. Run real DRM / polymorphic / recursive audio extractor logic from thinkific.js in JSC
+    def extract_js_decl(src, marker):
+        start = src.index(marker)
+        brace_open = src.index("{", start)
+        depth = 0
+        for idx in range(brace_open, len(src)):
+            if src[idx] == "{":
+                depth += 1
+            elif src[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    return src[start : idx + 1]
+        raise AssertionError(f"Unclosed block for {marker}")
+
+    drm_re_line = next(line for line in thinkific_src.splitlines() if line.strip().startswith("const DRM_URL_RE ="))
+    audio_re_line = next(line for line in thinkific_src.splitlines() if line.strip().startswith("const AUDIO_EXT_RE ="))
+    stream_pats = extract_js_decl(thinkific_src, "const STREAM_PATTERNS =").replace("{", "")  # unused; build array via lines
+    sp_start = thinkific_src.index("const STREAM_PATTERNS = [")
+    sp_end = thinkific_src.index("];", sp_start) + 2
+    stream_pats_src = thinkific_src[sp_start:sp_end]
+
+    thinkific_fn_harness = f"""
+    const window = {{ location: {{ href: 'https://school.example/courses/take/a1/lessons/101' }} }};
+    const capturedStreams = new Map();
+    {drm_re_line}
+    {audio_re_line}
+    {stream_pats_src}
+    {extract_js_decl(thinkific_src, "function isDrmProtectedUrl(")}
+    {extract_js_decl(thinkific_src, "function inferAudioExtFromHints(")}
+    {extract_js_decl(thinkific_src, "function inferPdfFromUrlHints(")}
+    {extract_js_decl(thinkific_src, "function classifyResourceUrl(")}
+    {extract_js_decl(thinkific_src, "function extractPolymorphicId(")}
+    {extract_js_decl(thinkific_src, "function extractPolymorphicType(")}
+    {extract_js_decl(thinkific_src, "function extractPdfsFromHtmlAndDom(")}
+    {extract_js_decl(thinkific_src, "function extractMediaFromApiPayload(")}
+
+    function assertOk(cond, msg) {{
+      if (!cond) throw new Error(msg);
+    }}
+
+    // A. DRM false-positive checks
+    assertOk(!isDrmProtectedUrl('https://cdn.example/video.mp4?X-Amz-Signature=a8dRm9licencecenc00'), 'S3 sig hash must NOT trigger DRM');
+    assertOk(!isDrmProtectedUrl('https://school.example/lessons/drivers-license-vocabulary'), 'prose "license" must NOT trigger DRM');
+    assertOk(isDrmProtectedUrl('https://cdn.example/widevine/master.m3u8'), 'widevine URL MUST trigger DRM');
+    assertOk(isDrmProtectedUrl('https://player.vdocipher.com/v2/embed'), 'vdocipher URL MUST trigger DRM');
+
+    // B. Polymorphic contentable extraction
+    assertOk(extractPolymorphicId({{ id: 1, contentable: 998877 }}) === 998877, 'integer contentable ID');
+    assertOk(extractPolymorphicId({{ id: 1, contentable: {{ id: 4455, type: 'Audio' }} }}) === 4455, 'object contentable ID');
+    assertOk(extractPolymorphicType({{ contentable: {{ id: 4455, type: 'Audio' }} }}) === 'Audio', 'object contentable type');
+
+    // C. Recursive audio extraction (audio_files[], signed_url, origin_filename, S3 query params)
+    const samplePayload = {{
+      lesson: {{
+        title: 'Driver License Dialogue',
+        body: '<p>We talk about your driver license and licence innocence.</p>',
+        protected: true
+      }},
+      audio_files: [
+        {{
+          origin_filename: 'dialogue_01.mp3',
+          signed_url: 'https://s3.example/blob/abc123?response-content-disposition=attachment%3B%20filename%3D%22dialogue_01.mp3%22&X-Amz-Signature=deadbeefdrm01'
+        }}
+      ],
+      blocks: [
+        {{
+          type: 'audio',
+          title: 'Pronunciation Drill',
+          url: 'https://s3.example/opaque/999?response-content-type=audio%2Fmpeg'
+        }}
+      ]
+    }};
+    const extracted = extractPdfsFromHtmlAndDom('', null, 'https://school.example/courses/take/a1/audios/99', samplePayload);
+    assertOk(extracted.length === 2, 'expected 2 extracted audio assets, got ' + extracted.length);
+    assertOk(extracted.every(x => x.kind === 'audio' && x.ext === 'mp3'), 'both assets must be mp3 audio: ' + JSON.stringify(extracted));
+
+    const media = extractMediaFromApiPayload(samplePayload, 'https://school.example/courses/take/a1/audios/99');
+    assertOk(media.drmProtected === false, 'prose "license" / "protected": true / S3 signature MUST NOT set drmProtected');
+
+    // D. Demo Lesson 103 explicit `"drm_enabled": true` MUST still flag DRM!
+    const drmLesson = extractMediaFromApiPayload({{ lesson: {{ drm_enabled: true }} }}, 'https://school.example/courses/take/demo/lessons/103');
+    assertOk(drmLesson.drmProtected === true, 'explicit drm_enabled: true must still set drmProtected');
+
+    print('thinkific real-fn ok');
+    """
+    fn_out = run_jsc(thinkific_fn_harness)
+    assert fn_out == "thinkific real-fn ok", fn_out
+
+    with open(os.path.join(EXT_DIR, "adapters/thinkific-tracker.js"), "r", encoding="utf-8") as f:
+        tracker_src = f.read()
+    assert "audios|videos|presentations" in tracker_src, "Tracker missing audio/video/presentation route IDs"
+
+    with open(os.path.join(EXT_DIR, "background.js"), "r", encoding="utf-8") as f:
+        bg_src = f.read()
+    for needle in [
+        "mediaIsAudio",
+        "bestAudio",
+        "pendingBlobObjectUrls",
+        "revokePendingBlobUrl",
+        "activeAssetDownloads",
+        "healMisnamedPdfAudioOnDisk",
+        "const isCheckpoint = Boolean(msg.checkpointOnly);",
+        "settings.includeHtmlQuizzesInZip !== false",
+        "WISTIA|MP4|HLS|AUDIO",
+    ]:
+        assert needle in bg_src, f"Missing expected background.js safeguard: {needle}"
+    cap_start = bg_src.index("async function captureLinkedQuiz(")
+    cap_end = bg_src.index("function normalizePlainMatchText(")
+    assert "cleanCourseId" not in bg_src[cap_start:cap_end], "Stray cleanCourseId typo in captureLinkedQuiz!"
+
+
 if __name__ == "__main__":
     run_test("manifest.json MV3 + AMO compliance & file references", test_manifest_and_amo)
     run_test("all extension JS files parse cleanly (JSC syntax check)", test_all_js_syntax)
@@ -810,4 +1136,6 @@ if __name__ == "__main__":
     run_test("ImportBundle adapter contract (JSC)", test_import_bundle_in_jsc)
     run_test("Version alignment (1.1.0) and Godot SDK byte parity", test_version_alignment_and_godot_sdk_parity)
     run_test("Cross-browser packaging (Firefox AMO + Chromium MV3)", test_cross_browser_packaging)
+    run_test("Reviewer demo fixture & update manifest priority", test_reviewer_demo_and_update_manifest)
+    run_test("Thinkific audio, retry/checkpoint, and markdown audio preservation", test_thinkific_audio_retry_and_quiz_decoding)
     print(f"\nAll {passed} verification suites passed!")

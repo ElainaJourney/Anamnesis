@@ -86,6 +86,12 @@ pub struct FriendProfileCard {
     #[serde(default)]
     pub total_study_minutes: u64,
     #[serde(default)]
+    pub study_flame: u8,
+    #[serde(default)]
+    pub craft_flame: u8,
+    #[serde(default)]
+    pub give_flame: u8,
+    #[serde(default)]
     pub status_text: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub iroh_node_id: String,
@@ -125,6 +131,12 @@ pub struct FriendRecord {
     pub completed_lessons_count: usize,
     #[serde(default)]
     pub total_study_minutes: u64,
+    #[serde(default)]
+    pub study_flame: u8,
+    #[serde(default)]
+    pub craft_flame: u8,
+    #[serde(default)]
+    pub give_flame: u8,
     #[serde(default)]
     pub status_text: String,
     #[serde(default)]
@@ -576,15 +588,11 @@ pub fn build_my_profile_card(
 
     let status_text = if !identity.share_streaks {
         "Studying offline".to_string()
-    } else if summary.studied_today {
-        format!(
-            "Studied today · {} lessons done",
-            summary.completed_lessons_count
-        )
-    } else if summary.current_streak > 0 {
-        format!("{}d streak active", summary.current_streak)
     } else {
-        "Ready to study".to_string()
+        format!(
+            "Flame: Learn {}% · {} done",
+            summary.flame.study_pct, summary.completed_lessons_count
+        )
     };
 
     let mut card = FriendProfileCard {
@@ -610,6 +618,21 @@ pub fn build_my_profile_card(
         },
         total_study_minutes: if identity.share_streaks {
             summary.total_study_minutes
+        } else {
+            0
+        },
+        study_flame: if identity.share_streaks {
+            summary.flame.study_pct
+        } else {
+            0
+        },
+        craft_flame: if identity.share_streaks {
+            summary.flame.craft_pct
+        } else {
+            0
+        },
+        give_flame: if identity.share_streaks {
+            summary.flame.give_pct
         } else {
             0
         },
@@ -717,6 +740,9 @@ pub fn upsert_friend_from_card(
         existing.studied_today = card.studied_today;
         existing.completed_lessons_count = card.completed_lessons_count;
         existing.total_study_minutes = card.total_study_minutes;
+        existing.study_flame = card.study_flame;
+        existing.craft_flame = card.craft_flame;
+        existing.give_flame = card.give_flame;
         existing.status_text = card.status_text.clone();
         if !card.iroh_node_id.is_empty() {
             existing.iroh_node_id = card.iroh_node_id.clone();
@@ -743,6 +769,9 @@ pub fn upsert_friend_from_card(
             studied_today: card.studied_today,
             completed_lessons_count: card.completed_lessons_count,
             total_study_minutes: card.total_study_minutes,
+            study_flame: card.study_flame,
+            craft_flame: card.craft_flame,
+            give_flame: card.give_flame,
             status_text: card.status_text.clone(),
             iroh_node_id: card.iroh_node_id.clone(),
             iroh_relay_url: card.iroh_relay_url.clone(),
@@ -1040,6 +1069,9 @@ mod tests {
             studied_today: true,
             completed_lessons_count: 42,
             total_study_minutes: 310,
+            study_flame: 64,
+            craft_flame: 40,
+            give_flame: 0,
             status_text: "Studied today · 42 lessons done".to_string(),
             iroh_node_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
             iroh_relay_url: "https://use1-1.relay.iroh.network./".to_string(),
@@ -1084,6 +1116,9 @@ mod tests {
             studied_today: true,
             completed_lessons_count: 19,
             total_study_minutes: 180,
+            study_flame: 52,
+            craft_flame: 28,
+            give_flame: 0,
             status_text: "Studied today".to_string(),
             iroh_node_id: "abcdef0123456789".to_string(),
             iroh_relay_url: String::new(),

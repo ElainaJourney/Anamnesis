@@ -356,6 +356,9 @@
         if (res.pdfsOnPage && res.pdfsOnPage.length > 0) {
           badges.appendChild(makeBadge(res.pdfsOnPage.length + ' PDF(s)', ''));
         }
+        if (res.audiosOnPage && res.audiosOnPage.length > 0) {
+          badges.appendChild(makeBadge(res.audiosOnPage.length + ' Audio(s)', 'ok'));
+        }
 
         $('thinkific-actions').classList.remove('hidden');
         renderStreamsList(res.streams || []);
@@ -475,6 +478,7 @@
         if (res && res.ok) {
           const parts = [];
           if (res.videosQueued) parts.push(res.videosQueued + ' video');
+          if (res.audiosSaved) parts.push(res.audiosSaved + ' audio(s)');
           if (res.pdfsSaved) parts.push(res.pdfsSaved + ' PDF(s)');
           if (res.nativeQuizzesSaved) parts.push(res.nativeQuizzesSaved + ' native quiz(zes)');
           if (res.imagesSaved) parts.push(res.imagesSaved + ' image(s)');
@@ -537,6 +541,7 @@
             (res.cancelled ? 'Stopped early: ' : 'Course downloaded to Downloads/' + (res.diskPath || '') + ': ') +
               res.lessonsArchived + '/' + res.lessonsTotal + ' lessons, ' +
               res.videosQueued + ' video(s), ' +
+              (res.audiosSaved ? res.audiosSaved + ' audio(s), ' : '') +
               (res.pdfsSaved ? res.pdfsSaved + ' PDF(s), ' : '') +
               res.imagesSaved + ' image(s), ' +
               (res.nativeQuizzesSaved ? res.nativeQuizzesSaved + ' Thinkific quiz(zes), ' : '') +
@@ -712,11 +717,13 @@
               showToast(
                 'archive-toast',
                 'All ' + (vRes.skippedValid || 0) + ' video(s) already valid on disk' +
+                  (vRes.pdfsRepaired ? ' (backfilled ' + vRes.pdfsRepaired + ' PDF/audio file(s))' : '') +
                   (vRes.cleanedBroken ? ' (cleaned ' + vRes.cleanedBroken + ' broken stub)' : '') +
                   (vRes.skippedDrm ? ' (' + vRes.skippedDrm + ' DRM skipped)' : '') + '.'
               );
             } else {
               const notes = [];
+              if (vRes.pdfsRepaired) notes.push('backfilled ' + vRes.pdfsRepaired + ' PDF/audio');
               if (vRes.cleanedBroken) notes.push('cleaned ' + vRes.cleanedBroken + ' broken');
               if (vRes.skippedValid) notes.push(vRes.skippedValid + ' already valid');
               if (vRes.skippedDrm) notes.push(vRes.skippedDrm + ' DRM skipped');

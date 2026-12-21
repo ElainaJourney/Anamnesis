@@ -235,3 +235,60 @@ code {
     0 0 0 5px rgba(244, 46, 177, 0.4),
     0 0 18px rgba(23, 232, 226, 0.45) !important;
 }
+
+/* Subject-native rich text: LaTeX math, chemistry formulas & code blocks */
+.study-math {
+  font-family: "STIX Two Math", "Cambria Math", Georgia, serif;
+  font-size: 1.04em;
+  letter-spacing: 0.01em;
+}
+.study-math-block {
+  display: block;
+  text-align: center;
+  margin: 0.45rem 0;
+  padding: 0.4rem 0.65rem;
+  border-radius: 8px;
+  background: rgba(23, 232, 226, 0.06);
+  border: 1px solid rgba(23, 232, 226, 0.22);
+}
+.study-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.14em;
+  line-height: 1.05;
+  font-size: 0.88em;
+}
+.study-frac > .num {
+  padding: 0 0.2em 0.08em;
+  border-bottom: 1.4px solid currentColor;
+}
+.study-frac > .den {
+  padding: 0.08em 0.2em 0;
+}
+.study-rad {
+  border-top: 1.3px solid currentColor;
+  padding: 0 0.12em;
+}
+.study-code {
+  display: block;
+  margin: 0.5rem 0;
+  padding: 0.7rem 0.9rem;
+  border-radius: 8px;
+  background: rgba(8, 4, 20, 0.88);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  overflow-x: auto;
+  text-align: left;
+  white-space: pre;
+}
+.study-inline-code {
+  padding: 0.1rem 0.35rem;
+  border-radius: 5px;
+  background: rgba(154, 134, 224, 0.16);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9em;
+}

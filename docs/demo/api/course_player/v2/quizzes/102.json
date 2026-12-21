@@ -1,0 +1,45 @@
+{
+  "quiz": {
+    "id": 102,
+    "name": "Knowledge Check: Archive Standard Quiz",
+    "question_ids": [1, 2, 3]
+  },
+  "questions": [
+    {
+      "id": 1,
+      "position": 1,
+      "display_type": "radio",
+      "prompt": "Which open taxonomy does Anamnesis use to organize courses and knowledge branches?",
+      "text_explanation": "Anamnesis uses the open Universal Decimal Classification (UDC) so subjects can subdivide cleanly without proprietary restrictions.",
+      "choices": [
+        { "id": 11, "text": "Universal Decimal Classification (UDC)", "correct": true },
+        { "id": 12, "text": "Proprietary numbered store categories", "correct": false },
+        { "id": 13, "text": "Alphabetical flat folders only", "correct": false }
+      ]
+    },
+    {
+      "id": 2,
+      "position": 2,
+      "display_type": "radio",
+      "prompt": "Where does Anamnesis record learner progress, quiz scores, and spaced-repetition reviews?",
+      "text_explanation": "Course folders stay read-only; progress is appended separately to state/events.jsonl.",
+      "choices": [
+        { "id": 21, "text": "Inside each course's lesson.md file", "correct": false },
+        { "id": 22, "text": "In the separate append-only state/events.jsonl log", "correct": true },
+        { "id": 23, "text": "On a mandatory central cloud server", "correct": false }
+      ]
+    },
+    {
+      "id": 3,
+      "position": 3,
+      "display_type": "radio",
+      "prompt": "What does the extension do when it encounters a DRM-protected stream?",
+      "text_explanation": "The extension is strictly DRM-free: it flags the stream as drm-protected without attempting any bypass, while archiving notes and quizzes.",
+      "choices": [
+        { "id": 31, "text": "Attempts to decrypt the media stream", "correct": false },
+        { "id": 32, "text": "Flags it as drm-protected and archives surrounding notes & quizzes", "correct": true },
+        { "id": 33, "text": "Deletes the entire course syllabus", "correct": false }
+      ]
+    }
+  ]
+}

@@ -464,7 +464,7 @@
 
     const lessonIdentityKey = (lesson) => {
       const url = String((lesson && lesson.sourceUrl) || '').split('?')[0].replace(/\/+$/, '');
-      const numMatch = url.match(/\/lessons\/(\d+)/i);
+      const numMatch = url.match(/\/(?:lessons|quizzes|pdfs|downloads|audios|videos|presentations|surveys|multimedia|assignments|texts|html_items|discussions|exams)\/(\d+)/i);
       if (numMatch) return 'lesson_num:' + numMatch[1];
       if (url) return 'url:' + url.toLowerCase();
       return 'id:' + String((lesson && lesson.id) || '');
@@ -571,6 +571,22 @@
           if (!rawAsset) return;
           const a = Object.assign({}, rawAsset);
 
+          // Strip stray macOS exFAT AppleDouble sidecars (`._*`) if any ever entered a manifest
+          if (a.file && /(?:^|\/)\._/.test(String(a.file))) {
+            stats.removedLegacyAssets++;
+            return;
+          }
+
+          // Drop phantom empty-stream DRM video entries fabricated on non-video lessons by older builds
+          if (
+            a.type === 'video' &&
+            a.status === 'drm-protected' &&
+            (!Array.isArray(a.streams) || a.streams.length === 0)
+          ) {
+            stats.removedLegacyAssets++;
+            return;
+          }
+
           // Strip stray course-header logos from lesson assets (they belong in `<course>/assets/logo.*`)
           if (a.type === 'image' && a.externalUrl && /\/course-player-logos\//i.test(a.externalUrl)) {
             stats.removedLegacyAssets++;
@@ -627,8 +643,36 @@
           cleanedAssets.push(a);
         });
 
-        // Reconcile each asset's `archived` status against real disk + IndexedDB presence
+        // Reconcile each asset's `archived` status against real disk + IndexedDB presence,
+        // and heal legacy false-positive `drm-protected` flags (e.g. from the word "license"
+        // in lesson text or "drm" inside an S3 query signature hash).
+        const REAL_DRM_URL_RE = /(?:\bwidevine\b|\bfairplay\b|\bplayready\b|\bvdocipher\b|\binkrypt\b|[/_.-](?:drm|cenc)(?:[/_.-]|$)|drm[-_.]?license)/i;
+        const isUrlActuallyDrm = (rawUrl) => {
+          const s = String(rawUrl || '');
+          if (!s) return false;
+          const withoutQuery = s.split('?')[0].split('#')[0];
+          return REAL_DRM_URL_RE.test(withoutQuery);
+        };
         cleanedAssets.forEach((a) => {
+          if (
+            a.type === 'video' &&
+            a.status === 'drm-protected' &&
+            Array.isArray(a.streams) &&
+            a.streams.length > 0
+          ) {
+            const hasPlayableMp4OrWistia = a.streams.some((s) => s && (s.kind === 'mp4' || s.kind === 'wistia'));
+            const hasExplicitDrmStream = a.streams.some(
+              (s) => s && (isUrlActuallyDrm(s.url) || /\.mpd(\?|$|#)/i.test(String(s.url || '')))
+            );
+            if (hasPlayableMp4OrWistia || !hasExplicitDrmStream) {
+              a.streams.forEach((s) => {
+                if (s) s.drmProtected = false;
+              });
+              const relVidPath = mod.id + '/' + lesson.id + '/' + (a.file || 'video.mp4');
+              a.status = verifyDisk && diskPaths.has(relVidPath) ? 'archived' : 'expected';
+              stats.repairedMissingOnDisk++;
+            }
+          }
           if (!verifyDisk || a.status !== 'archived' || !a.file) return;
           const relPath = mod.id + '/' + lesson.id + '/' + a.file;
           if (a.type === 'video') {

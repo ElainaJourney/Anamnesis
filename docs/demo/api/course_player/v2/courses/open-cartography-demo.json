@@ -1,0 +1,45 @@
+{
+  "course": {
+    "id": 9001,
+    "slug": "open-cartography-demo",
+    "name": "Open Cartography 101 (Reviewer Demo)",
+    "instructor_name": "Anamnesis Maintainers"
+  },
+  "chapters": [
+    {
+      "id": 5001,
+      "name": "01 Foundations of Personal Archiving",
+      "position": 1,
+      "content_ids": [101, 102, 103]
+    }
+  ],
+  "contents": [
+    {
+      "id": 101,
+      "chapter_id": 5001,
+      "position": 1,
+      "name": "Video, Captions, PDF & Study Notes",
+      "contentable_type": "Lesson",
+      "contentable_id": 101,
+      "take_url": "/courses/take/open-cartography-demo/lessons/101/index.html"
+    },
+    {
+      "id": 102,
+      "chapter_id": 5001,
+      "position": 2,
+      "name": "Knowledge Check: Archive Standard Quiz",
+      "contentable_type": "Quiz",
+      "contentable_id": 102,
+      "take_url": "/courses/take/open-cartography-demo/quizzes/102/index.html"
+    },
+    {
+      "id": 103,
+      "chapter_id": 5001,
+      "position": 3,
+      "name": "DRM Compliance Boundary Example",
+      "contentable_type": "Lesson",
+      "contentable_id": 103,
+      "take_url": "/courses/take/open-cartography-demo/lessons/103/index.html"
+    }
+  ]
+}

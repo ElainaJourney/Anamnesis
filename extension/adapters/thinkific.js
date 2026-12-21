@@ -37,14 +37,30 @@
   // 1. Media Stream & DRM Detection Rules
   // ===========================================================================
 
-  // Heuristic URL markers for DRM-encrypted streams (never bypassed; flagged in course.json)
-  const DRM_URL_RE = /(widevine|fairplay|playready|drm|license|cenc|vdocipher|inkrypt)/i;
+  // Strict DRM markers for encrypted video streams (never matches prose like "license" or S3 query hashes!)
+  const DRM_URL_RE = /(?:\bwidevine\b|\bfairplay\b|\bplayready\b|\bvdocipher\b|\binkrypt\b|[/_.-](?:drm|cenc)(?:[/_.-]|$)|drm[-_.]?license)/i;
+
+  function isDrmProtectedUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    try {
+      const base = (typeof window !== 'undefined' && window.location && window.location.href) || 'https://example.invalid/';
+      const parsed = new URL(rawUrl, base);
+      if (DRM_URL_RE.test(parsed.hostname + parsed.pathname)) return true;
+      for (const k of ['encryption', 'drm', 'key_system']) {
+        const val = parsed.searchParams.get(k);
+        if (val && DRM_URL_RE.test(val)) return true;
+      }
+      return false;
+    } catch (_) {
+      return DRM_URL_RE.test(String(rawUrl).split('?')[0].split('#')[0]);
+    }
+  }
 
   const STREAM_PATTERNS = [
     { kind: 'hls', re: /\.m3u8(\?|$|#)/i },
     { kind: 'dash', re: /\.mpd(\?|$|#)/i },
     { kind: 'mp4', re: /\.(mp4|m4v|webm)(\?|$|#)/i },
-    { kind: 'audio', re: /\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i },
+    { kind: 'audio', re: /\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)(\?|$|#)/i },
     { kind: 'captions', re: /\.(vtt|srt)(\?|$|#)/i },
     { kind: 'pdf', re: /\.pdf(\?|$|#)/i },
     { kind: 'embed', re: /(fast\.wistia\.(net|com)\/embed|player\.vimeo\.com\/video|youtube\.com\/embed|youtu\.be\/|video-player\.thinkific\.com|videodelivery\.net|iframe\.mediadelivery\.net)/i }
@@ -53,6 +69,7 @@
   // Runtime state for passive stream sniffing & batch scan cancellation
   const capturedStreams = new Map();
   let drmDetectedOnCurrentPage = false;
+  let lastDrmLessonBaseUrl = '';
   let batchScanCancelled = false;
 
   /** Classify a resource URL into a known media/asset kind, or null if unrelated. */
@@ -64,9 +81,23 @@
         return {
           url: url,
           kind: pat.kind,
-          drmProtected: DRM_URL_RE.test(url)
+          drmProtected: isDrmProtectedUrl(url)
         };
       }
+    }
+    if (inferAudioExtFromHints(url, '', '', '')) {
+      return {
+        url: url,
+        kind: 'audio',
+        drmProtected: isDrmProtectedUrl(url)
+      };
+    }
+    if (inferPdfFromUrlHints(url)) {
+      return {
+        url: url,
+        kind: 'pdf',
+        drmProtected: false
+      };
     }
     return null;
   }
@@ -174,7 +205,7 @@
               kind: /\.m3u8(\?|$)/i.test(item.contentUrl) ? 'hls' : 'mp4',
               label: item.name || 'Wistia Video',
               wistiaId: wm ? wm[1] : undefined,
-              drmProtected: DRM_URL_RE.test(item.contentUrl),
+              drmProtected: isDrmProtectedUrl(item.contentUrl),
               source: 'wistia-json-ld',
               lessonUrl: lessonUrl || window.location.href,
               capturedAt: new Date().toISOString()
@@ -301,6 +332,12 @@
 
   /** Inspect both the top-level document and any same-origin child iframes (e.g. Thinkific `/play/`). */
   function sniffDomMedia() {
+    const currentBase = window.location.href.split('?')[0].split('#')[0];
+    if (lastDrmLessonBaseUrl && lastDrmLessonBaseUrl !== currentBase) {
+      drmDetectedOnCurrentPage = false;
+    }
+    lastDrmLessonBaseUrl = currentBase;
+
     const topRes = inspectDocumentMedia(document, window);
     let transcript = topRes.transcript;
     const wistiaIds = new Set(topRes.wistiaIds);
@@ -337,7 +374,6 @@
     });
 
     // Keep streams scoped to the currently open lesson URL
-    const currentBase = window.location.href.split('?')[0].split('#')[0];
     const allStreams = Array.from(capturedStreams.values()).filter((s) => {
       const sBase = String(s.lessonUrl || '').split('?')[0].split('#')[0];
       return !sBase || sBase === currentBase;
@@ -347,7 +383,7 @@
       streams: allStreams,
       wistiaIds: Array.from(wistiaIds),
       transcript: transcript,
-      drmDetected: drmDetectedOnCurrentPage || drmFlags.length > 0
+      drmDetected: drmFlags.length > 0 || allStreams.some((s) => Boolean(s.drmProtected))
     };
   }
 
@@ -386,17 +422,93 @@
     };
   }
 
-  /** Perform an authenticated same-origin JSON fetch using the learner's Thinkific session. */
+  /** Return any subpath prefix preceding `/courses/take/` (e.g. `"/Anamnesis/demo"` on static demos). */
+  function thinkificBasePrefix() {
+    const path = window.location.pathname || '';
+    const idx = path.toLowerCase().indexOf('/courses/take/');
+    return idx > 0 ? path.slice(0, idx) : '';
+  }
+
+  /** Prefix root-relative Thinkific API/player paths when hosted under a static demo subpath. */
+  function resolveThinkificPath(pathOrUrl) {
+    const raw = String(pathOrUrl || '');
+    if (!raw.startsWith('/')) return raw;
+    const prefix = thinkificBasePrefix();
+    if (!prefix || raw === prefix || raw.startsWith(prefix + '/')) return raw;
+    return prefix + raw;
+  }
+
+  /** Sleep for up to `ms`, aborting early if a batch scan is cancelled. */
+  async function sleepInterruptible(ms) {
+    const end = Date.now() + Math.max(0, ms);
+    while (Date.now() < end) {
+      if (batchScanCancelled) return;
+      await new Promise((r) => setTimeout(r, Math.min(200, end - Date.now())));
+    }
+  }
+
+  /** Parse numeric `Retry-After` seconds (clamped 1s..20s), or return null. */
+  function parseRetryAfterMs(headerVal) {
+    if (!headerVal) return null;
+    const secs = Number(String(headerVal).trim());
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.max(1000, Math.min(20000, Math.round(secs * 1000)));
+    }
+    return null;
+  }
+
+  /** Perform an authenticated same-origin JSON fetch using the learner's Thinkific session (with 429/5xx backoff). */
   async function fetchJsonSameOrigin(pathOrUrl) {
-    const resp = await fetch(pathOrUrl, {
+    const resolved = resolveThinkificPath(pathOrUrl);
+    const reqOpts = {
       credentials: 'include',
       headers: {
         Accept: 'application/json, text/plain, */*',
         'X-Requested-With': 'XMLHttpRequest'
       }
-    });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    return resp.json();
+    };
+    const isStaticDemo =
+      Boolean(thinkificBasePrefix()) ||
+      Boolean(document.querySelector('meta[name="anamnesis-static-demo"]'));
+    const maxRetries = 4;
+    let lastErr = null;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (batchScanCancelled) throw new Error('Scan cancelled');
+      try {
+        let resp = await fetch(resolved, reqOpts);
+        if (resp.status === 404 && isStaticDemo && !/\.json(\?|$|#)/i.test(resolved)) {
+          const jsonUrl = resolved.replace(/\/+$/, '') + '.json';
+          resp = await fetch(jsonUrl, reqOpts);
+        }
+        if (resp.ok) {
+          return await resp.json();
+        }
+        if (resp.status === 401 || resp.status === 403 || resp.status === 404) {
+          throw new Error('HTTP ' + resp.status);
+        }
+        const retryable = resp.status === 429 || resp.status === 408 || (resp.status >= 500 && resp.status <= 599);
+        if (retryable && attempt < maxRetries) {
+          const retryMs = parseRetryAfterMs(resp.headers && resp.headers.get('retry-after')) ||
+            Math.min(10000, 1200 * Math.pow(2, attempt));
+          await sleepInterruptible(retryMs);
+          continue;
+        }
+        throw new Error('HTTP ' + resp.status);
+      } catch (err) {
+        lastErr = err;
+        const msg = err && err.message ? err.message : String(err);
+        if (/^HTTP (401|403|404)$/.test(msg) || msg === 'Scan cancelled') {
+          throw err;
+        }
+        if (attempt < maxRetries) {
+          await sleepInterruptible(Math.min(10000, 1200 * Math.pow(2, attempt)));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr || new Error('Request failed');
   }
 
   /**
@@ -461,17 +573,109 @@
     return Array.from(found.values());
   }
 
+  const AUDIO_EXT_RE = /\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)(\?|$|#)/i;
+
+  /** Infer an audio file extension from MIME type, Content-Disposition, URL/query params, or label. */
+  function inferAudioExtFromHints(url, label, contentDisp, mime) {
+    const audioExtFromMime = (rawMime) => {
+      const m = String(rawMime || '').toLowerCase();
+      if (m.includes('audio/mpeg') || m.includes('audio/mp3')) return 'mp3';
+      if (m.includes('audio/mp4') || m.includes('audio/x-m4a') || m.includes('audio/m4a') || m.includes('audio/aac')) return 'm4a';
+      if (m.includes('audio/wav') || m.includes('audio/x-wav') || m.includes('audio/wave')) return 'wav';
+      if (m.includes('audio/opus')) return 'opus';
+      if (m.includes('audio/ogg') || m.includes('audio/vorbis')) return 'ogg';
+      if (m.includes('audio/flac') || m.includes('audio/x-flac')) return 'flac';
+      if (m.includes('audio/webm')) return 'weba';
+      return '';
+    };
+
+    const directMimeExt = audioExtFromMime(mime);
+    if (directMimeExt) return directMimeExt;
+
+    const cdRaw = String(contentDisp || '');
+    if (cdRaw) {
+      let decodedCd = cdRaw;
+      try { decodedCd = decodeURIComponent(cdRaw); } catch (_) {}
+      const cdMatch = decodedCd.match(/\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)(?:["'\s;]|$)/i);
+      if (cdMatch) return cdMatch[1].toLowerCase();
+    }
+
+    const rawUrl = String(url || '');
+    if (rawUrl) {
+      try {
+        const base = (typeof window !== 'undefined' && window.location && window.location.href) || 'https://example.invalid/';
+        const parsed = new URL(rawUrl, base);
+        let decodedPath = parsed.pathname;
+        try { decodedPath = decodeURIComponent(parsed.pathname); } catch (_) {}
+        const pathMatch = decodedPath.match(/\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)$/i);
+        if (pathMatch) return pathMatch[1].toLowerCase();
+        for (const mimeKey of ['response-content-type', 'content-type', 'mime', 'type']) {
+          const mv = parsed.searchParams.get(mimeKey);
+          if (mv) {
+            let decMime = mv;
+            try { decMime = decodeURIComponent(mv); } catch (_) {}
+            const extFromParam = audioExtFromMime(decMime);
+            if (extFromParam) return extFromParam;
+          }
+        }
+        for (const paramKey of ['response-content-disposition', 'filename', 'file', 'key']) {
+          const val = parsed.searchParams.get(paramKey);
+          if (val) {
+            let dec = val;
+            try { dec = decodeURIComponent(val); } catch (_) {}
+            const pm = dec.match(/\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)(?:["'\s;&#]|$)/i);
+            if (pm) return pm[1].toLowerCase();
+          }
+        }
+      } catch (_) {
+        const um = rawUrl.match(AUDIO_EXT_RE);
+        if (um) return um[1].toLowerCase();
+      }
+    }
+
+    const lblMatch = String(label || '').match(/\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)\b/i);
+    if (lblMatch) return lblMatch[1].toLowerCase();
+
+    return '';
+  }
+
+  /** Detect PDF URLs including S3 presigned query params (`response-content-type=application/pdf`, `filename=...pdf`). */
+  function inferPdfFromUrlHints(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    if (/\.pdf(\?|$|#)/i.test(rawUrl)) return true;
+    try {
+      const base = (typeof window !== 'undefined' && window.location && window.location.href) || 'https://example.invalid/';
+      const parsed = new URL(rawUrl, base);
+      let decodedPath = parsed.pathname;
+      try { decodedPath = decodeURIComponent(parsed.pathname); } catch (_) {}
+      if (/\.pdf$/i.test(decodedPath)) return true;
+      for (const mimeKey of ['response-content-type', 'content-type', 'mime']) {
+        const mv = parsed.searchParams.get(mimeKey);
+        if (mv && /application\/pdf/i.test(mv)) return true;
+      }
+      for (const paramKey of ['response-content-disposition', 'filename', 'file', 'key']) {
+        const val = parsed.searchParams.get(paramKey);
+        if (val) {
+          let dec = val;
+          try { dec = decodeURIComponent(val); } catch (_) {}
+          if (/\.pdf(?:["'\s;&#]|$)/i.test(dec)) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
   /**
-   * Find all PDF or attachment download URLs inside lesson HTML, serialized API JSON,
+   * Find all PDF, audio, or attachment download URLs inside lesson HTML, serialized API JSON,
    * structured Thinkific attachment objects, and/or the live DOM.
    */
   function extractPdfsFromHtmlAndDom(htmlString, domRoot, baseUrl, apiPayload) {
     const found = new Map();
 
-    const addPdf = (rawUrl, label, forceAccept) => {
+    const addPdf = (rawUrl, label, forceAccept, forceKind) => {
       if (!rawUrl || typeof rawUrl !== 'string') return;
       const cleaned = rawUrl.replace(/\\\//g, '/').replace(/&amp;/g, '&').trim();
-      if (!cleaned || cleaned.startsWith('javascript:') || cleaned.startsWith('mailto:')) return;
+      if (!cleaned || cleaned.startsWith('javascript:') || cleaned.startsWith('mailto:') || cleaned.startsWith('data:') || cleaned.startsWith('blob:')) return;
       let abs = cleaned;
       try {
         abs = new URL(cleaned, baseUrl || window.location.href).href;
@@ -486,9 +690,13 @@
         }
       } catch (_) {}
 
+      const hintedAudioExt = inferAudioExtFromHints(abs, label, '', '');
+      const hintedPdf = inferPdfFromUrlHints(abs);
       const looksLikePdfOrDownload =
         Boolean(forceAccept) ||
-        /\.pdf(\?|$|#)/i.test(abs) ||
+        Boolean(forceKind) ||
+        Boolean(hintedAudioExt) ||
+        hintedPdf ||
         /\/downloads?\//i.test(abs) ||
         /\/file_uploads\//i.test(abs) ||
         /\/attachments\//i.test(abs);
@@ -496,84 +704,171 @@
       // Ignore images/videos/captions that happen to live under `/file_uploads/`
       if (/\.(png|jpe?g|webp|gif|svg|mp4|m4v|webm|m3u8|vtt|srt|js|css)(\?|$|#)/i.test(abs)) return;
 
-      const audioMatch = abs.match(/\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i);
-      const audioExt = audioMatch ? audioMatch[1].toLowerCase() : '';
-      const isAudio = Boolean(audioExt);
+      const isAudio = forceKind === 'audio' || (forceKind !== 'pdf' && Boolean(hintedAudioExt));
+      const audioExt = isAudio ? (hintedAudioExt || 'mp3') : '';
 
-      if (!found.has(abs)) {
-        const defaultName = isAudio ? ('audio.' + audioExt) : 'document.pdf';
-        let fallbackName = defaultName;
-        try {
-          fallbackName = decodeURIComponent(new URL(abs).pathname.split('/').pop() || defaultName);
-        } catch (_) {}
-        const rawLabel = String(label || '').trim();
-        // If anchor text is generic ("Click here to download the workbook"), prefer the real filename from the URL
-        const isGenericLabel = !rawLabel || /^(click\s+here|download(\s+the|\s+this|\s+here|\s+now)?|here|link|pdf|audio|mp3|workbook|worksheet)\b/i.test(rawLabel);
-        const hasRealExt = /\.(pdf|mp3|m4a|wav|ogg|flac|aac|opus)$/i.test(fallbackName);
-        const cleanLabel = (!isGenericLabel ? rawLabel : (hasRealExt ? fallbackName : (rawLabel || fallbackName)));
-        found.set(abs, {
-          url: abs,
-          label: cleanLabel,
-          kind: isAudio ? 'audio' : 'pdf',
-          ext: isAudio ? audioExt : 'pdf'
-        });
+      const existing = found.get(abs);
+      if (existing) {
+        if (isAudio && existing.kind !== 'audio') {
+          existing.kind = 'audio';
+          existing.ext = audioExt;
+        }
+        return;
       }
+
+      const defaultName = isAudio ? ('audio.' + audioExt) : 'document.pdf';
+      let fallbackName = defaultName;
+      try {
+        fallbackName = decodeURIComponent(new URL(abs).pathname.split('/').pop() || defaultName);
+      } catch (_) {}
+      const rawLabel = String(label || '').trim();
+      // If anchor text is generic ("Click here to download the workbook"), prefer the real filename from the URL
+      const isGenericLabel = !rawLabel || /^(click\s+here|download(\s+the|\s+this|\s+here|\s+now)?|here|link|pdf|audio|mp3|workbook|worksheet)\b/i.test(rawLabel);
+      const hasRealExt = /\.(pdf|mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)$/i.test(fallbackName);
+      const cleanLabel = (!isGenericLabel ? rawLabel : (hasRealExt ? fallbackName : (rawLabel || fallbackName)));
+      found.set(abs, {
+        url: abs,
+        label: cleanLabel,
+        kind: isAudio ? 'audio' : 'pdf',
+        ext: isAudio ? audioExt : 'pdf'
+      });
     };
 
-    // 1. Inspect structured Thinkific API attachment/PDF fields when available
+    // 1. Recursively inspect structured Thinkific API payloads (Classic + New Course Builder blocks,
+    //    `audios[]`, `audio_files[]`, `presentation_items[]`, `slides[]`, `signed_url`, `origin_filename`, etc.)
     if (apiPayload && typeof apiPayload === 'object') {
-      const scanAttachmentList = (list) => {
-        if (!Array.isArray(list)) return;
-        for (const item of list) {
-          if (!item) continue;
-          if (typeof item === 'string') {
-            addPdf(item, '', true);
-          } else if (typeof item === 'object') {
-            const u = item.download_url || item.file_url || item.pdf_url || item.url || item.source_url || item.src || item.link;
-            const lbl = item.label || item.name || item.title || item.filename || item.file_name || '';
-            if (u) addPdf(u, lbl, true);
+      const visited = new WeakSet();
+      const AUDIO_KEY_RE = /^(?:audio|audios|audio_files|voiceover|voiceovers|tracks)$/i;
+      const PDF_OR_ATTACH_KEY_RE = /^(?:pdf|pdfs|presentation|download|downloads|download_files|downloadable_files|downloadables|attachments|files|resources)$/i;
+      const EXPLICIT_AUDIO_URL_KEYS = ['audio_url', 'mp3_url', 'audio_file_url', 'voiceover_url'];
+      const EXPLICIT_PDF_URL_KEYS = ['pdf_url', 'presentation_url', 'slides_url'];
+      const MEDIA_URL_KEYS = [
+        'signed_url', 'download_url', 'file_url', 'stream_url', 'media_url',
+        'asset_url', 'content_url', 'original_url', 's3_url', 'source_url', 'url', 'src', 'link'
+      ];
+
+      const walkApi = (node, parentKey, depth, inAudioCtx, inAttachCtx) => {
+        if (node == null || depth > 12) return;
+        if (typeof node === 'string') {
+          if (/^https?:\/\//i.test(node)) {
+            if (inferAudioExtFromHints(node, '', '', '')) {
+              addPdf(node, '', true, 'audio');
+            } else if (inferPdfFromUrlHints(node) || /(?:files|import)\.cdn\.thinkific\.com\/file_uploads\//i.test(node)) {
+              addPdf(node, '', false);
+            } else if (inAudioCtx) {
+              addPdf(node, '', true, 'audio');
+            } else if (inAttachCtx) {
+              addPdf(node, '', true);
+            }
           }
+          return;
+        }
+        if (typeof node !== 'object') return;
+        if (visited.has(node)) return;
+        visited.add(node);
+
+        if (Array.isArray(node)) {
+          for (const item of node) {
+            walkApi(item, parentKey, depth + 1, inAudioCtx, inAttachCtx);
+          }
+          return;
+        }
+
+        const kindStr = String(node.type || node.block_type || node.contentable_type || node.kind || node.media_type || '');
+        const mimeStr = String(node.content_type || node.mime_type || '');
+        const isAudioNode =
+          inAudioCtx ||
+          AUDIO_KEY_RE.test(parentKey) ||
+          /audio|voiceover|podcast/i.test(kindStr) ||
+          /^audio\//i.test(mimeStr);
+        const isAttachNode =
+          inAttachCtx ||
+          PDF_OR_ATTACH_KEY_RE.test(parentKey) ||
+          /^(?:pdf|presentation|download|file|attachment)$/i.test(kindStr) ||
+          /application\/pdf/i.test(mimeStr);
+
+        const lbl =
+          node.origin_filename ||
+          node.original_filename ||
+          node.file_name ||
+          node.filename ||
+          node.label ||
+          node.title ||
+          node.name ||
+          '';
+
+        for (const k of EXPLICIT_AUDIO_URL_KEYS) {
+          if (typeof node[k] === 'string' && node[k].trim()) {
+            addPdf(node[k], lbl || 'audio.mp3', true, 'audio');
+          }
+        }
+        for (const k of EXPLICIT_PDF_URL_KEYS) {
+          if (typeof node[k] === 'string' && node[k].trim()) {
+            addPdf(node[k], lbl || 'document.pdf', true, 'pdf');
+          }
+        }
+        if (isAudioNode || isAttachNode) {
+          for (const k of MEDIA_URL_KEYS) {
+            const val = node[k];
+            if (typeof val === 'string' && val.trim() && !/\/courses\/take\//i.test(val)) {
+              if (k === 'content_url' && !/\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba|pdf)(\?|$|#)/i.test(val) && !/cdn\.thinkific\.com|amazonaws\.com|cloudfront\.net|signed/i.test(val)) {
+                continue;
+              }
+              addPdf(
+                val,
+                lbl || (isAudioNode ? 'audio.mp3' : 'document.pdf'),
+                true,
+                isAudioNode ? 'audio' : undefined
+              );
+            }
+          }
+        }
+
+        for (const [key, val] of Object.entries(node)) {
+          if (!val || (typeof val !== 'object' && typeof val !== 'string')) continue;
+          const nextAudioCtx = isAudioNode || AUDIO_KEY_RE.test(key);
+          const nextAttachCtx = isAttachNode || PDF_OR_ATTACH_KEY_RE.test(key);
+          walkApi(val, key, depth + 1, nextAudioCtx, nextAttachCtx);
         }
       };
 
-      const containers = [
-        apiPayload,
-        apiPayload.lesson,
-        apiPayload.content,
-        apiPayload.text,
-        apiPayload.html_item,
-        apiPayload.assignment,
-        apiPayload.pdf,
-        apiPayload.download,
-        apiPayload.multimedia,
-        apiPayload.video
-      ].filter((c) => c && typeof c === 'object');
-
-      for (const obj of containers) {
-        scanAttachmentList(obj.download_files);
-        scanAttachmentList(obj.downloadable_files);
-        scanAttachmentList(obj.downloadables);
-        scanAttachmentList(obj.downloads);
-        scanAttachmentList(obj.attachments);
-        scanAttachmentList(obj.files);
-        scanAttachmentList(obj.resources);
-        if (obj.pdf_url) addPdf(obj.pdf_url, obj.name || obj.title || 'document.pdf', true);
-        if (obj.file_url) addPdf(obj.file_url, obj.name || obj.title || 'document.pdf', true);
-        if (obj.download_url) addPdf(obj.download_url, obj.name || obj.title || 'document.pdf', true);
-        // Dedicated Thinkific PDF/Download lesson object (`apiPayload.pdf.url` / `apiPayload.download.url`)
-        if ((obj === apiPayload.pdf || obj === apiPayload.download) && (obj.url || obj.source_url || obj.src)) {
-          addPdf(obj.url || obj.source_url || obj.src, obj.name || obj.title || 'document.pdf', true);
-        }
-      }
+      walkApi(apiPayload, '', 0, false, false);
     }
 
     // 2. Scan raw HTML / serialized API JSON (unescaping `\/` slashes & `&amp;`)
     if (htmlString) {
       const normalized = String(htmlString).replace(/\\\//g, '/').replace(/&amp;/g, '&');
-      const pdfRe = /https?:\/\/[^\s"'<>\\)]+(?:\.(?:pdf|mp3|m4a|wav|ogg|flac|aac|opus)|\/file_uploads\/[^\s"'<>\\)]+|\/downloads\/[^\s"'<>\\)]+)(?:\?[^\s"'<>\\)]*)?/gi;
+      const pdfRe = /https?:\/\/[^\s"'<>\\)]+(?:\.(?:pdf|mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)|\/file_uploads\/[^\s"'<>\\)]+|\/downloads\/[^\s"'<>\\)]+)(?:\?[^\s"'<>\\)]*)?/gi;
       let m;
       while ((m = pdfRe.exec(normalized)) !== null) {
         addPdf(m[0].replace(/[.,;]+$/, ''), '', false);
+      }
+      // Explicitly catch `<audio src="...">` and `<audio><source src="..."></audio>` even if URL lacks extension
+      const audioTagRe = /<(?:audio|source)\b[^>]*\bsrc\s*=\s*["']([^"'<>]+)["'][^>]*>/gi;
+      let audioTagMatch;
+      while ((audioTagMatch = audioTagRe.exec(normalized)) !== null) {
+        const tagStr = audioTagMatch[0];
+        const rawSrc = String(audioTagMatch[1] || '').trim();
+        if (!rawSrc || /^(?:javascript:|mailto:|data:|blob:|#)/i.test(rawSrc)) continue;
+        const isExplicitAudioTag = /^<audio\b/i.test(tagStr) || /type\s*=\s*["']audio\//i.test(tagStr) || AUDIO_EXT_RE.test(rawSrc);
+        if (isExplicitAudioTag) {
+          addPdf(rawSrc, '', true, 'audio');
+        }
+      }
+      // Also catch relative href/src/data links during batch course scans (where domRoot is null)
+      const attrRe = /(?:href|src|data)\s*=\s*["']([^"'<>]+)["']/gi;
+      let am;
+      while ((am = attrRe.exec(normalized)) !== null) {
+        const rawUrl = String(am[1] || '').trim();
+        if (!rawUrl || /^(?:javascript:|mailto:|data:|blob:|#)/i.test(rawUrl)) continue;
+        if (
+          /\.(?:pdf|mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)(\?|$|#)/i.test(rawUrl) ||
+          /\/downloads?\//i.test(rawUrl) ||
+          /\/file_uploads\//i.test(rawUrl) ||
+          /[?&]file=[^&]+\.pdf/i.test(rawUrl)
+        ) {
+          addPdf(rawUrl, '', false);
+        }
       }
     }
 
@@ -588,12 +883,17 @@
         const isDownload =
           isAudioEl ||
           el.hasAttribute('download') ||
-          /\.(pdf|mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i.test(u) ||
+          /\.(pdf|mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)(\?|$|#)/i.test(u) ||
           /\/downloads?\//i.test(u) ||
           /\/file_uploads\//i.test(u) ||
-          /[?&]file=[^&]+\.(pdf|mp3|m4a|wav|ogg|flac|aac|opus)/i.test(u);
+          /[?&]file=[^&]+\.(pdf|mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)/i.test(u);
         if (isDownload) {
-          addPdf(u, el.textContent || el.getAttribute('title') || el.getAttribute('download') || '', el.hasAttribute('download') || isAudioEl);
+          addPdf(
+            u,
+            el.textContent || el.getAttribute('title') || el.getAttribute('download') || '',
+            el.hasAttribute('download') || isAudioEl,
+            isAudioEl ? 'audio' : undefined
+          );
         }
       });
     }
@@ -756,7 +1056,7 @@
       usedNames.add(baseName);
 
       const relPath = 'assets/' + baseName + ext;
-      if (fetched) {
+      if (fetched && fetched.base64) {
         files.push({
           path: relPath,
           mime: fetched.mime || 'image/png',
@@ -791,6 +1091,65 @@
   // ===========================================================================
   // 4. Syllabus Parsing (Thinkific API First, DOM Sidebar Fallback)
   // ===========================================================================
+
+  /** Extract Ember/Rails polymorphic contentable ID (`contentable_id`, `contentable`, or `contentable.id`). */
+  function extractPolymorphicId(obj) {
+    if (!obj || typeof obj !== 'object') return null;
+    if (obj.contentable_id != null && obj.contentable_id !== '') return obj.contentable_id;
+    if (typeof obj.contentable === 'number' || (typeof obj.contentable === 'string' && obj.contentable.trim())) {
+      return obj.contentable;
+    }
+    if (obj.contentable && typeof obj.contentable === 'object' && obj.contentable.id != null && obj.contentable.id !== '') {
+      return obj.contentable.id;
+    }
+    for (const k of ['audio_id', 'pdf_id', 'quiz_id', 'presentation_id']) {
+      if (obj[k] != null && obj[k] !== '') return obj[k];
+    }
+    return null;
+  }
+
+  /** Extract Ember/Rails polymorphic contentable type (`contentable_type`, `contentable.type`, icon hint, or `type`). */
+  function extractPolymorphicType(obj) {
+    if (!obj || typeof obj !== 'object') return 'Lesson';
+    return String(
+      obj.contentable_type ||
+      (obj.contentable && typeof obj.contentable === 'object' && obj.contentable.type) ||
+      obj.default_lesson_type_icon ||
+      obj.type ||
+      'Lesson'
+    );
+  }
+
+  /** Collect rich-text HTML from nested New Course Builder content blocks when top-level body fields are empty. */
+  function extractNestedBlocksHtml(apiPayload) {
+    if (!apiPayload || typeof apiPayload !== 'object') return '';
+    const chunks = [];
+    const seen = new WeakSet();
+    const walk = (node, depth) => {
+      if (!node || typeof node !== 'object' || depth > 8 || seen.has(node)) return;
+      seen.add(node);
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item, depth + 1);
+        return;
+      }
+      for (const listKey of ['blocks', 'content_blocks', 'items', 'lesson_blocks', 'presentation_items']) {
+        if (Array.isArray(node[listKey])) {
+          for (const b of node[listKey]) {
+            if (b && typeof b === 'object') {
+              const h = b.html_text || b.html_content || b.html || b.body_html || b.content_html || b.text || b.body;
+              if (typeof h === 'string' && h.trim()) chunks.push(h.trim());
+              walk(b, depth + 1);
+            }
+          }
+        }
+      }
+      for (const key of ['lesson', 'content', 'structured_lesson', 'custom_lesson', 'text', 'html_item', 'presentation']) {
+        if (node[key] && typeof node[key] === 'object') walk(node[key], depth + 1);
+      }
+    };
+    walk(apiPayload, 0);
+    return chunks.join('\n\n');
+  }
 
   /**
    * Convert `/api/course_player/v2/courses/<slug>` JSON into a SPEC v1.0 manifest
@@ -845,18 +1204,22 @@
       chContents.forEach((content, lIdx) => {
         const lTitle = content.name || content.title || ('Lesson ' + (lIdx + 1));
         const lessonId = Spec.formatOrderedId(lIdx + 1, lTitle, 'Lesson');
-        const cType = String(content.contentable_type || content.type || 'Lesson');
+        const cType = extractPolymorphicType(content);
         const takeUrl = content.take_url
-          ? new URL(content.take_url, window.location.origin).href
-          : window.location.origin + '/courses/take/' + (courseObj.slug || courseSlug) + '/lessons/' + content.id;
+          ? new URL(resolveThinkificPath(content.take_url), window.location.origin).href
+          : window.location.origin + resolveThinkificPath('/courses/take/' + (courseObj.slug || courseSlug) + '/lessons/' + content.id);
 
         const assets = [];
         const lowerType = cType.toLowerCase();
         if (lowerType.includes('video')) {
           assets.push({ type: 'video', file: 'video.mp4', status: 'expected' });
+        } else if (lowerType.includes('audio')) {
+          assets.push({ type: 'audio', file: 'assets/audio_01.mp3', status: 'pending' });
+        } else if (lowerType.includes('presentation')) {
+          assets.push({ type: 'pdf', file: 'assets/presentation.pdf', status: 'pending' });
         } else if (lowerType.includes('pdf')) {
           assets.push({ type: 'pdf', file: 'assets/document.pdf', status: 'pending' });
-        } else if (lowerType.includes('quiz') || lowerType.includes('survey')) {
+        } else if (lowerType.includes('quiz') || lowerType.includes('survey') || lowerType.includes('exam')) {
           assets.push({
             type: 'quiz',
             file: 'quiz_01/quiz.json',
@@ -877,7 +1240,7 @@
           lessonTitle: lTitle,
           sourceUrl: takeUrl,
           contentId: content.id,
-          contentableId: content.contentable_id || content.id,
+          contentableId: extractPolymorphicId(content) || content.id,
           contentableType: cType,
           contentUrl: content.content_url || content.url || ''
         });
@@ -891,7 +1254,7 @@
       title: courseTitle,
       instructor: instructor,
       sourcePlatform: 'thinkific',
-      sourceUrl: window.location.origin + '/courses/take/' + (courseObj.slug || courseSlug),
+      sourceUrl: window.location.origin + resolveThinkificPath('/courses/take/' + (courseObj.slug || courseSlug)),
       modules: modules
     });
 
@@ -901,7 +1264,7 @@
         id: manifest.id,
         title: manifest.title,
         platform: 'thinkific',
-        url: window.location.origin + '/courses/take/' + (courseObj.slug || courseSlug),
+        url: window.location.origin + resolveThinkificPath('/courses/take/' + (courseObj.slug || courseSlug)),
         modules: modules
       }),
       internalLessons: internalLessonMap,
@@ -1112,8 +1475,25 @@
     for (const mod of (manifestClone.modules || [])) {
       for (const lesson of (mod.lessons || [])) {
         const contentId = extractThinkificContentIdFromUrl(lesson.sourceUrl);
-        const isQuiz = String(lesson.sourceUrl || '').toLowerCase().includes('/quizzes/');
-        const isPdf = String(lesson.sourceUrl || '').toLowerCase().includes('/pdfs/');
+        const lowerUrl = String(lesson.sourceUrl || '').toLowerCase();
+        let inferredType = 'Lesson';
+        if (lowerUrl.includes('/quizzes/') || lowerUrl.includes('/surveys/') || lowerUrl.includes('/exams/')) {
+          inferredType = 'Quiz';
+        } else if (lowerUrl.includes('/audios/')) {
+          inferredType = 'Audio';
+        } else if (lowerUrl.includes('/presentations/')) {
+          inferredType = 'Presentation';
+        } else if (lowerUrl.includes('/pdfs/')) {
+          inferredType = 'Pdf';
+        } else if (lowerUrl.includes('/downloads/')) {
+          inferredType = 'Download';
+        } else if (lowerUrl.includes('/multimedia/')) {
+          inferredType = 'Multimedia';
+        } else if (lowerUrl.includes('/videos/')) {
+          inferredType = 'Video';
+        } else if (lowerUrl.includes('/texts/') || lowerUrl.includes('/html_items/')) {
+          inferredType = 'Text';
+        }
         internalLessons.push({
           moduleId: mod.id,
           moduleTitle: mod.title || mod.id,
@@ -1122,7 +1502,7 @@
           sourceUrl: lesson.sourceUrl || '',
           contentId: contentId || '',
           contentableId: contentId || '',
-          contentableType: isQuiz ? 'Quiz' : (isPdf ? 'Pdf' : 'Lesson'),
+          contentableType: inferredType,
           contentUrl: ''
         });
       }
@@ -1489,19 +1869,26 @@
     }
 
     const serialized = JSON.stringify(payload);
-    if (/"drm_enabled"\s*:\s*true|"widevine"\s*:\s*true|"protected"\s*:\s*true/i.test(serialized) || DRM_URL_RE.test(serialized)) {
+    // Only trust explicit DRM boolean fields — never match prose words like "license" or S3 signature hashes!
+    const lessonDrmFlag = /"(?:drm_enabled|widevine_enabled|fairplay_enabled|eme_enabled)"\s*:\s*true/i.test(serialized);
+    if (lessonDrmFlag) {
       drmProtected = true;
     }
 
-    // Collect Thinkific video IDs so we can fetch `/api/course_player/v2/contents/<cid>/play/<vid>`
+    // Recursively collect Thinkific video IDs & Wistia identifiers across `audio`, `audios`, `blocks`, `slides`, `multimedia`, etc.
     const videoIds = new Set();
-    const collectVideoObjs = (obj) => {
-      if (!obj || typeof obj !== 'object') return;
+    const visited = new WeakSet();
+    const collectVideoObjs = (obj, depth) => {
+      if (!obj || typeof obj !== 'object' || depth > 10 || visited.has(obj)) return;
+      visited.add(obj);
       if (Array.isArray(obj)) {
-        obj.forEach(collectVideoObjs);
+        for (const item of obj) collectVideoObjs(item, depth + 1);
         return;
       }
       if (obj.video_id) videoIds.add(String(obj.video_id));
+      if (obj.wistia_id && typeof obj.wistia_id === 'string' && /^[a-zA-Z0-9]{8,16}$/.test(obj.wistia_id)) {
+        wistiaIds.add(obj.wistia_id);
+      }
       if (obj.identifier && typeof obj.identifier === 'string' && /^[a-zA-Z0-9]{8,16}$/.test(obj.identifier)) {
         wistiaIds.add(obj.identifier);
       }
@@ -1509,16 +1896,18 @@
         obj.videos.forEach((v) => {
           if (v && v.id) videoIds.add(String(v.id));
           if (v && v.identifier) wistiaIds.add(String(v.identifier));
+          if (v && v.wistia_id) wistiaIds.add(String(v.wistia_id));
         });
       }
-      if (obj.lesson) collectVideoObjs(obj.lesson);
-      if (obj.content) collectVideoObjs(obj.content);
-      if (obj.video) {
+      if (obj.video && typeof obj.video === 'object') {
         if (obj.video.id) videoIds.add(String(obj.video.id));
         if (obj.video.identifier) wistiaIds.add(String(obj.video.identifier));
       }
+      for (const val of Object.values(obj)) {
+        if (val && typeof val === 'object') collectVideoObjs(val, depth + 1);
+      }
     };
-    collectVideoObjs(payload);
+    collectVideoObjs(payload, 0);
 
     const urlRe = /https?:\/\/[^\s"'<>\\]+/gi;
     const seen = new Set();
@@ -1532,11 +1921,13 @@
       const info = classifyResourceUrl(u);
       if (info) {
         if (info.drmProtected) drmProtected = true;
+        const isVideoKind = ['mp4', 'hls', 'dash', 'wistia', 'embed'].includes(info.kind);
         streams.push({
           url: u,
           kind: info.kind,
           wistiaId: wm ? wm[1] : undefined,
-          drmProtected: info.drmProtected || drmProtected,
+          // Never stamp lesson-level DRM onto audio/pdf/caption streams unless that URL itself is DRM!
+          drmProtected: isVideoKind ? (info.drmProtected || lessonDrmFlag) : info.drmProtected,
           source: 'thinkific-api',
           lessonUrl: lessonUrl,
           capturedAt: new Date().toISOString()
@@ -1553,7 +1944,7 @@
           kind: 'wistia',
           wistiaId: wid,
           label: 'Wistia Video (' + wid + ')',
-          drmProtected: drmProtected,
+          drmProtected: lessonDrmFlag,
           source: 'thinkific-api',
           lessonUrl: lessonUrl,
           capturedAt: new Date().toISOString()
@@ -1569,24 +1960,69 @@
     };
   }
 
+  /** Fetch same-origin `/contents/<contentId>/play` or `contentUrl` HTML to discover embedded `<audio>` / Wistia players. */
+  async function fetchThinkificContentPlayHtml(contentId, extraUrl) {
+    const urls = [];
+    if (contentId) {
+      urls.push(resolveThinkificPath('/api/course_player/v2/contents/' + encodeURIComponent(contentId) + '/play'));
+    }
+    if (extraUrl && typeof extraUrl === 'string') {
+      try {
+        const parsed = new URL(extraUrl, window.location.href);
+        if (parsed.origin === window.location.origin) urls.push(parsed.href);
+      } catch (_) {}
+    }
+    for (const u of [...new Set(urls)]) {
+      try {
+        const resp = await fetch(u, { credentials: 'include' });
+        if (resp.ok) {
+          const ct = String(resp.headers.get('content-type') || '');
+          if (/html|text/i.test(ct) || !ct) {
+            return await resp.text();
+          }
+        }
+      } catch (_) {}
+    }
+    return '';
+  }
+
   /** Fetch Thinkific's same-origin video iframe HTML to extract Wistia ID, HLS, and full transcript. */
   async function fetchThinkificPlayPageWistia(contentId, videoId, lessonUrl) {
     if (!contentId || !videoId) return null;
-    try {
-      const url = '/api/course_player/v2/contents/' + encodeURIComponent(contentId) + '/play/' + encodeURIComponent(videoId);
-      const resp = await fetch(url, { credentials: 'include' });
-      if (!resp.ok) return null;
-      const html = await resp.text();
-      return extractWistiaFromDocumentOrHtml(null, html, lessonUrl);
-    } catch (_) {
-      return null;
+    const url = resolveThinkificPath('/api/course_player/v2/contents/' + encodeURIComponent(contentId) + '/play/' + encodeURIComponent(videoId));
+    const maxRetries = 3;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (batchScanCancelled) return null;
+      try {
+        const resp = await fetch(url, { credentials: 'include' });
+        if (resp.ok) {
+          const html = await resp.text();
+          return extractWistiaFromDocumentOrHtml(null, html, lessonUrl);
+        }
+        if (resp.status === 401 || resp.status === 403 || resp.status === 404) return null;
+        const retryable = resp.status === 429 || resp.status === 408 || (resp.status >= 500 && resp.status <= 599);
+        if (retryable && attempt < maxRetries) {
+          const retryMs = parseRetryAfterMs(resp.headers && resp.headers.get('retry-after')) ||
+            Math.min(10000, 1200 * Math.pow(2, attempt));
+          await sleepInterruptible(retryMs);
+          continue;
+        }
+        return null;
+      } catch (_) {
+        if (attempt < maxRetries) {
+          await sleepInterruptible(Math.min(10000, 1200 * Math.pow(2, attempt)));
+          continue;
+        }
+        return null;
+      }
     }
+    return null;
   }
 
-  /** Extract Thinkific's numeric content ID from ANY player route (`/lessons/`, `/quizzes/`, `/pdfs/`, `/downloads/`, etc.). */
+  /** Extract Thinkific's numeric content ID from ANY player route (`/lessons/`, `/quizzes/`, `/pdfs/`, `/audios/`, etc.). */
   function extractThinkificContentIdFromUrl(url) {
     const m = String(url || '').match(
-      /\/(?:lessons|quizzes|pdfs|downloads|surveys|multimedia|assignments|texts|discussions)\/(\d+)/i
+      /\/(?:lessons|quizzes|pdfs|downloads|audios|videos|presentations|surveys|multimedia|assignments|texts|html_items|discussions|exams)\/(\d+)/i
     );
     return m ? m[1] : null;
   }
@@ -1626,21 +2062,43 @@
     }
   }
 
-  /** Fetch a PDF or binary attachment in-page and encode as Base64 for runtime messaging. */
-  async function tryFetchBinaryAsBase64(url) {
+  /** Fetch a PDF, audio, or binary attachment in-page and encode as Base64 for runtime messaging. */
+  async function tryFetchBinaryAsBase64(url, opts) {
+    const maxBytes = (opts && Number.isFinite(opts.maxBytes)) ? opts.maxBytes : 25 * 1024 * 1024;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     try {
-      const resp = await fetch(url, { credentials: credentialsForUrl(url) });
+      const fetchOpts = { credentials: credentialsForUrl(url) };
+      if (ctrl) fetchOpts.signal = ctrl.signal;
+      const resp = await fetch(url, fetchOpts);
       if (!resp.ok) return null;
       const contentType = resp.headers.get('content-type') || 'application/octet-stream';
+      const contentDisposition = resp.headers.get('content-disposition') || '';
+      if (/^text\/html/i.test(contentType)) {
+        if (ctrl) ctrl.abort();
+        return { isHtml: true, mime: contentType, contentDisposition: contentDisposition };
+      }
+      const declaredLen = Number(resp.headers.get('content-length') || 0);
+      if (declaredLen > maxBytes) {
+        if (ctrl) ctrl.abort();
+        return { tooLarge: true, mime: contentType, contentDisposition: contentDisposition, size: declaredLen };
+      }
       const buf = await resp.arrayBuffer();
-      if (buf.byteLength === 0 || buf.byteLength > 25 * 1024 * 1024) return null;
+      if (buf.byteLength === 0) return null;
+      if (buf.byteLength > maxBytes) {
+        return { tooLarge: true, mime: contentType, contentDisposition: contentDisposition, size: buf.byteLength };
+      }
       const bytes = new Uint8Array(buf);
       let binary = '';
       const chunk = 0x8000;
       for (let i = 0; i < bytes.length; i += chunk) {
         binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
       }
-      return { base64: btoa(binary), mime: contentType, size: buf.byteLength };
+      return {
+        base64: btoa(binary),
+        mime: contentType,
+        contentDisposition: contentDisposition,
+        size: buf.byteLength
+      };
     } catch (_) {
       return null;
     }
@@ -1650,7 +2108,12 @@
     try {
       const resp = await fetch(url, { credentials: credentialsForUrl(url) });
       if (!resp.ok) return null;
-      return await resp.text();
+      const buf = await resp.arrayBuffer();
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      } catch (_) {
+        return new TextDecoder('windows-1252').decode(buf);
+      }
     } catch (_) {
       return null;
     }
@@ -1681,7 +2144,7 @@
     return document.body;
   }
 
-  /** Ask background.js to resolve Wistia media IDs into direct MP4 URLs and WebVTT captions. */
+  /** Ask background.js to resolve Wistia media IDs into direct MP4/audio URLs and WebVTT captions. */
   async function resolveWistiaStreamsViaBackground(wistiaIds) {
     const resolvedStreams = [];
     const captions = [];
@@ -1696,6 +2159,18 @@
             label: res.label || ('Wistia MP4 (' + (res.height || 'HD') + 'p)'),
             drmProtected: false,
             source: 'wistia-json',
+            lessonUrl: window.location.href,
+            capturedAt: new Date().toISOString()
+          });
+        } else if (res.isAudio && res.audioUrl) {
+          resolvedStreams.push({
+            url: res.audioUrl,
+            kind: 'audio',
+            ext: res.audioExt || 'mp3',
+            wistiaId: wid,
+            label: res.name || 'Lesson Audio',
+            drmProtected: false,
+            source: 'wistia-audio',
             lessonUrl: window.location.href,
             capturedAt: new Date().toISOString()
           });
@@ -1752,11 +2227,20 @@
     } else {
       const urlContentId = extractThinkificContentIdFromUrl(window.location.href);
       if (urlContentId) {
-        const isQuizRoute = /\/(?:quizzes|surveys)\//i.test(window.location.pathname);
+        const lowerPath = String(window.location.pathname || '').toLowerCase();
+        let routeType = 'Lesson';
+        if (/\/(?:quizzes|surveys|exams)\//.test(lowerPath)) routeType = 'Quiz';
+        else if (/\/audios\//.test(lowerPath)) routeType = 'Audio';
+        else if (/\/pdfs\//.test(lowerPath)) routeType = 'Pdf';
+        else if (/\/presentations\//.test(lowerPath)) routeType = 'Presentation';
+        else if (/\/downloads\//.test(lowerPath)) routeType = 'Download';
+        else if (/\/multimedia\//.test(lowerPath)) routeType = 'Multimedia';
+        else if (/\/videos\//.test(lowerPath)) routeType = 'Video';
+        else if (/\/(?:texts|html_items)\//.test(lowerPath)) routeType = 'Text';
         currentApiPayload = await fetchThinkificLessonApi({
           contentId: urlContentId,
           contentableId: urlContentId,
-          contentableType: isQuizRoute ? 'Quiz' : 'Lesson'
+          contentableType: routeType
         }).catch(() => null);
       }
     }
@@ -1803,7 +2287,7 @@
       const imgRel = 'assets/img_' + Spec.padIndex(i + 1, 2) + ext;
       imageMap[img.url] = './' + imgRel;
 
-      if (fetched) {
+      if (fetched && fetched.base64) {
         files.push({ path: lessonDir + '/' + imgRel, mime: fetched.mime || 'image/png', base64: fetched.base64 });
         assets.push({ type: 'image', file: imgRel, status: 'archived' });
       } else if (!img.url.startsWith('data:')) {
@@ -1814,30 +2298,67 @@
 
     // 2. Download & map PDFs and audio files into `<lessonDir>/assets/<name>.<ext>`
     const mdResources = [];
+    const seenAssetUrls = new Set();
+    let pdfsCount = 0;
+    let audiosCount = 0;
     for (let i = 0; i < pdfs.length; i++) {
       const pdf = pdfs[i];
-      const isAudio = pdf.kind === 'audio' || /\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i.test(pdf.url || '');
-      const extMatch = (pdf.ext && String(pdf.ext).toLowerCase()) || ((String(pdf.url || '').match(/\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i) || [])[1] || 'pdf').toLowerCase();
-      const assetExt = isAudio ? extMatch : 'pdf';
+      seenAssetUrls.add(pdf.url);
+      let isAudio = pdf.kind === 'audio' || Boolean(inferAudioExtFromHints(pdf.url, pdf.label, '', ''));
+      let fetched = null;
+      if (isAudio || opts.bundlePdfs !== false) fetched = await tryFetchBinaryAsBase64(pdf.url);
+      const hintedExt = inferAudioExtFromHints(
+        pdf.url,
+        pdf.label,
+        fetched ? fetched.contentDisposition : '',
+        fetched ? fetched.mime : ''
+      );
+      if (fetched && /^audio\//i.test(fetched.mime || '')) isAudio = true;
+      else if (hintedExt) isAudio = true;
+
+      const assetExt = isAudio ? (hintedExt || (pdf.ext && pdf.kind === 'audio' ? String(pdf.ext).toLowerCase() : 'mp3')) : 'pdf';
       const assetType = isAudio ? 'audio' : 'pdf';
+      if (isAudio) audiosCount++;
+      else pdfsCount++;
       const defaultMime = isAudio
         ? (assetExt === 'mp3' ? 'audio/mpeg' : assetExt === 'm4a' ? 'audio/mp4' : 'audio/' + assetExt)
         : 'application/pdf';
-      const cleanStem = String(pdf.label || '').replace(/\.(pdf|mp3|m4a|wav|ogg|flac|aac|opus)$/i, '');
+      const cleanStem = String(pdf.label || '').replace(/\.(pdf|mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)$/i, '');
       const pdfBase = Spec.safeFileSegment(cleanStem, (isAudio ? 'audio_' : 'document_') + Spec.padIndex(i + 1, 2));
       const pdfRel = 'assets/' + pdfBase + '.' + assetExt;
       urlMap[pdf.url] = './' + pdfRel;
       mdResources.push({ label: pdf.label, file: './' + pdfRel, url: pdf.url });
 
-      let fetched = null;
-      if (isAudio || opts.bundlePdfs !== false) fetched = await tryFetchBinaryAsBase64(pdf.url);
-      if (fetched && !/^text\/html/i.test(fetched.mime || '')) {
+      if (fetched && fetched.base64 && !fetched.isHtml) {
         files.push({ path: lessonDir + '/' + pdfRel, mime: fetched.mime || defaultMime, base64: fetched.base64 });
         assets.push({ type: assetType, file: pdfRel, externalUrl: pdf.url, status: 'archived' });
       } else {
         directDownloads.push({ url: pdf.url, path: lessonDir + '/' + pdfRel, kind: assetType });
         assets.push({ type: assetType, file: pdfRel, externalUrl: pdf.url, status: 'archived' });
       }
+    }
+
+    // 2B. Archive any non-DRM `kind === 'audio'` streams (e.g. Wistia audio-only embeds) not yet mapped
+    let extraAudioIdx = pdfs.length;
+    for (const s of pageStreams) {
+      if (!s || s.kind !== 'audio' || s.drmProtected || !s.url || seenAssetUrls.has(s.url) || urlMap[s.url]) continue;
+      seenAssetUrls.add(s.url);
+      extraAudioIdx++;
+      const audioExt = (s.ext && String(s.ext).toLowerCase()) || inferAudioExtFromHints(s.url, s.label, '', '') || 'mp3';
+      const cleanStem = String(s.label || '').replace(/\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)$/i, '');
+      const audioBase = Spec.safeFileSegment(cleanStem, 'audio_' + Spec.padIndex(extraAudioIdx, 2));
+      const audioRel = 'assets/' + audioBase + '.' + audioExt;
+      urlMap[s.url] = './' + audioRel;
+      mdResources.push({ label: s.label || ('Audio ' + extraAudioIdx), file: './' + audioRel, url: s.url });
+      const fetched = await tryFetchBinaryAsBase64(s.url);
+      const defaultMime = audioExt === 'mp3' ? 'audio/mpeg' : audioExt === 'm4a' ? 'audio/mp4' : 'audio/' + audioExt;
+      if (fetched && fetched.base64 && !fetched.isHtml) {
+        files.push({ path: lessonDir + '/' + audioRel, mime: fetched.mime || defaultMime, base64: fetched.base64 });
+      } else {
+        directDownloads.push({ url: s.url, path: lessonDir + '/' + audioRel, kind: 'audio' });
+      }
+      assets.push({ type: 'audio', file: audioRel, externalUrl: s.url, status: 'archived' });
+      audiosCount++;
     }
 
     // 3. Map & register bridged Google Forms into nested `<lessonDir>/quiz_01/quiz.{json,html}`
@@ -1935,13 +2456,14 @@
     files.push({ path: lessonDir + '/lesson.md', mime: 'text/markdown;charset=utf-8', text: fullMd });
     assets.push({ type: 'notes', file: 'lesson.md', status: 'archived' });
 
-    // 5. Video (`<lessonDir>/video.mp4`) + DRM boundary
+    // 5. Video (`<lessonDir>/video.mp4`) — ALWAYS try downloading if a playable MP4 exists;
+    //    only mark `drm-protected` when no playable MP4 exists AND real DRM markers are present.
     const videoStreams = pageStreams.filter((s) => ['mp4', 'hls', 'dash', 'wistia', 'embed'].includes(s.kind));
-    const mp4Stream = videoStreams.find((s) => s.kind === 'mp4' && !s.drmProtected);
+    const mp4Stream = videoStreams.find((s) => s.kind === 'mp4');
     const wistiaStream = videoStreams.find((s) => s.wistiaId);
     if (videoStreams.length > 0 || mediaSnapshot.drmDetected) {
-      const isDrm = mediaSnapshot.drmDetected || videoStreams.some((s) => s.drmProtected);
-      const willDownloadMp4 = !isDrm && Boolean(mp4Stream) && opts.downloadVideos !== false;
+      const willDownloadMp4 = Boolean(mp4Stream) && opts.downloadVideos !== false;
+      const isDrm = !mp4Stream && (mediaSnapshot.drmDetected || videoStreams.some((s) => s.drmProtected));
       if (willDownloadMp4) {
         directDownloads.push({
           url: mp4Stream.url,
@@ -1958,7 +2480,7 @@
           kind: s.kind,
           url: s.url,
           wistiaId: s.wistiaId,
-          drmProtected: s.drmProtected
+          drmProtected: mp4Stream ? false : Boolean(s.drmProtected)
         }))
       });
     }
@@ -2023,7 +2545,8 @@
       lessonId: lesson.id,
       lessonTitle: lesson.title,
       filesSaved: files.length,
-      pdfsSaved: pdfs.length,
+      pdfsSaved: pdfsCount,
+      audiosSaved: audiosCount,
       imagesSaved: images.length,
       nativeQuizzesSaved: nativeQuizzesSaved,
       videosQueued: directDownloads.filter((d) => d.kind === 'video').length,
@@ -2053,8 +2576,10 @@
       if (id) candidates.push(prefix + id);
     };
 
-    const isQuiz = type.includes('quiz') || type.includes('survey') || srcUrl.includes('/quizzes/');
+    const isQuiz = type.includes('quiz') || type.includes('survey') || type.includes('exam') || srcUrl.includes('/quizzes/') || srcUrl.includes('/exams/');
     const isPdf = type.includes('pdf') || srcUrl.includes('/pdfs/');
+    const isPresentation = type.includes('presentation') || srcUrl.includes('/presentations/');
+    const isAudio = type.includes('audio') || srcUrl.includes('/audios/');
     const isDownload = type.includes('download') || srcUrl.includes('/downloads/');
     const isMultimedia = type.includes('multimedia') || srcUrl.includes('/multimedia/');
     const isVideo = type.includes('video') || srcUrl.includes('/videos/');
@@ -2064,11 +2589,28 @@
       type.includes('html') ||
       srcUrl.includes('/texts/') ||
       srcUrl.includes('/html_items/');
+    const isStructured =
+      type.includes('structured') ||
+      type.includes('custom') ||
+      type.includes('blank') ||
+      type.includes('block');
     const isLesson = type.includes('lesson') || srcUrl.includes('/lessons/');
 
     if (isQuiz) {
       pushFor('/api/course_player/v2/quizzes/', cid);
       pushFor('/api/course_player/v2/quizzes/', altId);
+    }
+    if (isAudio) {
+      pushFor('/api/course_player/v2/audios/', cid);
+      pushFor('/api/course_player/v2/audios/', altId);
+      pushFor('/api/course_player/v2/audio/', cid);
+      pushFor('/api/course_player/v2/audio/', altId);
+      pushFor('/api/course_player/v2/audio_files/', cid);
+      pushFor('/api/course_player/v2/audio_files/', altId);
+    }
+    if (isPresentation) {
+      pushFor('/api/course_player/v2/presentations/', cid);
+      pushFor('/api/course_player/v2/presentations/', altId);
     }
     if (isPdf) {
       pushFor('/api/course_player/v2/pdfs/', cid);
@@ -2096,9 +2638,13 @@
       pushFor('/api/course_player/v2/html_items/', cid);
       pushFor('/api/course_player/v2/html_items/', altId);
     }
-    if (isLesson || isText) {
+    if (isLesson || isText || isStructured) {
       pushFor('/api/course_player/v2/lessons/', cid);
       pushFor('/api/course_player/v2/lessons/', altId);
+      pushFor('/api/course_player/v2/structured_lessons/', cid);
+      pushFor('/api/course_player/v2/structured_lessons/', altId);
+      pushFor('/api/course_player/v2/custom_lessons/', cid);
+      pushFor('/api/course_player/v2/custom_lessons/', altId);
     }
     if (lessonMeta.contentId) candidates.push('/api/course_player/v2/contents/' + lessonMeta.contentId);
 
@@ -2106,16 +2652,22 @@
       try {
         const data = await fetchJsonSameOrigin(endpoint);
         if (data) {
-          // If `/contents/<id>` returned a content envelope pointing to a `contentable_id`,
+          // If `/contents/<id>` returned a content envelope pointing to a polymorphic contentable,
           // follow it to the concrete resource endpoint for ALL Thinkific lesson types,
           // merging envelope-level attachments/fields with the resolved payload.
           const innerContent = data.content || data;
-          if (endpoint.includes('/contents/') && innerContent && innerContent.contentable_id) {
-            const innerType = String(innerContent.contentable_type || '').toLowerCase();
-            const targetId = innerContent.contentable_id;
+          const targetId = extractPolymorphicId(innerContent);
+          if (endpoint.includes('/contents/') && innerContent && targetId) {
+            const innerType = extractPolymorphicType(innerContent).toLowerCase();
             const followUps = [];
-            if (innerType.includes('quiz') || innerType.includes('survey')) {
+            if (innerType.includes('quiz') || innerType.includes('survey') || innerType.includes('exam')) {
               followUps.push('/api/course_player/v2/quizzes/' + targetId);
+            } else if (innerType.includes('audio')) {
+              followUps.push('/api/course_player/v2/audios/' + targetId);
+              followUps.push('/api/course_player/v2/audio/' + targetId);
+              followUps.push('/api/course_player/v2/audio_files/' + targetId);
+            } else if (innerType.includes('presentation')) {
+              followUps.push('/api/course_player/v2/presentations/' + targetId);
             } else if (innerType.includes('text') || innerType.includes('html')) {
               followUps.push('/api/course_player/v2/texts/' + targetId);
               followUps.push('/api/course_player/v2/html_items/' + targetId);
@@ -2129,8 +2681,14 @@
               followUps.push('/api/course_player/v2/videos/' + targetId);
             } else if (innerType.includes('assignment')) {
               followUps.push('/api/course_player/v2/assignments/' + targetId);
+            } else if (innerType.includes('structured') || innerType.includes('custom') || innerType.includes('blank') || innerType.includes('block')) {
+              followUps.push('/api/course_player/v2/structured_lessons/' + targetId);
+              followUps.push('/api/course_player/v2/custom_lessons/' + targetId);
+              followUps.push('/api/course_player/v2/lessons/' + targetId);
             } else if (innerType.includes('lesson')) {
               followUps.push('/api/course_player/v2/lessons/' + targetId);
+              followUps.push('/api/course_player/v2/structured_lessons/' + targetId);
+              followUps.push('/api/course_player/v2/custom_lessons/' + targetId);
             }
             for (const followUrl of followUps) {
               const resolved = await fetchJsonSameOrigin(followUrl).catch(() => null);
@@ -2166,11 +2724,51 @@
     const linkEntries = [];
     const streamsByLesson = {};
     let lessonsArchived = 0;
+    let totalFilesSaved = 0;
+    let totalVideosQueued = 0;
     let drmCount = 0;
     let transcriptsSaved = 0;
     let imagesSaved = 0;
     let pdfsSaved = 0;
+    let audiosSaved = 0;
     let nativeQuizzesSaved = 0;
+    let inlineBytesInBatch = 0;
+    const MAX_SCAN_INLINE_FILE_BYTES = 1.5 * 1024 * 1024;
+    const MAX_SCAN_CHECKPOINT_BYTES = 10 * 1024 * 1024;
+    const CHECKPOINT_EVERY_LESSONS = 25;
+    let archivedSinceCheckpoint = 0;
+    let lastSaveRes = null;
+
+    const flushBatch = async (isFinal) => {
+      const videosInBatch = directDownloads.filter((d) => d.kind === 'video').length;
+      const filesInBatch = files.length;
+      if (!isFinal && filesInBatch === 0 && directDownloads.length === 0) {
+        return null;
+      }
+      const res = await Spec.sendRuntimeMessage({
+        type: 'SAVE_COURSE_BATCH',
+        manifest: manifest,
+        files: files,
+        directDownloads: directDownloads,
+        linkEntries: isFinal ? linkEntries : [],
+        streamsByLesson: streamsByLesson,
+        checkpointOnly: !isFinal,
+        writeToDisk: opts.writeToDisk !== false,
+        autoSubmitForms: isFinal ? Boolean(opts.autoSubmitForms) : false
+      });
+      if (res && res.ok) {
+        lastSaveRes = res;
+        totalFilesSaved += filesInBatch;
+        totalVideosQueued += videosInBatch;
+        files.length = 0;
+        directDownloads.length = 0;
+        inlineBytesInBatch = 0;
+        archivedSinceCheckpoint = 0;
+      } else if (isFinal && res) {
+        lastSaveRes = res;
+      }
+      return res;
+    };
 
     // 0. Persistent course-wide images (header logo, cover, banner) -> `<course>/assets/` (saved once!)
     await collectCourseLevelAssets(syllabus.courseImages, manifest, files, directDownloads);
@@ -2186,24 +2784,25 @@
     };
 
     const total = lessonsMeta.length;
+    const retryMetas = [];
 
-    for (let i = 0; i < total; i++) {
-      if (batchScanCancelled) break;
-      const meta = lessonsMeta[i];
-      notifyProgress(i + 1, total, meta.lessonTitle);
-
+    const archiveSingleMeta = async (meta, isRetryPass) => {
       const mod = manifest.modules.find((m) => m.id === meta.moduleId);
       const lesson = mod ? mod.lessons.find((l) => l.id === meta.lessonId) : null;
-      if (!mod || !lesson) continue;
+      if (!mod || !lesson) return;
 
       let apiPayload = null;
       if (meta.contentId || meta.contentableId) {
         apiPayload = await fetchThinkificLessonApi(meta);
+        if (!apiPayload && !isRetryPass && !batchScanCancelled) {
+          retryMetas.push(meta);
+          return;
+        }
       }
 
       const lessonDir = mod.id + '/' + lesson.id;
       const lessonObj =
-        (apiPayload && (apiPayload.lesson || apiPayload.content || apiPayload.text || apiPayload.html_item || apiPayload.assignment || apiPayload.pdf || apiPayload.download || apiPayload.multimedia || apiPayload.video || apiPayload)) ||
+        (apiPayload && (apiPayload.lesson || apiPayload.content || apiPayload.text || apiPayload.html_item || apiPayload.assignment || apiPayload.pdf || apiPayload.presentation || apiPayload.audio || apiPayload.download || apiPayload.multimedia || apiPayload.video || apiPayload.quiz || apiPayload)) ||
         {};
       const htmlBody =
         lessonObj.html_text ||
@@ -2217,6 +2816,7 @@
         lessonObj.text ||
         (apiPayload && apiPayload.text && (apiPayload.text.html_text || apiPayload.text.html_content || apiPayload.text.body)) ||
         (apiPayload && apiPayload.content && (apiPayload.content.html_text || apiPayload.content.description)) ||
+        extractNestedBlocksHtml(apiPayload) ||
         '';
       const externalSourceUrl = lessonObj.source_url || lessonObj.url || meta.contentUrl || '';
       const rawApiJson = apiPayload ? JSON.stringify(apiPayload) : '';
@@ -2237,11 +2837,44 @@
       );
       const images = extractImagesFromHtmlAndDom(htmlBody, null, meta.sourceUrl)
         .filter((img) => img && img.url && !TRACKER_PIXEL_RE.test(img.url));
-      pdfsSaved += pdfs.length;
       const mediaInfo = extractMediaFromApiPayload(apiPayload, meta.sourceUrl);
       let nonPdfStreams = mediaInfo.streams.filter((s) => s.kind !== 'pdf');
       const allWistiaIds = new Set(mediaInfo.wistiaIds);
       let lessonTranscript = '';
+
+      // If an Audio/Multimedia lesson (or lesson with `contentUrl`) yielded zero audio/video from JSON,
+      // inspect same-origin `/contents/<contentId>/play` HTML for embedded `<audio>` / Wistia players.
+      const lowerMetaType = String(meta.contentableType || '').toLowerCase();
+      const hasMediaSoFar =
+        pdfs.some((p) => p && p.kind === 'audio') ||
+        nonPdfStreams.some((s) => ['audio', 'mp4', 'hls', 'dash', 'wistia', 'embed'].includes(s.kind)) ||
+        allWistiaIds.size > 0;
+      if (!hasMediaSoFar && (lowerMetaType.includes('audio') || lowerMetaType.includes('multimedia') || meta.contentUrl)) {
+        const playHtml = await fetchThinkificContentPlayHtml(meta.contentId, meta.contentUrl);
+        if (playHtml) {
+          const playPdfs = extractPdfsFromHtmlAndDom(playHtml, null, meta.sourceUrl, null);
+          for (const item of playPdfs) {
+            if (item && item.url && !pdfs.some((p) => p.url === item.url)) pdfs.push(item);
+          }
+          const playWistia = extractWistiaFromDocumentOrHtml(null, playHtml, meta.sourceUrl);
+          playWistia.wistiaIds.forEach((id) => allWistiaIds.add(id));
+          playWistia.streams.forEach((s) => nonPdfStreams.push(s));
+          if (playWistia.transcript && playWistia.transcript.length > lessonTranscript.length) {
+            lessonTranscript = playWistia.transcript;
+          }
+        }
+      }
+      const rawTranscriptField =
+        lessonObj.transcript ||
+        lessonObj.transcript_text ||
+        lessonObj.transcript_html ||
+        (apiPayload && apiPayload.audio && (apiPayload.audio.transcript || apiPayload.audio.transcript_text || apiPayload.audio.transcript_html)) ||
+        '';
+      if (rawTranscriptField && typeof rawTranscriptField === 'string') {
+        lessonTranscript = /<[a-z][\s\S]*>/i.test(rawTranscriptField)
+          ? Md.htmlToMarkdown(rawTranscriptField, { baseUrl: meta.sourceUrl })
+          : rawTranscriptField.trim();
+      }
 
       // Fetch Thinkific's same-origin `/play/` iframe HTML for video lessons to grab Wistia ID + transcript
       const candidateVideoIds = mediaInfo.videoIds.slice();
@@ -2272,18 +2905,22 @@
       const imageMap = {};
       const quizMdList = [];
       const mdResources = [];
+      const seenAssetUrls = new Set();
 
       // 1. Download & map lesson images into `<lessonDir>/assets/img_01.<ext>`
       for (let imgIdx = 0; imgIdx < images.length; imgIdx++) {
         const img = images[imgIdx];
         let fetched = null;
-        if (!img.url.startsWith('data:')) fetched = await tryFetchBinaryAsBase64(img.url);
+        if (!img.url.startsWith('data:') && inlineBytesInBatch < MAX_SCAN_CHECKPOINT_BYTES) {
+          fetched = await tryFetchBinaryAsBase64(img.url, { maxBytes: MAX_SCAN_INLINE_FILE_BYTES });
+        }
         const ext = guessImageExtension(img.url, fetched ? fetched.mime : '');
         const imgRel = 'assets/img_' + Spec.padIndex(imgIdx + 1, 2) + ext;
         imageMap[img.url] = './' + imgRel;
         imagesSaved++;
 
-        if (fetched) {
+        if (fetched && fetched.base64 && !fetched.isHtml) {
+          inlineBytesInBatch += fetched.size || 0;
           files.push({ path: lessonDir + '/' + imgRel, mime: fetched.mime || 'image/png', base64: fetched.base64 });
           assets.push({ type: 'image', file: imgRel, status: 'archived' });
         } else if (!img.url.startsWith('data:')) {
@@ -2295,28 +2932,70 @@
       // 2. Download & map PDFs and audio files into `<lessonDir>/assets/<name>.<ext>`
       for (let pIdx = 0; pIdx < pdfs.length; pIdx++) {
         const pdf = pdfs[pIdx];
-        const isAudio = pdf.kind === 'audio' || /\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i.test(pdf.url || '');
-        const extMatch = (pdf.ext && String(pdf.ext).toLowerCase()) || ((String(pdf.url || '').match(/\.(mp3|m4a|wav|ogg|flac|aac|opus)(\?|$|#)/i) || [])[1] || 'pdf').toLowerCase();
-        const assetExt = isAudio ? extMatch : 'pdf';
+        seenAssetUrls.add(pdf.url);
+        let isAudio = pdf.kind === 'audio' || Boolean(inferAudioExtFromHints(pdf.url, pdf.label, '', ''));
+        let fetched = null;
+        if (isAudio || opts.bundlePdfs !== false) {
+          const remainingBudget = Math.max(0, MAX_SCAN_CHECKPOINT_BYTES - inlineBytesInBatch);
+          const cap = remainingBudget > 0 ? Math.min(MAX_SCAN_INLINE_FILE_BYTES, remainingBudget) : 0;
+          fetched = await tryFetchBinaryAsBase64(pdf.url, { maxBytes: cap });
+        }
+        const hintedExt = inferAudioExtFromHints(
+          pdf.url,
+          pdf.label,
+          fetched ? fetched.contentDisposition : '',
+          fetched ? fetched.mime : ''
+        );
+        if (fetched && /^audio\//i.test(fetched.mime || '')) isAudio = true;
+        else if (hintedExt) isAudio = true;
+
+        const assetExt = isAudio ? (hintedExt || (pdf.ext && pdf.kind === 'audio' ? String(pdf.ext).toLowerCase() : 'mp3')) : 'pdf';
         const assetType = isAudio ? 'audio' : 'pdf';
+        if (isAudio) audiosSaved++;
+        else pdfsSaved++;
         const defaultMime = isAudio
           ? (assetExt === 'mp3' ? 'audio/mpeg' : assetExt === 'm4a' ? 'audio/mp4' : 'audio/' + assetExt)
           : 'application/pdf';
-        const cleanStem = String(pdf.label || '').replace(/\.(pdf|mp3|m4a|wav|ogg|flac|aac|opus)$/i, '');
+        const cleanStem = String(pdf.label || '').replace(/\.(pdf|mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)$/i, '');
         const pdfBase = Spec.safeFileSegment(cleanStem, (isAudio ? 'audio_' : 'document_') + Spec.padIndex(pIdx + 1, 2));
         const pdfRel = 'assets/' + pdfBase + '.' + assetExt;
         urlMap[pdf.url] = './' + pdfRel;
         mdResources.push({ label: pdf.label, file: './' + pdfRel, url: pdf.url });
 
-        let fetched = null;
-        if (isAudio || opts.bundlePdfs !== false) fetched = await tryFetchBinaryAsBase64(pdf.url);
-        if (fetched && !/^text\/html/i.test(fetched.mime || '')) {
+        if (fetched && fetched.base64 && !fetched.isHtml) {
+          inlineBytesInBatch += fetched.size || 0;
           files.push({ path: lessonDir + '/' + pdfRel, mime: fetched.mime || defaultMime, base64: fetched.base64 });
           assets.push({ type: assetType, file: pdfRel, externalUrl: pdf.url, status: 'archived' });
         } else {
           directDownloads.push({ url: pdf.url, path: lessonDir + '/' + pdfRel, kind: assetType });
           assets.push({ type: assetType, file: pdfRel, externalUrl: pdf.url, status: 'archived' });
         }
+      }
+
+      // 2B. Archive any non-DRM `kind === 'audio'` streams (e.g. Wistia audio-only embeds) not yet mapped
+      let extraAudioIdx = pdfs.length;
+      for (const s of nonPdfStreams) {
+        if (!s || s.kind !== 'audio' || s.drmProtected || !s.url || seenAssetUrls.has(s.url) || urlMap[s.url]) continue;
+        seenAssetUrls.add(s.url);
+        extraAudioIdx++;
+        const audioExt = (s.ext && String(s.ext).toLowerCase()) || inferAudioExtFromHints(s.url, s.label, '', '') || 'mp3';
+        const cleanStem = String(s.label || '').replace(/\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)$/i, '');
+        const audioBase = Spec.safeFileSegment(cleanStem, 'audio_' + Spec.padIndex(extraAudioIdx, 2));
+        const audioRel = 'assets/' + audioBase + '.' + audioExt;
+        urlMap[s.url] = './' + audioRel;
+        mdResources.push({ label: s.label || ('Audio ' + extraAudioIdx), file: './' + audioRel, url: s.url });
+        const remainingBudget = Math.max(0, MAX_SCAN_CHECKPOINT_BYTES - inlineBytesInBatch);
+        const cap = remainingBudget > 0 ? Math.min(MAX_SCAN_INLINE_FILE_BYTES, remainingBudget) : 0;
+        const fetched = cap > 0 ? await tryFetchBinaryAsBase64(s.url, { maxBytes: cap }) : null;
+        const defaultMime = audioExt === 'mp3' ? 'audio/mpeg' : audioExt === 'm4a' ? 'audio/mp4' : 'audio/' + audioExt;
+        if (fetched && fetched.base64 && !fetched.isHtml) {
+          inlineBytesInBatch += fetched.size || 0;
+          files.push({ path: lessonDir + '/' + audioRel, mime: fetched.mime || defaultMime, base64: fetched.base64 });
+        } else {
+          directDownloads.push({ url: s.url, path: lessonDir + '/' + audioRel, kind: 'audio' });
+        }
+        assets.push({ type: 'audio', file: audioRel, externalUrl: s.url, status: 'archived' });
+        audiosSaved++;
       }
 
       // 3. Map & register bridged Google Forms into nested `<lessonDir>/quiz_01/quiz.{json,html}`
@@ -2361,6 +3040,7 @@
         apiPayload &&
         (String(meta.contentableType || '').toLowerCase().includes('quiz') ||
           String(meta.contentableType || '').toLowerCase().includes('survey') ||
+          String(meta.contentableType || '').toLowerCase().includes('exam') ||
           Array.isArray(apiPayload.questions))
       ) {
         const quizPayload = parseThinkificQuizPayload(apiPayload, {
@@ -2389,7 +3069,7 @@
         ? Md.htmlToMarkdown(htmlBody, { baseUrl: meta.sourceUrl, linkMap: urlMap, imageMap: imageMap })
         : '';
       if (lessonTranscript) transcriptsSaved++;
-      if (bodyMd || lessonTranscript || pdfs.length > 0 || nonPdfStreams.length > 0 || gforms.length > 0 || quizMdList.length > 0) {
+      if (bodyMd || lessonTranscript || pdfs.length > 0 || nonPdfStreams.length > 0 || gforms.length > 0 || quizMdList.length > 0 || assets.some((a) => a.type === 'audio')) {
         const mdDoc = Md.buildLessonMarkdown({
           title: lesson.title,
           courseTitle: manifest.title,
@@ -2407,14 +3087,16 @@
         assets.push({ type: 'notes', file: 'lesson.md', status: 'archived' });
       }
 
-      // 6. Video (`<lessonDir>/video.mp4`) + DRM boundary
+      // 6. Video (`<lessonDir>/video.mp4`) — ALWAYS try downloading if a playable MP4 exists;
+      //    only mark `drm-protected` when no playable MP4 exists AND real DRM markers are present.
       const videoStreams = nonPdfStreams.filter((s) => ['mp4', 'hls', 'dash', 'wistia', 'embed'].includes(s.kind));
-      const mp4Stream = videoStreams.find((s) => s.kind === 'mp4' && !s.drmProtected);
+      const mp4Stream = videoStreams.find((s) => s.kind === 'mp4');
       const wistiaStream = videoStreams.find((s) => s.wistiaId);
       const isVideoLesson = String(meta.contentableType || '').toLowerCase().includes('video');
-      if (videoStreams.length > 0 || isVideoLesson || mediaInfo.drmProtected) {
-        if (mediaInfo.drmProtected) drmCount++;
-        const willDownloadMp4 = !mediaInfo.drmProtected && Boolean(mp4Stream) && opts.downloadVideos !== false;
+      if (videoStreams.length > 0 || isVideoLesson) {
+        const willDownloadMp4 = Boolean(mp4Stream) && opts.downloadVideos !== false;
+        const isDrm = !mp4Stream && (mediaInfo.drmProtected || videoStreams.some((s) => s.drmProtected));
+        if (isDrm) drmCount++;
         if (willDownloadMp4) {
           directDownloads.push({
             url: mp4Stream.url,
@@ -2426,12 +3108,12 @@
         assets.push({
           type: 'video',
           file: 'video.mp4',
-          status: mediaInfo.drmProtected ? 'drm-protected' : (willDownloadMp4 ? 'archived' : 'expected'),
+          status: isDrm ? 'drm-protected' : (willDownloadMp4 ? 'archived' : 'expected'),
           streams: videoStreams.map((s) => ({
             kind: s.kind,
             url: s.url,
             wistiaId: s.wistiaId,
-            drmProtected: s.drmProtected
+            drmProtected: mp4Stream ? false : Boolean(s.drmProtected)
           }))
         });
       }
@@ -2468,21 +3150,35 @@
       if (assets.length > 0) {
         lesson.assets = assets;
         lessonsArchived++;
+        archivedSinceCheckpoint++;
       }
 
-      if (i + 1 < total) await new Promise((r) => setTimeout(r, 150));
+      if (archivedSinceCheckpoint >= CHECKPOINT_EVERY_LESSONS || inlineBytesInBatch >= MAX_SCAN_CHECKPOINT_BYTES) {
+        await flushBatch(false);
+      }
+    };
+
+    for (let i = 0; i < total; i++) {
+      if (batchScanCancelled) break;
+      const meta = lessonsMeta[i];
+      notifyProgress(i + 1, total, meta.lessonTitle);
+      await archiveSingleMeta(meta, false);
+      if (i + 1 < total && !batchScanCancelled) await sleepInterruptible(150);
     }
 
-    const saveRes = await Spec.sendRuntimeMessage({
-      type: 'SAVE_COURSE_BATCH',
-      manifest: manifest,
-      files: files,
-      directDownloads: directDownloads,
-      linkEntries: linkEntries,
-      streamsByLesson: streamsByLesson,
-      writeToDisk: opts.writeToDisk !== false,
-      autoSubmitForms: Boolean(opts.autoSubmitForms)
-    });
+    // Second-chance retry pass for lessons that hit transient API errors/429s on pass 1
+    if (!batchScanCancelled && retryMetas.length > 0) {
+      await sleepInterruptible(2000);
+      for (let rIdx = 0; rIdx < retryMetas.length; rIdx++) {
+        if (batchScanCancelled) break;
+        const meta = retryMetas[rIdx];
+        notifyProgress(total, total, 'Retrying: ' + meta.lessonTitle);
+        await archiveSingleMeta(meta, true);
+        if (rIdx + 1 < retryMetas.length && !batchScanCancelled) await sleepInterruptible(400);
+      }
+    }
+
+    const saveRes = (await flushBatch(true)) || lastSaveRes;
 
     return {
       ok: Boolean(saveRes && saveRes.ok),
@@ -2491,10 +3187,11 @@
       modulesCount: manifest.modules.length,
       lessonsTotal: total,
       lessonsArchived: lessonsArchived,
-      filesSaved: files.length,
+      filesSaved: totalFilesSaved,
       pdfsSaved: pdfsSaved,
+      audiosSaved: audiosSaved,
       imagesSaved: imagesSaved,
-      videosQueued: directDownloads.filter((d) => d.kind === 'video').length,
+      videosQueued: totalVideosQueued,
       transcriptsSaved: transcriptsSaved,
       nativeQuizzesSaved: nativeQuizzesSaved,
       gformsLinked: linkEntries.length,
@@ -2971,7 +3668,11 @@
           const info = detectThinkific();
           const media = sniffDomMedia();
           const gforms = extractGoogleFormsFromHtmlAndDom('', document.body, window.location.href);
-          const pdfs = extractPdfsFromHtmlAndDom('', document.body, window.location.href);
+          const allAttach = extractPdfsFromHtmlAndDom('', document.body, window.location.href);
+          const pdfs = allAttach.filter((a) => a && a.kind !== 'audio');
+          const audios = allAttach.filter((a) => a && a.kind === 'audio').concat(
+            (media.streams || []).filter((s) => s && s.kind === 'audio' && !allAttach.some((a) => a.url === s.url))
+          );
           sendResponse({
             ok: true,
             platform: 'thinkific',
@@ -2981,7 +3682,8 @@
             hasTranscript: Boolean(media.transcript),
             drmDetected: media.drmDetected,
             gformsOnPage: gforms,
-            pdfsOnPage: pdfs
+            pdfsOnPage: pdfs,
+            audiosOnPage: audios
           });
         } catch (err) {
           sendResponse({ ok: false, error: err ? err.message : String(err) });
@@ -3044,6 +3746,7 @@
               if (res && res.ok) {
                 const parts = [];
                 if (res.videosQueued) parts.push(res.videosQueued + ' video');
+                if (res.audiosSaved) parts.push(res.audiosSaved + ' audio(s)');
                 if (res.pdfsSaved) parts.push(res.pdfsSaved + ' PDF(s)');
                 if (res.imagesSaved) parts.push(res.imagesSaved + ' image(s)');
                 if (res.hasTranscript) parts.push('transcript');
@@ -3106,6 +3809,7 @@
                   (res.cancelled ? 'Stopped early: ' : 'Course downloaded to Downloads/' + (res.diskPath || '') + ': ') +
                   res.lessonsArchived + '/' + res.lessonsTotal + ' lessons, ' +
                   res.videosQueued + ' video(s), ' +
+                  (res.audiosSaved ? res.audiosSaved + ' audio(s), ' : '') +
                   (res.pdfsSaved ? res.pdfsSaved + ' PDF(s), ' : '') +
                   res.imagesSaved + ' image(s), ' +
                   (res.nativeQuizzesSaved ? res.nativeQuizzesSaved + ' Thinkific quiz(zes), ' : '') +

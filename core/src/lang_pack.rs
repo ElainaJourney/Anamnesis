@@ -98,6 +98,16 @@ pub fn language_iso_for_udc(udc_code: &str) -> Option<&'static str> {
         Some("pt")
     } else if code.starts_with("811.112.5") {
         Some("nl")
+    } else if code.starts_with("811.113.6") {
+        Some("sv")
+    } else if code.starts_with("811.161.1") {
+        Some("ru")
+    } else if code.starts_with("811.161.2") {
+        Some("uk")
+    } else if code.starts_with("811.162.1") {
+        Some("pl")
+    } else if code.starts_with("811.411.21") {
+        Some("ar")
     } else if code.starts_with("811.521") {
         Some("ja")
     } else if code.starts_with("811.581") {
@@ -219,9 +229,17 @@ impl LanguagePack {
     ///     transcript length up to `16` hits).
     pub fn match_concepts(&self, headline_text: &str, body_text: &str) -> Vec<String> {
         let head = normalize_phrase_haystack(headline_text);
-        let body = normalize_phrase_haystack(body_text);
-        let body_words = body.split_whitespace().count();
-        let min_body_hits = (body_words / 220).clamp(5, 16);
+        let has_body = !body_text.trim().is_empty();
+        let body = if has_body {
+            normalize_phrase_haystack(body_text)
+        } else {
+            String::new()
+        };
+        let min_body_hits = if has_body {
+            (body.split_whitespace().count() / 220).clamp(5, 16)
+        } else {
+            usize::MAX
+        };
         let mut matched = Vec::new();
 
         for pattern in &self.concepts {
@@ -236,16 +254,23 @@ impl LanguagePack {
                     hit_head = true;
                     break;
                 }
-                body_hits += count_whole_phrase(&body, &needle);
-                if body_hits >= min_body_hits {
-                    break;
+                if has_body {
+                    body_hits += count_whole_phrase(&body, &needle);
+                    if body_hits >= min_body_hits {
+                        break;
+                    }
                 }
             }
-            if hit_head || body_hits >= min_body_hits {
+            if hit_head || (has_body && body_hits >= min_body_hits) {
                 matched.push(pattern.id.clone());
             }
         }
         matched
+    }
+
+    /// Pre-compile normalized concept phrases once for fast matching across many cards/lessons.
+    pub fn compile(&self) -> CompiledLanguagePack<'_> {
+        CompiledLanguagePack::new(self)
     }
 
     /// Score a text's CEFR vocabulary & sentence-length profile.
@@ -336,6 +361,68 @@ impl LanguagePack {
     }
 }
 
+/// Pre-compiled concept matcher for a [`LanguagePack`] that normalizes phrases once instead of
+/// re-normalizing them for every card or lesson.
+pub struct CompiledLanguagePack<'a> {
+    concepts: Vec<(&'a str, Vec<String>)>,
+}
+
+impl<'a> CompiledLanguagePack<'a> {
+    pub fn new(pack: &'a LanguagePack) -> Self {
+        let concepts = pack
+            .concepts
+            .iter()
+            .map(|pat| {
+                let phrases = pat
+                    .phrases
+                    .iter()
+                    .map(|p| normalize_phrase_haystack(p))
+                    .filter(|n| !n.trim().is_empty())
+                    .collect();
+                (pat.id.as_str(), phrases)
+            })
+            .collect();
+        Self { concepts }
+    }
+
+    pub fn match_concepts(&self, headline_text: &str, body_text: &str) -> Vec<String> {
+        let head = normalize_phrase_haystack(headline_text);
+        let has_body = !body_text.trim().is_empty();
+        let body = if has_body {
+            normalize_phrase_haystack(body_text)
+        } else {
+            String::new()
+        };
+        let min_body_hits = if has_body {
+            (body.split_whitespace().count() / 220).clamp(5, 16)
+        } else {
+            usize::MAX
+        };
+        let mut matched = Vec::new();
+
+        for (id, phrases) in &self.concepts {
+            let mut body_hits = 0usize;
+            let mut hit_head = false;
+            for needle in phrases {
+                if contains_whole_phrase(&head, needle) {
+                    hit_head = true;
+                    break;
+                }
+                if has_body {
+                    body_hits += count_whole_phrase(&body, needle);
+                    if body_hits >= min_body_hits {
+                        break;
+                    }
+                }
+            }
+            if hit_head || (has_body && body_hits >= min_body_hits) {
+                matched.push((*id).to_string());
+            }
+        }
+        matched
+    }
+}
+
 /// Pad alphanumeric tokens with single spaces on both sides so whole-phrase matching is exact
 /// and O(n) without regex backtracking.
 fn normalize_phrase_haystack(s: &str) -> String {
@@ -370,14 +457,554 @@ fn count_whole_phrase(haystack: &str, needle: &str) -> usize {
     haystack.matches(needle).count()
 }
 
-/// Compact built-in starter pack for German (`811.112.2`) so deterministic EN<->DE grammar
-/// concept tagging and baseline CEFR vocabulary profiling work out of the box offline, and
-/// extend seamlessly when `<archive_root>/packs/lang-de/pack.json` is installed via P2P.
+/// Shared conversational & thematic concept patterns applicable across any `811.*` language
+/// course (EN instruction cues plus common DE/ES/FR/IT/PT/NL headings).
+fn universal_thematic_patterns(iso: &str) -> Vec<ConceptPattern> {
+    vec![
+        ConceptPattern {
+            id: format!("{iso}:theme:greetings-introductions"),
+            label: "Greetings & Introductions".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "greetings".into(),
+                "greeting".into(),
+                "saying hello".into(),
+                "saying goodbye".into(),
+                "goodbye".into(),
+                "introducing yourself".into(),
+                "introduce yourself".into(),
+                "introductions".into(),
+                "polite phrases".into(),
+                "courtesy".into(),
+                // DE
+                "begrüßung".into(),
+                "sich vorstellen".into(),
+                "abschied".into(),
+                "hallo und tschüss".into(),
+                "höflichkeit".into(),
+                "guten tag".into(),
+                "guten morgen".into(),
+                "auf wiedersehen".into(),
+                // ES/FR/IT/PT/NL
+                "saludos".into(),
+                "presentarse".into(),
+                "despedidas".into(),
+                "salutations".into(),
+                "se présenter".into(),
+                "saluti".into(),
+                "presentarsi".into(),
+                "cumprimentos".into(),
+                "begroeting".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:theme:numbers-time-dates"),
+            label: "Numbers, Time & Dates".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "numbers".into(),
+                "counting".into(),
+                "telling time".into(),
+                "clock".into(),
+                "days of the week".into(),
+                "weekdays".into(),
+                "months".into(),
+                "dates".into(),
+                "calendar".into(),
+                // DE
+                "zahlen".into(),
+                "zählen".into(),
+                "uhrzeit".into(),
+                "wie spät".into(),
+                "wochentage".into(),
+                "monate".into(),
+                "datum".into(),
+                "kalender".into(),
+                // ES/FR/IT
+                "números".into(),
+                "la hora".into(),
+                "días de la semana".into(),
+                "nombres".into(),
+                "quelle heure".into(),
+                "jours de la semaine".into(),
+                "numeri".into(),
+                "che ora".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:theme:food-dining-cafe"),
+            label: "Food, Drink & Café".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "ordering food".into(),
+                "ordering coffee".into(),
+                "at the restaurant".into(),
+                "restaurant".into(),
+                "at the cafe".into(),
+                "at the café".into(),
+                "coffee shop".into(),
+                "at the bakery".into(),
+                "bakery".into(),
+                "food and drink".into(),
+                "food drink".into(),
+                "drinks".into(),
+                "breakfast".into(),
+                "dinner".into(),
+                "lunch".into(),
+                "menu".into(),
+                // DE
+                "im restaurant".into(),
+                "im café".into(),
+                "im cafe".into(),
+                "bäckerei".into(),
+                "essen und trinken".into(),
+                "essen trinken".into(),
+                "speisekarte".into(),
+                "frühstück".into(),
+                "mittagessen".into(),
+                "abendessen".into(),
+                "bestellen".into(),
+                // ES/FR/IT
+                "en el restaurante".into(),
+                "comida y bebida".into(),
+                "au restaurant".into(),
+                "nourriture".into(),
+                "al ristorante".into(),
+                "cibo".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:theme:shopping-money"),
+            label: "Shopping & Money".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "shopping".into(),
+                "at the supermarket".into(),
+                "supermarket".into(),
+                "grocery store".into(),
+                "groceries".into(),
+                "buying".into(),
+                "prices".into(),
+                "paying".into(),
+                "money".into(),
+                "currency".into(),
+                // DE
+                "einkaufen".into(),
+                "supermarkt".into(),
+                "im geschäft".into(),
+                "bezahlen".into(),
+                "preise".into(),
+                "lebensmittel".into(),
+                "geld".into(),
+                "wie viel kostet".into(),
+                // ES/FR/IT
+                "compras".into(),
+                "supermercado".into(),
+                "faire les courses".into(),
+                "argent".into(),
+                "spesa".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:theme:travel-directions"),
+            label: "Travel & Directions".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "asking for directions".into(),
+                "directions".into(),
+                "public transit".into(),
+                "public transport".into(),
+                "train station".into(),
+                "at the station".into(),
+                "at the airport".into(),
+                "airport".into(),
+                "hotel".into(),
+                "travel".into(),
+                "transportation".into(),
+                "getting around".into(),
+                // DE
+                "wegbeschreibung".into(),
+                "nach dem weg".into(),
+                "am bahnhof".into(),
+                "bahnhof".into(),
+                "flughafen".into(),
+                "reisen".into(),
+                "verkehrsmittel".into(),
+                "unterwegs".into(),
+                "fahrkarte".into(),
+                // ES/FR/IT
+                "direcciones".into(),
+                "viajes".into(),
+                "transporte".into(),
+                "voyage".into(),
+                "itinéraire".into(),
+                "viaggio".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:theme:home-daily-routine"),
+            label: "Home & Daily Life".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "daily routine".into(),
+                "everyday life".into(),
+                "at home".into(),
+                "apartment".into(),
+                "rooms".into(),
+                "furniture".into(),
+                "household".into(),
+                "free time".into(),
+                "hobbies".into(),
+                // DE
+                "alltag".into(),
+                "tagesablauf".into(),
+                "wohnung".into(),
+                "möbel".into(),
+                "zu hause".into(),
+                "freizeit".into(),
+                "hobbys".into(),
+                "haushalt".into(),
+                // ES/FR/IT
+                "rutina diaria".into(),
+                "casa".into(),
+                "quotidien".into(),
+                "maison".into(),
+                "vita quotidiana".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:theme:family-people"),
+            label: "Family & Relationships".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "family".into(),
+                "family members".into(),
+                "relatives".into(),
+                "friends".into(),
+                "describing people".into(),
+                "relationships".into(),
+                // DE
+                "familie".into(),
+                "verwandte".into(),
+                "freunde".into(),
+                "personen beschreiben".into(),
+                // ES/FR/IT
+                "familia".into(),
+                "amigos".into(),
+                "famille".into(),
+                "amis".into(),
+                "famiglia".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:theme:work-study"),
+            label: "Work & Study".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "professions".into(),
+                "jobs".into(),
+                "at work".into(),
+                "workplace".into(),
+                "office".into(),
+                "university".into(),
+                "school".into(),
+                "career".into(),
+                // DE
+                "berufe".into(),
+                "arbeit".into(),
+                "im büro".into(),
+                "büro".into(),
+                "studium".into(),
+                "schule".into(),
+                "universität".into(),
+                // ES/FR/IT
+                "trabajo".into(),
+                "profesiones".into(),
+                "travail".into(),
+                "métiers".into(),
+                "lavoro".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:theme:weather-nature"),
+            label: "Weather & Seasons".into(),
+            cefr_level: Some("A2".into()),
+            phrases: vec![
+                "weather".into(),
+                "seasons".into(),
+                "climate".into(),
+                "nature".into(),
+                "forecast".into(),
+                // DE
+                "wetter".into(),
+                "jahreszeiten".into(),
+                "klima".into(),
+                "natur".into(),
+                // ES/FR/IT
+                "el tiempo".into(),
+                "estaciones".into(),
+                "météo".into(),
+                "saisons".into(),
+                "meteo".into(),
+                "stagioni".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:theme:health-body"),
+            label: "Health & Wellness".into(),
+            cefr_level: Some("A2".into()),
+            phrases: vec![
+                "at the doctor".into(),
+                "doctor".into(),
+                "health".into(),
+                "body parts".into(),
+                "pharmacy".into(),
+                "illness".into(),
+                "symptoms".into(),
+                // DE
+                "beim arzt".into(),
+                "arzt".into(),
+                "gesundheit".into(),
+                "körper".into(),
+                "körperteile".into(),
+                "apotheke".into(),
+                "krankheit".into(),
+                // ES/FR/IT
+                "salud".into(),
+                "médico".into(),
+                "cuerpo".into(),
+                "santé".into(),
+                "médecin".into(),
+                "salute".into(),
+            ],
+        },
+    ]
+}
+
+/// Shared grammar concept patterns for non-German `811.*` language courses so Spanish, French,
+/// Italian, Japanese, Korean, Mandarin, etc. also receive clean Tier 1 branches offline.
+fn universal_grammar_patterns(iso: &str) -> Vec<ConceptPattern> {
+    vec![
+        ConceptPattern {
+            id: format!("{iso}:grammar:alphabet-pronunciation"),
+            label: "Alphabet & Pronunciation".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "alphabet".into(),
+                "pronunciation".into(),
+                "phonetics".into(),
+                "writing system".into(),
+                "accents".into(),
+                "tones".into(),
+                "vowels".into(),
+                "consonants".into(),
+                "hiragana".into(),
+                "katakana".into(),
+                "hangul".into(),
+                "pinyin".into(),
+                "cyrillic".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:noun-gender"),
+            label: "Nouns & Gender".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "noun gender".into(),
+                "grammatical gender".into(),
+                "masculine feminine".into(),
+                "articles".into(),
+                "definite article".into(),
+                "indefinite article".into(),
+                "noun plurals".into(),
+                "plural forms".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:personal-pronouns"),
+            label: "Personal Pronouns".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "personal pronoun".into(),
+                "personal pronouns".into(),
+                "subject pronouns".into(),
+                "object pronouns".into(),
+                "possessive pronouns".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:present-conjugation"),
+            label: "Present Tense Conjugation".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "verb conjugation".into(),
+                "present tense".into(),
+                "regular verbs".into(),
+                "irregular verbs".into(),
+                "conjugation".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:past-tense"),
+            label: "Past Tense".into(),
+            cefr_level: Some("A2".into()),
+            phrases: vec![
+                "past tense".into(),
+                "preterite".into(),
+                "imperfect".into(),
+                "passé composé".into(),
+                "imparfait".into(),
+                "perfect tense".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:modal-verbs"),
+            label: "Modal Verbs".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec!["modal verb".into(), "modal verbs".into()],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:reflexive-verbs"),
+            label: "Reflexive Verbs".into(),
+            cefr_level: Some("A2".into()),
+            phrases: vec!["reflexive verb".into(), "reflexive verbs".into()],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:word-order"),
+            label: "Word Order & Sentence Structure".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "word order".into(),
+                "sentence structure".into(),
+                "particles".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:questions"),
+            label: "Question Words & Questions".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec!["question words".into(), "asking questions".into()],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:negation"),
+            label: "Negation".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec!["negation".into(), "negative sentences".into()],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:prepositions"),
+            label: "Prepositions".into(),
+            cefr_level: Some("A2".into()),
+            phrases: vec!["prepositions".into(), "preposition".into()],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:adjective-endings"),
+            label: "Adjectives & Agreement".into(),
+            cefr_level: Some("A2".into()),
+            phrases: vec![
+                "adjective agreement".into(),
+                "adjective endings".into(),
+                "adjectives".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:comparative-superlative"),
+            label: "Comparative & Superlative".into(),
+            cefr_level: Some("A2".into()),
+            phrases: vec!["comparative".into(), "superlative".into()],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:subordinate-clauses"),
+            label: "Conjunctions & Clauses".into(),
+            cefr_level: Some("A2".into()),
+            phrases: vec![
+                "subordinate clause".into(),
+                "conjunctions".into(),
+                "connecting sentences".into(),
+            ],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:relative-clauses"),
+            label: "Relative Clauses".into(),
+            cefr_level: Some("B1".into()),
+            phrases: vec!["relative clause".into(), "relative pronouns".into()],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:passive-voice"),
+            label: "Passive Voice".into(),
+            cefr_level: Some("B1".into()),
+            phrases: vec!["passive voice".into()],
+        },
+        ConceptPattern {
+            id: format!("{iso}:grammar:subjunctive-konjunktiv"),
+            label: "Subjunctive & Polite Requests".into(),
+            cefr_level: Some("B1".into()),
+            phrases: vec![
+                "subjunctive".into(),
+                "conditional".into(),
+                "polite requests".into(),
+            ],
+        },
+    ]
+}
+
+/// Compact built-in starter pack for German (`811.112.2`) and universal grammar/thematic starter
+/// packs for all other mapped `811.*` language courses so deterministic concept tagging works out
+/// of the box offline, and extends seamlessly when `<archive_root>/packs/lang-<iso>/pack.json` is
+/// installed via P2P.
 fn builtin_seed_pack(iso: &str) -> Option<LanguagePack> {
     if iso != "de" {
-        return None;
+        let supported = matches!(
+            iso,
+            "en" | "es"
+                | "fr"
+                | "it"
+                | "pt"
+                | "nl"
+                | "ru"
+                | "uk"
+                | "pl"
+                | "sv"
+                | "zh"
+                | "ja"
+                | "ko"
+                | "ar"
+        );
+        if !supported {
+            return None;
+        }
+        let udc_prefix = match iso {
+            "en" => "811.111",
+            "es" => "811.134.2",
+            "fr" => "811.133.1",
+            "it" => "811.131.1",
+            "pt" => "811.134.3",
+            "nl" => "811.112.5",
+            "ru" => "811.161.1",
+            "uk" => "811.161.2",
+            "pl" => "811.162.1",
+            "sv" => "811.113.6",
+            "zh" => "811.581",
+            "ja" => "811.521",
+            "ko" => "811.531",
+            "ar" => "811.411.21",
+            _ => "811",
+        };
+        let mut concepts = universal_grammar_patterns(iso);
+        concepts.extend(universal_thematic_patterns(iso));
+        return Some(LanguagePack {
+            schema_version: LANGUAGE_PACK_SCHEMA_VERSION,
+            id: format!("org.anamnesis.lang.{iso}"),
+            language: iso.to_string(),
+            udc_prefix: udc_prefix.to_string(),
+            license: "CC-BY-SA-4.0".into(),
+            content_hash: None,
+            resolution_ladder: default_resolution_ladder(),
+            concepts,
+            cefr_vocab: BTreeMap::new(),
+        });
     }
-    let concepts = vec![
+    let mut concepts = vec![
         ConceptPattern {
             id: "de:grammar:alphabet-pronunciation".into(),
             label: "Alphabet & Pronunciation".into(),
@@ -439,6 +1066,22 @@ fn builtin_seed_pack(iso: &str) -> Option<LanguagePack> {
                 "stem changing verbs".into(),
                 "konjugation".into(),
                 "präsens".into(),
+            ],
+        },
+        ConceptPattern {
+            id: "de:grammar:cases-overview".into(),
+            label: "Case Structure & Four Cases".into(),
+            cefr_level: Some("A1".into()),
+            phrases: vec![
+                "german cases".into(),
+                "four cases".into(),
+                "4 cases".into(),
+                "case system".into(),
+                "case structure".into(),
+                "understanding cases".into(),
+                "kasus".into(),
+                "vier fälle".into(),
+                "4 fälle".into(),
             ],
         },
         ConceptPattern {
@@ -637,6 +1280,7 @@ fn builtin_seed_pack(iso: &str) -> Option<LanguagePack> {
             ],
         },
     ];
+    concepts.extend(universal_thematic_patterns("de"));
 
     // Compact CC0 / public-domain core German CEFR indicator words (seeded from standard basic
     // everyday domains; automatically expanded when `packs/lang-de/pack.json` or shelved vocab
@@ -699,6 +1343,32 @@ fn builtin_seed_pack(iso: &str) -> Option<LanguagePack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_all_supported_language_udc_prefixes_to_iso_codes() {
+        let cases = [
+            ("811.112.2", Some("de")),
+            ("811.111", Some("en")),
+            ("811.134.2", Some("es")),
+            ("811.133.1", Some("fr")),
+            ("811.131.1", Some("it")),
+            ("811.134.3", Some("pt")),
+            ("811.112.5", Some("nl")),
+            ("811.161.1", Some("ru")),
+            ("811.161.2", Some("uk")),
+            ("811.162.1", Some("pl")),
+            ("811.113.6", Some("sv")),
+            ("811.581", Some("zh")),
+            ("811.521", Some("ja")),
+            ("811.531", Some("ko")),
+            ("811.411.21", Some("ar")),
+            ("004.9", None),
+            ("674", None),
+        ];
+        for (code, expected) in cases {
+            assert_eq!(language_iso_for_udc(code), expected, "code={code}");
+        }
+    }
 
     #[test]
     fn non_language_udc_never_loads_a_language_pack() {

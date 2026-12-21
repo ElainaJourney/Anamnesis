@@ -26,7 +26,7 @@ Every meaningful action should pay **all three**, not just the player:
 
 | Who | What they gain |
 | :--- | :--- |
-| **Player** | mastery-gated unlocks, cosmetics (non-purchasable), tools/abilities, reading access, streak |
+| **Player** | mastery-gated unlocks, cosmetics (non-purchasable), tools/abilities, reading access, cool locations, minigames, streak |
 | **Characters** | they grow alongside you; you help them (quests); they remember and teach you back |
 | **Society** | the shared world improves — authored content, ports, tutoring, and maps accumulate into public value |
 
@@ -63,7 +63,7 @@ Same loop, different skin; a learner can move between wings and the loop still r
 
 - **Non-toxic & non-purchasable** (existing principle) — rewards are earned at milestones,
   never RNG loot-boxes, never paid.
-- **Everything is a real unlock** — a tool, an ability, access to reading, a cosmetic, a place.
+- **Everything is a real unlock** — a tool, an ability, access to reading, a cosmetic, a cool location, or a minigame.
 - **AI stays behind the scenes** — no AI-generated reward art, lore, or content.
 - **Religious neutrality** — nothing religious is suggested; only surfaced when sought, equally
   across faiths (see `VISION.md`).
@@ -81,7 +81,7 @@ Same loop, different skin; a learner can move between wings and the loop still r
 ## Carrot-and-stick & attachment loop (refinements)
 
 Rewards are a **carrot, not a mystery**: the player can see at least roughly what the next
-reward will be (a named cosmetic, tool, shelf, region) so they have a reason to come back — while
+reward will be (a named cosmetic, tool, shelf, location/region, or minigame) so they have a reason to come back — while
 keeping room for an occasional pleasant surprise sprinkled on top.
 
 - **NPC messages (quest-timed).** After finishing a quest, a character they helped sends a

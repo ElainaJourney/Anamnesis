@@ -32,6 +32,11 @@ const ASSET_LOADER_SCRIPT := preload("res://scripts/asset_loader.gd")
 const AVATAR_RIG_SCRIPT := preload("res://scripts/avatar_rig.gd")
 const AVATAR_WARDROBE_UI_SCRIPT := preload("res://scripts/avatar_wardrobe_ui.gd")
 const HOLO_TABLET_UI_SCRIPT := preload("res://scripts/holo_tablet_ui.gd")
+const NPC_COMPANION_SCRIPT := preload("res://scripts/npc_companion.gd")
+const DESK_ROBOT_SCRIPT := preload("res://scripts/desk_robot.gd")
+const NPC_DIALOGUE_UI_SCRIPT := preload("res://scripts/npc_dialogue_ui.gd")
+const ARCADE_CABINET_SCRIPT := preload("res://scripts/arcade_cabinet.gd")
+const ARCADE_OVERLAY_UI_SCRIPT := preload("res://scripts/arcade_overlay_ui.gd")
 const LOCI_THEME_SCRIPT := preload("res://scripts/loci_theme.gd")
 const HEX_TERRAIN_BUILDER := preload("res://scripts/hex_terrain_builder.gd")
 const DREAM_NEBULA_SHADER := preload("res://shaders/dream_nebula_sky.gdshader")
@@ -109,6 +114,8 @@ var _echo_nodes: Array = []            # Live or preview Digital Echoes on share
 var _echo_container: Node3D = null
 var _course_screens_root: Node3D = null
 var _totems_root: Node3D = null
+var _wings_root: Node3D = null
+var _cartography_hex_root: Node3D = null
 var _mirror_avatar: Node3D = null
 var _studio_camera: Camera3D = null
 var _studio_light: OmniLight3D = null
@@ -117,6 +124,17 @@ var _studio_height: float = 1.15
 var _studio_dragging: bool = false
 var _wardrobe_ui: PanelContainer = null
 var _holo_tablet_ui: PanelContainer = null
+var _npc_dialogue_ui: PanelContainer = null
+var _npc_root: Node3D = null
+var _desk_bot: StaticBody3D = null
+var _desk_lang_label: Label3D = null
+var _desk_lang_mode: String = "auto"
+var _npc_nodes_by_id: Dictionary = {}
+var _speaker_scan_accum: float = 0.0
+var _pinned_speaker_id: String = ""
+var _closing_npc_hud: bool = false
+var _arcade_ui: PanelContainer = null
+var _arcade_cabinets: Array = []
 var _active_tablet_channel: String = "public"
 var _active_totem: Node = null         # Currently open Flashcard/Quiz Totem in the HUD
 var _active_card_revealed: bool = false
@@ -157,6 +175,7 @@ func _ready() -> void:
 	_gantry_units.clear()
 	_astrolabe_rings.clear()
 	_holo_pages.clear()
+	_arcade_cabinets.clear()
 
 	# 0. Apply the Painterly Cosmic Dream Nebula & Starfield Sky Shader!
 	_apply_dream_nebula_sky()
@@ -216,6 +235,26 @@ func _ready() -> void:
 	)
 	_holo_tablet_ui.closed.connect(_close_holo_tablet)
 
+	# 2c. Mount the Starlight Garden Arcade Overlay (5 playable games!)
+	_arcade_ui = ARCADE_OVERLAY_UI_SCRIPT.new()
+	_arcade_ui.theme = cosmic_theme
+	$HudLayer.add_child(_arcade_ui)
+	_arcade_ui.setup_arcade()
+	_arcade_ui.closed.connect(_close_arcade_ui)
+
+	# 2d. Mount the non-blocking Walk-Up Voice & Subtitle HUD + spawn companions!
+	_npc_dialogue_ui = NPC_DIALOGUE_UI_SCRIPT.new()
+	_npc_dialogue_ui.theme = cosmic_theme
+	$HudLayer.add_child(_npc_dialogue_ui)
+	_npc_dialogue_ui.setup_ui()
+	_npc_dialogue_ui.closed.connect(_close_npc_dialogue)
+	_npc_dialogue_ui.viseme_changed.connect(_on_npc_viseme_changed)
+	_npc_dialogue_ui.listening_changed.connect(_on_npc_listening_changed)
+	_npc_dialogue_ui.addressee_resolved.connect(_on_npc_addressee_resolved)
+	_npc_dialogue_ui.text_focus_changed.connect(_on_npc_text_focus_changed)
+	_npc_dialogue_ui.language_mode_changed.connect(_on_npc_language_mode_changed)
+	_spawn_npc_companions([])
+
 	# 3. Wire player look/interact signals to the HUD
 	player.waypost_focused.connect(_on_waypost_focused)
 	player.waypost_interacted.connect(_on_waypost_interacted)
@@ -228,9 +267,18 @@ func _ready() -> void:
 	Anamnesis.loci_loaded.connect(_on_loci_loaded)
 	Anamnesis.friends_loaded.connect(_on_friends_loaded)
 	Anamnesis.study_data_loaded.connect(_on_study_data_loaded)
+	Anamnesis.arcade_loaded.connect(_on_arcade_loaded)
+	Anamnesis.cartography_loaded.connect(_on_cartography_loaded)
 	Anamnesis.cheer_sent.connect(_on_cheer_sent)
 	Anamnesis.social_posts_loaded.connect(_on_social_posts_loaded)
 	Anamnesis.social_post_created.connect(_on_social_post_created)
+	Anamnesis.dialogue_scenarios_loaded.connect(_on_dialogue_scenarios_loaded)
+	Anamnesis.dialogue_turn_completed.connect(_on_dialogue_turn_completed)
+	Anamnesis.dialogue_debrief_loaded.connect(_on_dialogue_debrief_loaded)
+	Anamnesis.speech_tts_ready.connect(_on_speech_tts_ready)
+	Anamnesis.speech_stt_ready.connect(_on_speech_stt_ready)
+	Anamnesis.mic_status_updated.connect(_on_mic_status_updated)
+	Anamnesis.mic_utterance_transcribed.connect(_on_mic_utterance_transcribed)
 	Anamnesis.bridge_error.connect(_on_bridge_error)
 
 	if Anamnesis.is_connected_to_bridge:
@@ -242,22 +290,19 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	_time_elapsed += delta
 
-	# Gently float & shimmer frontier giant hexagons as they materialize out of the nebula!
-	var player_pos: Vector3 = Vector3.ZERO
-	if not Engine.is_editor_hint() and is_instance_valid(player):
-		player_pos = player.global_position
+	# Gently float & shimmer materializing frontier hexagons strictly by their learning-driven `base_alpha`!
 	for tile_info in _frontier_tiles:
 		var node: Node3D = tile_info["node"]
+		if not is_instance_valid(node):
+			continue
 		var mat: StandardMaterial3D = tile_info["material"]
 		var rim_mat: Variant = tile_info.get("rim_material", null)
-		var base_y: float = tile_info["base_y"]
-		var base_alpha: float = tile_info["base_alpha"]
-		var phase: float = tile_info["phase"]
+		var base_y: float = float(tile_info["base_y"])
+		var base_alpha: float = float(tile_info["base_alpha"])
+		var phase: float = float(tile_info["phase"])
 
-		var dist: float = player_pos.distance_to(node.global_position)
-		var proximity_boost: float = clampf(1.0 - (dist - 12.0) / 28.0, 0.0, 0.65)
-		var target_alpha: float = clampf(base_alpha + proximity_boost, 0.08, 0.95)
-		var hover_amp: float = lerpf(0.45, 0.05, target_alpha)
+		var target_alpha: float = clampf(base_alpha + sin(_time_elapsed * 0.8 + phase) * 0.04, 0.10, 0.95)
+		var hover_amp: float = lerpf(0.45, 0.08, target_alpha)
 
 		node.position.y = base_y + sin(_time_elapsed * 0.95 + phase) * hover_amp
 		mat.albedo_color.a = target_alpha
@@ -299,12 +344,48 @@ func _process(delta: float) -> void:
 		if is_instance_valid(p_node):
 			p_node.position.y = float(hp["base_y"]) + sin(_time_elapsed * 0.85 + float(hp["phase"])) * 0.45
 
+	# Walk-up proximity + gaze NPC speaker selection every 0.15s (zero movement lock!)
+	if not Engine.is_editor_hint() and _npc_dialogue_ui != null and player != null:
+		_speaker_scan_accum += delta
+		if _speaker_scan_accum >= 0.15:
+			_speaker_scan_accum = 0.0
+			_update_walkup_speaker_focus()
+
 
 ## Handle C (Avatar Wardrobe), Space (flip flashcard), and 1-4 (FSRS recall rating)!
 func _unhandled_input(event: InputEvent) -> void:
 	if Engine.is_editor_hint():
 		return
+	if event is InputEventKey and not event.pressed and not event.echo:
+		if event.keycode == KEY_T and _npc_dialogue_ui and _npc_dialogue_ui.visible:
+			_npc_dialogue_ui.set_ptt_pressed(false)
+			get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
+		if _npc_dialogue_ui and _npc_dialogue_ui.has_method("is_typing_focused") and _npc_dialogue_ui.is_typing_focused():
+			if event.keycode == KEY_ESCAPE:
+				_npc_dialogue_ui.cancel_text_input()
+				get_viewport().set_input_as_handled()
+			return
+		if _npc_dialogue_ui and _npc_dialogue_ui.visible:
+			if event.keycode == KEY_M:
+				_npc_dialogue_ui.toggle_mute()
+				get_viewport().set_input_as_handled()
+				return
+			if event.keycode == KEY_T:
+				_npc_dialogue_ui.set_ptt_pressed(true)
+				get_viewport().set_input_as_handled()
+				return
+			if event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER:
+				_npc_dialogue_ui.toggle_text_input()
+				get_viewport().set_input_as_handled()
+				return
+		if event.keycode == KEY_ESCAPE and _arcade_ui and _arcade_ui.visible:
+			_close_arcade_ui()
+			get_viewport().set_input_as_handled()
+			return
+		if _arcade_ui and _arcade_ui.visible:
+			return
 		if event.keycode == KEY_TAB:
 			if _holo_tablet_ui and _holo_tablet_ui.visible:
 				_close_holo_tablet()
@@ -1151,6 +1232,63 @@ func _build_central_info_desk(
 	col.position = Vector3(0.0, 1.0, 0.0)
 	desk_body.add_child(col)
 
+	# L-0C1 Central Desk Placeholder Companion Robot (walk up & just talk!)
+	var bot: StaticBody3D = DESK_ROBOT_SCRIPT.new()
+	bot.name = "LociDeskBot"
+	bot.configure(Color(0.09, 0.91, 0.89), "")
+	bot.position = Vector3(0.0, 0.0, 5.15)
+	parent.add_child(bot)
+	bot.rotation.y = PI
+	_desk_bot = bot
+	_npc_nodes_by_id["loci_bot"] = bot
+
+	# Tactile 3D Desk Language Switch right beside L-0C1 (cycles AUTO -> EN -> DE)
+	var sw_body: StaticBody3D = UDC_WAYPOST_SCRIPT.new()
+	sw_body.name = "DeskLanguageSwitch"
+	sw_body.position = Vector3(1.55, 0.0, 4.95)
+	parent.add_child(sw_body)
+	sw_body.set("udc_code", "DESK_LANG_SWITCH")
+	sw_body.set("wing_title", "Voice Language Switch")
+	sw_body.set("compass_deg", 0.0)
+
+	var sw_ped := MeshInstance3D.new()
+	var sw_cyl := CylinderMesh.new()
+	sw_cyl.top_radius = 0.22
+	sw_cyl.bottom_radius = 0.28
+	sw_cyl.height = 1.08
+	sw_ped.mesh = sw_cyl
+	sw_ped.material_override = ceramic_mat
+	sw_ped.position = Vector3(0.0, 0.54, 0.0)
+	sw_body.add_child(sw_ped)
+
+	var sw_cap := MeshInstance3D.new()
+	var sw_box := BoxMesh.new()
+	sw_box.size = Vector3(0.56, 0.22, 0.14)
+	sw_cap.mesh = sw_box
+	sw_cap.material_override = holo_cyan_mat
+	sw_cap.position = Vector3(0.0, 1.16, 0.0)
+	sw_cap.rotation_degrees = Vector3(-22.0, 0.0, 0.0)
+	sw_body.add_child(sw_cap)
+
+	_desk_lang_label = Label3D.new()
+	_desk_lang_label.text = "Voice: AUTO\n(EN ⇄ DE)"
+	_desk_lang_label.font_size = 22
+	_desk_lang_label.outline_size = 6
+	_desk_lang_label.pixel_size = 0.0020
+	_desk_lang_label.modulate = Color(0.95, 0.99, 1.0)
+	_desk_lang_label.outline_modulate = Color(0.06, 0.06, 0.14, 0.92)
+	_desk_lang_label.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	_desk_lang_label.position = Vector3(0.0, 1.62, 0.0)
+	sw_body.add_child(_desk_lang_label)
+
+	var sw_col := CollisionShape3D.new()
+	var sw_shape := CylinderShape3D.new()
+	sw_shape.radius = 0.36
+	sw_shape.height = 1.4
+	sw_col.shape = sw_shape
+	sw_col.position = Vector3(0.0, 0.7, 0.0)
+	sw_body.add_child(sw_col)
+
 
 ## Build a smooth, walkable 2-turn Spiral Staircase ascending Ground -> Floor 2 -> Floor 3!
 func _build_spiral_staircase(
@@ -1602,6 +1740,127 @@ func _build_solarpunk_garden_ring() -> void:
 				cap.position = bed_pos + Vector3(cos(fa) * 1.55, 0.42 + stem_h, sin(fa) * 1.55)
 				garden_root.add_child(cap)
 
+	# Build the open-air Starlight Garden Arcade Pavilion housing all 5 interactive cabinets!
+	_build_garden_arcade_pavilion(garden_root, path_mat)
+
+
+func _build_garden_arcade_pavilion(garden_root: Node3D, path_mat: StandardMaterial3D) -> void:
+	var pav_pos := Vector3(14.5, 0.0, -38.9)
+	var pav := Node3D.new()
+	pav.name = "StarlightGardenArcade"
+	pav.position = pav_pos
+	garden_root.add_child(pav)
+
+	# Short stone spur walkway joining the 0° front garden walkway directly to the pavilion
+	var spur := MeshInstance3D.new()
+	var sp_box := BoxMesh.new()
+	sp_box.size = Vector3(14.0, 0.14, 4.2)
+	spur.mesh = sp_box
+	spur.material_override = path_mat
+	spur.position = Vector3(-7.0, -0.01, 0.0)
+	pav.add_child(spur)
+
+	# Circular slate-teal platform with `-0.5m` foundation skirt
+	var deck_mat := StandardMaterial3D.new()
+	deck_mat.albedo_color = Color(0.11, 0.16, 0.22)
+	deck_mat.roughness = 0.46
+	var deck_body := StaticBody3D.new()
+	pav.add_child(deck_body)
+	var deck_mesh := MeshInstance3D.new()
+	var d_cyl := CylinderMesh.new()
+	d_cyl.top_radius = 6.8
+	d_cyl.bottom_radius = 7.2
+	d_cyl.height = 0.72
+	d_cyl.radial_segments = 12
+	deck_mesh.mesh = d_cyl
+	deck_mesh.material_override = deck_mat
+	deck_mesh.position = Vector3(0.0, -0.18, 0.0)
+	deck_body.add_child(deck_mesh)
+	var deck_col := CollisionShape3D.new()
+	deck_col.shape = d_cyl.create_convex_shape()
+	deck_col.position = Vector3(0.0, -0.18, 0.0)
+	deck_body.add_child(deck_col)
+
+	# Glowing cyan & pink open-oculus canopy rings (never sealed snowglobes!)
+	var cyan_mat := StandardMaterial3D.new()
+	cyan_mat.albedo_color = Color(0.09, 0.91, 0.89)
+	cyan_mat.emission_enabled = true
+	cyan_mat.emission = Color(0.09, 0.91, 0.89)
+	cyan_mat.emission_energy_multiplier = 1.8
+
+	var pink_mat := StandardMaterial3D.new()
+	pink_mat.albedo_color = Color(0.96, 0.18, 0.69)
+	pink_mat.emission_enabled = true
+	pink_mat.emission = Color(0.96, 0.18, 0.69)
+	pink_mat.emission_energy_multiplier = 1.6
+
+	var cream_mat := StandardMaterial3D.new()
+	cream_mat.albedo_color = Color(0.84, 0.80, 0.72)
+	cream_mat.roughness = 0.58
+
+	for pi in range(6):
+		var pa: float = float(pi) * (TAU / 6.0) + (PI / 6.0)
+		var pillar := MeshInstance3D.new()
+		var p_cyl := CylinderMesh.new()
+		p_cyl.top_radius = 0.18
+		p_cyl.bottom_radius = 0.24
+		p_cyl.height = 4.6
+		pillar.mesh = p_cyl
+		pillar.material_override = cream_mat
+		pillar.position = Vector3(cos(pa) * 6.0, 2.3, sin(pa) * 6.0)
+		pav.add_child(pillar)
+
+	var outer_ring := MeshInstance3D.new()
+	var or_tor := TorusMesh.new()
+	or_tor.inner_radius = 5.6
+	or_tor.outer_radius = 6.2
+	outer_ring.mesh = or_tor
+	outer_ring.material_override = cream_mat
+	outer_ring.position = Vector3(0.0, 4.55, 0.0)
+	pav.add_child(outer_ring)
+
+	var glow_ring := MeshInstance3D.new()
+	var gr_tor := TorusMesh.new()
+	gr_tor.inner_radius = 5.42
+	gr_tor.outer_radius = 5.56
+	glow_ring.mesh = gr_tor
+	glow_ring.material_override = cyan_mat
+	glow_ring.position = Vector3(0.0, 4.46, 0.0)
+	pav.add_child(glow_ring)
+
+	var top_pink := MeshInstance3D.new()
+	var tp_tor := TorusMesh.new()
+	tp_tor.inner_radius = 6.22
+	tp_tor.outer_radius = 6.32
+	top_pink.mesh = tp_tor
+	top_pink.material_override = pink_mat
+	top_pink.position = Vector3(0.0, 4.64, 0.0)
+	pav.add_child(top_pink)
+
+	# Overhead Pavilion Sign facing west toward the main garden walkway
+	var sign_lbl := Label3D.new()
+	sign_lbl.text = "STARLIGHT GARDEN ARCADE\nWalk up & press [E] to play!"
+	sign_lbl.font_size = 34
+	sign_lbl.outline_size = 6
+	sign_lbl.modulate = Color(0.98, 0.97, 1.0)
+	sign_lbl.position = Vector3(-5.8, 5.4, 0.0)
+	sign_lbl.rotation_degrees = Vector3(0.0, -90.0, 0.0)
+	pav.add_child(sign_lbl)
+
+	# Spawn all 5 interactive Arcade Cabinets in a welcoming semicircle facing the center!
+	var cab_entries: Array = ARCADE_OVERLAY_UI_SCRIPT.DEFAULT_GAMES
+	for ci in range(cab_entries.size()):
+		var entry: Dictionary = cab_entries[ci]
+		var ang_deg: float = -72.0 + float(ci) * 36.0
+		var ang_rad: float = deg_to_rad(ang_deg)
+		var cab: StaticBody3D = ARCADE_CABINET_SCRIPT.new()
+		cab.name = "ArcadeCabinet_" + str(entry["id"])
+		cab.position = Vector3(cos(ang_rad) * 4.2, 0.18, sin(ang_rad) * 4.2)
+		pav.add_child(cab)
+		cab.look_at(pav.global_position + Vector3(-1.2, 0.18, 0.0), Vector3.UP)
+		cab.setup_cabinet(entry)
+		_arcade_cabinets.append(cab)
+
 
 func _spawn_solarpunk_tree(
 	parent: Node3D,
@@ -1713,76 +1972,151 @@ func _spawn_nebula_starfield() -> void:
 
 
 func _spawn_udc_wings_and_giant_hex_tiles() -> void:
-	var wings_root := Node3D.new()
-	wings_root.name = "UdcWingsAndHexes"
-	add_child(wings_root)
+	_wings_root = Node3D.new()
+	_wings_root.name = "UdcWingsAndHexes"
+	add_child(_wings_root)
 
-	# Track every claimed axial `(q, r)` cell & cohesive district so neighboring hexes
-	# NEVER overlap AND transition naturally (no abrupt skyscrapers next to alpine villages)!
-	var claimed: Dictionary = {}
-	var claimed_districts: Dictionary = {}
-	for g in GARDEN_HEXES:
-		claimed[_hex_key(g)] = true
-		claimed_districts[_hex_key(g)] = "starlight_meadow"
+	_cartography_hex_root = Node3D.new()
+	_cartography_hex_root.name = "CartographyHexRoot"
+	_wings_root.add_child(_cartography_hex_root)
 
-	var ring1_coords: Array[Vector2i] = []
-	var ring2_coords: Array[Vector2i] = []
-
-	# 1. Spawn the 9 UDC Wing Archways + 9 Solid Ring-1 Mega-Hexes + 9 Solid Ring-2 Continuations!
+	# Always spawn the 9 glowing UDC Wing Archways right on the 3-Hex Garden border
 	for wing in UDC_WINGS:
 		var angle_rad: float = deg_to_rad(float(wing["deg"]))
 		var dir := Vector3(sin(angle_rad), 0.0, -cos(angle_rad))
 		var r1 := Vector2i(int(wing["q"]), int(wing["r"]))
-		var r2 := Vector2i(int(wing["q2"]), int(wing["r2"]))
 		var is_cove: bool = bool(wing["cove"])
-
-		# Place each glowing UDC Wing Archway right on the garden-to-hex crossing!
 		var border_dist: float = (HEX_RADIUS - 2.0) if is_cove else (hex_to_world(r1.x, r1.y).length() * (2.0 / 3.0) - 2.0)
 		var arch_pos: Vector3 = dir * border_dist
 
 		var waypost: StaticBody3D = UDC_WAYPOST_SCRIPT.new()
 		waypost.name = "UdcWing_%s" % wing["code"]
 		waypost.position = arch_pos
-		wings_root.add_child(waypost)
+		_wings_root.add_child(waypost)
 		waypost.look_at(Vector3(0.0, 0.0, 0.0), Vector3.UP)
 		waypost.setup_archway(wing["code"], wing["title"], float(wing["deg"]), wing["color"])
 
-		# Ring 1: Exact 9 flush-butting 124m UDC Wing Mega-Hexes
-		claimed[_hex_key(r1)] = true
-		ring1_coords.append(r1)
-		_spawn_giant_hex_tile(wings_root, r1, wing["color"], 1, true, wing["code"], dir, claimed_districts)
+	# Offline Wing-8 starter preview matching Desktop 2D map until Anamnesis Desktop connects!
+	var offline_preview: Array = [
+		{"id": "offline:pron", "title": "Pronunciation & Alphabet", "udcCode": "811.112.2", "level": "A1", "hexQ": -1, "hexR": 0, "hexRing": 1, "lessonsAway": 0, "materialization": 1.0, "sourceCourses": ["Starter Preview"], "relatedConcepts": ["Alphabet & Sounds"], "whyOrderedHere": "Ring 1 foundation — solid & walkable"},
+		{"id": "offline:nouns", "title": "Nouns & Gender 1", "udcCode": "811.112.2", "level": "A1", "hexQ": -2, "hexR": 0, "hexRing": 2, "lessonsAway": 1, "materialization": 0.75, "sourceCourses": ["Starter Preview"], "relatedConcepts": ["Noun Gender"], "whyOrderedHere": "1 lesson away — descending from the nebula"},
+		{"id": "offline:cases1", "title": "Cases 1", "udcCode": "811.112.2", "level": "A1", "hexQ": -1, "hexR": -1, "hexRing": 2, "lessonsAway": 2, "materialization": 0.45, "sourceCourses": ["Starter Preview"], "relatedConcepts": ["Case Structure", "Nominative Case", "Accusative Case"], "whyOrderedHere": "2 lessons away — faint silhouette"},
+	]
+	_rebuild_hexes_from_cartography(offline_preview)
 
-		# Ring 2 direct continuation: Solid walkable 124m Mega-Hex extending each branch!
-		claimed[_hex_key(r2)] = true
-		ring2_coords.append(r2)
-		_spawn_giant_hex_tile(wings_root, r2, wing["color"], 2, true, wing["code"], dir, claimed_districts)
 
-	# 2. Fill the 6 Interdisciplinary Ring-2 Hexes (100% gapless honeycomb between neighboring wings!)
-	for c1 in ring1_coords:
-		for d in HEX_DIRS:
-			var n: Vector2i = c1 + d
-			var key: String = _hex_key(n)
-			if claimed.has(key):
-				continue
-			claimed[key] = true
-			ring2_coords.append(n)
-			var wpos2: Vector3 = hex_to_world(n.x, n.y)
-			var nearest_wing: Dictionary = _nearest_wing_for_world_pos(wpos2)
-			var dir2: Vector3 = wpos2.normalized() if wpos2.length_squared() > 0.1 else Vector3(0.0, 0.0, -1.0)
-			_spawn_giant_hex_tile(wings_root, n, nearest_wing["color"], 2, false, nearest_wing["code"], dir2, claimed_districts)
+## Rebuild the 3D hexagonal world 1:1 from Desktop's canonical `(hexQ, hexR)` & `materialization` map!
+func _rebuild_hexes_from_cartography(nodes: Array) -> void:
+	if _cartography_hex_root == null or not is_instance_valid(_cartography_hex_root):
+		return
+	for child in _cartography_hex_root.get_children():
+		child.queue_free()
+	_frontier_tiles.clear()
 
-	# 3. Spawn Ring-3 Cosmic Nebula Frontier Hexes (21 seamless hexes fading into existence!)
-	for c2 in ring2_coords:
-		for d in HEX_DIRS:
-			var n3: Vector2i = c2 + d
-			var key3: String = _hex_key(n3)
-			if claimed.has(key3):
-				continue
-			claimed[key3] = true
-			var wpos3: Vector3 = hex_to_world(n3.x, n3.y)
-			var nearest_wing3: Dictionary = _nearest_wing_for_world_pos(wpos3)
-			var dir3: Vector3 = wpos3.normalized() if wpos3.length_squared() > 0.1 else Vector3(0.0, 0.0, -1.0)
-			_spawn_giant_hex_tile(wings_root, n3, nearest_wing3["color"], 3, false, nearest_wing3["code"], dir3, claimed_districts)
+	var claimed_districts: Dictionary = {}
+	for g in GARDEN_HEXES:
+		claimed_districts[_hex_key(g)] = "starlight_meadow"
+
+	var wings_with_hexes: Dictionary = {}
+	for n_var in nodes:
+		var n: Dictionary = n_var
+		var mat_val: float = float(n.get("materialization", 1.0))
+		var away: int = int(n.get("lessonsAway", 0))
+		if mat_val <= 0.0 and away > 3:
+			continue # Unrevealed deep horizon — pure starry nebula (zero fog!)
+
+		var q: int = int(n.get("hexQ", -1))
+		var r: int = int(n.get("hexR", 0))
+		var ring_idx: int = maxi(1, int(n.get("hexRing", 1)))
+		var udc: String = str(n.get("udcCode", "8"))
+		var wing_code: String = udc.substr(0, 1) if udc.length() > 0 else "8"
+		wings_with_hexes[wing_code] = true
+		var wing_info: Dictionary = _wing_dict_for_udc(wing_code)
+		var accent: Color = wing_info["color"]
+		var wpos: Vector3 = hex_to_world(q, r)
+		var out_dir: Vector3 = wpos.normalized() if wpos.length_squared() > 0.1 else Vector3(0.0, 0.0, -1.0)
+		var is_solid: bool = (away == 0 or mat_val >= 0.99)
+		var base_alpha: float = 1.0 if is_solid else clampf(mat_val, 0.16, 0.85)
+		var hover_y: float = 0.0 if is_solid else (1.0 - mat_val) * 6.5
+
+		_spawn_giant_hex_tile(_cartography_hex_root, Vector2i(q, r), accent, ring_idx, is_solid, wing_code, out_dir, claimed_districts, base_alpha, hover_y)
+		_spawn_concept_territory_marker(_cartography_hex_root, n, wpos, hover_y, accent, is_solid, away)
+
+	# For any wing with 0 materialized concepts yet, leave 1 subtle Ring-1 beckoning frontier hex
+	for wing in UDC_WINGS:
+		var wc: String = str(wing["code"])
+		if wings_with_hexes.has(wc):
+			continue
+		var r1 := Vector2i(int(wing["q"]), int(wing["r"]))
+		var angle_rad: float = deg_to_rad(float(wing["deg"]))
+		var dir := Vector3(sin(angle_rad), 0.0, -cos(angle_rad))
+		_spawn_giant_hex_tile(_cartography_hex_root, r1, wing["color"], 1, false, wc, dir, claimed_districts, 0.16, 4.2)
+
+
+func _spawn_concept_territory_marker(
+	parent: Node3D,
+	node_data: Dictionary,
+	hex_pos: Vector3,
+	hover_y: float,
+	accent: Color,
+	is_solid: bool,
+	lessons_away: int
+) -> void:
+	var title: String = str(node_data.get("title", "Concept"))
+	var level: String = str(node_data.get("level", ""))
+	var courses_raw: Variant = node_data.get("sourceCourses", [])
+	var c_count: int = (courses_raw as Array).size() if courses_raw is Array else 0
+
+	var marker: StaticBody3D = UDC_WAYPOST_SCRIPT.new()
+	marker.name = "ConceptHex_" + str(node_data.get("id", title)).replace(":", "_")
+	var ground_y: float = (HEX_TERRAIN_BUILDER.sample_world_height(hex_pos.x, hex_pos.z) if is_solid else hex_pos.y + hover_y)
+	marker.position = Vector3(hex_pos.x, ground_y, hex_pos.z)
+	parent.add_child(marker)
+	marker.set("udc_code", "CONCEPT_HEX")
+	marker.set("wing_title", title)
+	marker.set("compass_deg", 0.0)
+	marker.set_meta("concept_data", node_data)
+
+	var plinth := MeshInstance3D.new()
+	var p_cyl := CylinderMesh.new()
+	p_cyl.top_radius = 1.25
+	p_cyl.bottom_radius = 1.55
+	p_cyl.height = 1.15
+	p_cyl.radial_segments = 6
+	plinth.mesh = p_cyl
+	var p_mat := StandardMaterial3D.new()
+	p_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA if not is_solid else BaseMaterial3D.TRANSPARENCY_DISABLED
+	p_mat.albedo_color = Color(accent.r, accent.g, accent.b, 0.92 if is_solid else 0.45)
+	p_mat.emission_enabled = true
+	p_mat.emission = accent
+	p_mat.emission_energy_multiplier = 0.7 if is_solid else 0.4
+	plinth.material_override = p_mat
+	plinth.position = Vector3(0.0, 0.55, 0.0)
+	marker.add_child(plinth)
+
+	var lbl := Label3D.new()
+	var sub_line: String = (
+		("%d Courses · Solidified" % c_count if c_count >= 2 else "Solidified · [E] Inspect")
+		if is_solid
+		else ("Materializing · %d %s away" % [lessons_away, "lesson" if lessons_away == 1 else "lessons"])
+	)
+	var head_line: String = title.to_upper() if level.is_empty() else ("%s · %s" % [title.to_upper(), level])
+	lbl.text = "%s\n%s" % [head_line, sub_line]
+	lbl.font_size = 44 if is_solid else 36
+	lbl.outline_size = 8
+	lbl.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	lbl.modulate = Color(0.98, 0.97, 1.0, 1.0 if is_solid else 0.72)
+	lbl.position = Vector3(0.0, 3.8, 0.0)
+	marker.add_child(lbl)
+
+	if is_solid:
+		var col := CollisionShape3D.new()
+		var shape := CylinderShape3D.new()
+		shape.radius = 1.65
+		shape.height = 3.2
+		col.shape = shape
+		col.position = Vector3(0.0, 1.6, 0.0)
+		marker.add_child(col)
 
 
 func _nearest_wing_for_world_pos(world_pos: Vector3) -> Dictionary:
@@ -1805,12 +2139,14 @@ func _spawn_giant_hex_tile(
 	is_solid: bool,
 	wing_code: String,
 	out_dir: Vector3,
-	claimed_districts: Dictionary
+	claimed_districts: Dictionary,
+	custom_alpha: float = -1.0,
+	hover_y_offset: float = 0.0
 ) -> void:
 	var pos: Vector3 = hex_to_world(coord.x, coord.y)
 	var hex_body := StaticBody3D.new()
 	hex_body.name = "HexTile_%s_%d_%d" % [wing_code, coord.x, coord.y]
-	hex_body.position = pos
+	hex_body.position = Vector3(pos.x, pos.y + hover_y_offset, pos.z)
 	parent.add_child(hex_body)
 
 	# Select a cohesive Loci district respecting both local terrain elevation & neighbor transition grammar!
@@ -1834,7 +2170,7 @@ func _spawn_giant_hex_tile(
 		hex_body.add_child(custom_hex)
 		return
 
-	var base_alpha: float = 1.0 if is_solid else (0.56 if ring_idx == 2 else 0.28)
+	var base_alpha: float = custom_alpha if custom_alpha >= 0.0 else (1.0 if is_solid else (0.56 if ring_idx == 2 else 0.28))
 	var path_seed: int = absi(coord.x * 131 + coord.y * 977 + wing_code.unicode_at(0))
 	var path_pts: Array[Vector3] = HEX_TERRAIN_BUILDER.compute_winding_path_points(pos, out_dir, path_seed)
 	var built: Dictionary = HEX_TERRAIN_BUILDER.build_sculpted_hex_mesh(
@@ -1881,7 +2217,7 @@ func _spawn_giant_hex_tile(
 			"node": hex_body,
 			"material": mat,
 			"rim_material": null,
-			"base_y": pos.y - 0.30,
+			"base_y": pos.y + hover_y_offset,
 			"base_alpha": base_alpha,
 			"phase": float(coord.x) * 1.1 + float(coord.y) * 1.7,
 		})
@@ -2211,7 +2547,29 @@ func _on_anamnesis_connected(app_version: String, archive_root: String) -> void:
 	Anamnesis.fetch_loci_world()
 	Anamnesis.fetch_friends()
 	Anamnesis.fetch_study_data()
+	Anamnesis.fetch_arcade_data()
+	Anamnesis.fetch_cartography()
 	Anamnesis.fetch_social_posts(_active_tablet_channel)
+	Anamnesis.fetch_dialogue_scenarios()
+
+
+func _on_cartography_loaded(cartography: Dictionary) -> void:
+	var nodes_raw: Variant = cartography.get("nodes", [])
+	if nodes_raw is Array and not (nodes_raw as Array).is_empty():
+		_rebuild_hexes_from_cartography(nodes_raw as Array)
+
+
+func _on_arcade_loaded(catalog: Dictionary, cards: Array) -> void:
+	if _arcade_ui and _arcade_ui.has_method("update_arcade_data"):
+		_arcade_ui.update_arcade_data(catalog, cards)
+	var games_raw: Variant = catalog.get("games", [])
+	if games_raw is Array:
+		for g_var in (games_raw as Array):
+			var g: Dictionary = g_var
+			var gid: String = str(g.get("id", ""))
+			for cab in _arcade_cabinets:
+				if str(cab.get("game_id")) == gid and cab.has_method("update_unlock_state"):
+					cab.update_unlock_state(g)
 
 
 func _on_study_data_loaded(courses: Array, cards: Array) -> void:
@@ -2273,6 +2631,201 @@ func _on_loci_loaded(world: Dictionary) -> void:
 		stats_label.text += "  ·  Vault: %d locations, %d characters" % [loc_count, char_count]
 
 
+func _on_dialogue_scenarios_loaded(scenarios: Array, llm_enabled: bool) -> void:
+	if _npc_dialogue_ui and _npc_dialogue_ui.has_method("set_scenarios"):
+		_npc_dialogue_ui.set_scenarios(scenarios, llm_enabled)
+	_spawn_npc_companions(scenarios)
+
+
+func _on_dialogue_turn_completed(turn: Dictionary, tts_audio_base64: String, visemes: Array = []) -> void:
+	if _npc_dialogue_ui and _npc_dialogue_ui.has_method("handle_turn_response"):
+		_npc_dialogue_ui.handle_turn_response(turn, tts_audio_base64, visemes)
+
+
+func _on_dialogue_debrief_loaded(debrief: Dictionary) -> void:
+	if _npc_dialogue_ui and _npc_dialogue_ui.has_method("handle_debrief_response"):
+		_npc_dialogue_ui.handle_debrief_response(debrief)
+
+
+func _on_speech_tts_ready(audio_base64: String, engine: String, visemes: Array = []) -> void:
+	if _npc_dialogue_ui and _npc_dialogue_ui.has_method("handle_tts_ready"):
+		_npc_dialogue_ui.handle_tts_ready(audio_base64, engine, visemes)
+
+
+func _on_speech_stt_ready(transcript: String, engine: String) -> void:
+	if _npc_dialogue_ui and _npc_dialogue_ui.has_method("handle_stt_ready"):
+		_npc_dialogue_ui.handle_stt_ready(transcript, engine)
+
+
+func _on_mic_status_updated(status: Dictionary) -> void:
+	if _npc_dialogue_ui and _npc_dialogue_ui.has_method("handle_mic_status"):
+		_npc_dialogue_ui.handle_mic_status(status)
+
+
+func _on_mic_utterance_transcribed(result: Dictionary) -> void:
+	if _npc_dialogue_ui and _npc_dialogue_ui.has_method("handle_mic_transcribed"):
+		_npc_dialogue_ui.handle_mic_transcribed(result)
+
+
+func _on_npc_viseme_changed(character_id: String, viseme: String, weight: float) -> void:
+	var target: Node = _npc_nodes_by_id.get(character_id, null)
+	if target != null and is_instance_valid(target) and target.has_method("apply_viseme"):
+		target.apply_viseme(viseme, weight)
+
+
+func _on_npc_listening_changed(character_id: String, active: bool) -> void:
+	var target: Node = _npc_nodes_by_id.get(character_id, null)
+	if target != null and is_instance_valid(target) and target.has_method("set_listening"):
+		target.set_listening(active)
+
+
+func _on_npc_addressee_resolved(character_id: String) -> void:
+	var target: Node = _npc_nodes_by_id.get(character_id, null)
+	if target != null and is_instance_valid(target) and target.has_method("get_wing_summary"):
+		_pinned_speaker_id = character_id
+		_npc_dialogue_ui.focus_speaker(target.get_wing_summary(), false)
+
+
+func _on_npc_text_focus_changed(focused: bool) -> void:
+	if player and player.has_method("set_controls_locked"):
+		player.set_controls_locked(focused)
+
+
+func _update_walkup_speaker_focus() -> void:
+	if _npc_dialogue_ui == null:
+		return
+	if (_arcade_ui and _arcade_ui.visible) or (_wardrobe_ui and _wardrobe_ui.visible) or (_holo_tablet_ui and _holo_tablet_ui.visible):
+		return
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	var p_pos: Vector3 = player.global_position
+	var cam_fwd: Vector3 = -cam.global_transform.basis.z if cam != null else Vector3.FORWARD
+	var max_dist: float = 6.2
+	var best_node: Node = null
+	var best_score: float = -999.0
+	var nearby_list: Array = []
+	var pinned_still_near: bool = false
+
+	for cid_key in _npc_nodes_by_id.keys():
+		var node: Node3D = _npc_nodes_by_id[cid_key]
+		if node == null or not is_instance_valid(node):
+			continue
+		var d: float = p_pos.distance_to(node.global_position)
+		if d > max_dist:
+			continue
+		var info: Dictionary = node.get_wing_summary()
+		nearby_list.append({
+			"id": str(info.get("character_id", cid_key)),
+			"name": str(info.get("character_name", cid_key)),
+		})
+		if str(cid_key) == _pinned_speaker_id:
+			pinned_still_near = true
+		var to_npc: Vector3 = (node.global_position + Vector3(0.0, 1.2, 0.0) - (cam.global_position if cam != null else p_pos)).normalized()
+		var gaze_dot: float = maxf(0.0, cam_fwd.dot(to_npc))
+		var score: float = (max_dist - d) * 0.45 + gaze_dot * 1.15
+		if score > best_score:
+			best_score = score
+			best_node = node
+
+	_npc_dialogue_ui.set_nearby_speakers(nearby_list)
+
+	if not pinned_still_near:
+		_pinned_speaker_id = ""
+	if best_node == null:
+		if _npc_dialogue_ui.visible:
+			_npc_dialogue_ui.dismiss_hud()
+		return
+	var chosen_node: Node = best_node
+	if not _pinned_speaker_id.is_empty():
+		var pinned_node: Node = _npc_nodes_by_id.get(_pinned_speaker_id, null)
+		if pinned_node != null and is_instance_valid(pinned_node):
+			chosen_node = pinned_node
+	if chosen_node.has_method("get_wing_summary"):
+		_npc_dialogue_ui.focus_speaker(chosen_node.get_wing_summary(), false)
+
+
+func _spawn_npc_companions(scenarios: Array) -> void:
+	if _npc_root != null and is_instance_valid(_npc_root):
+		_npc_root.queue_free()
+	_npc_root = Node3D.new()
+	_npc_root.name = "NpcCompanions"
+	add_child(_npc_root)
+
+	# Keep L-0C1 registered across scenario reloads
+	_npc_nodes_by_id.clear()
+	if _desk_bot != null and is_instance_valid(_desk_bot):
+		_npc_nodes_by_id["loci_bot"] = _desk_bot
+
+	var spots: Array = [
+		Vector3(-9.5, 0.0, -7.5),
+		Vector3(9.5, 0.0, -8.5),
+		Vector3(-12.5, 0.0, 9.0),
+		Vector3(12.0, 0.0, 8.5),
+	]
+	var colors: Array = [
+		Color(0.09, 0.91, 0.89),
+		Color(0.96, 0.35, 0.72),
+		Color(0.55, 0.45, 0.96),
+		Color(0.32, 0.88, 0.65),
+	]
+	var seen: Dictionary = {}
+	var roster: Array = []
+	for sc_var in scenarios:
+		if not (sc_var is Dictionary):
+			continue
+		var sc: Dictionary = sc_var
+		var cid: String = str(sc.get("characterId", "")).strip_edges()
+		if cid.is_empty() or seen.has(cid.to_lower()):
+			continue
+		seen[cid.to_lower()] = true
+		roster.append({
+			"character_id": cid,
+			"character_name": str(sc.get("characterName", cid.capitalize())),
+			"role": str(sc.get("characterSummary", "Study Companion")),
+			"voice_style": str(sc.get("voiceStyle", "fem")),
+			"default_scenario_id": str(sc.get("id", "")),
+		})
+		if roster.size() >= 4:
+			break
+
+	if roster.is_empty():
+		roster = [
+			{
+				"character_id": "marta",
+				"character_name": "Marta",
+				"role": "Language & Conversation Mentor",
+				"voice_style": "fem",
+				"default_scenario_id": "",
+			},
+			{
+				"character_id": "kira",
+				"character_name": "Kira",
+				"role": "3D & Creative Workbench Mentor",
+				"voice_style": "fem",
+				"default_scenario_id": "",
+			},
+		]
+
+	for i in range(roster.size()):
+		var entry: Dictionary = roster[i]
+		var npc: StaticBody3D = NPC_COMPANION_SCRIPT.new()
+		var pos: Vector3 = spots[i % spots.size()]
+		var accent: Color = colors[i % colors.size()]
+		npc.configure(
+			str(entry["character_id"]),
+			str(entry["character_name"]),
+			str(entry["role"]),
+			str(entry["voice_style"]),
+			str(entry["default_scenario_id"]),
+			accent,
+			float(i) * 1.1
+		)
+		npc.position = pos
+		_npc_root.add_child(npc)
+		npc.look_at(Vector3(0.0, pos.y, 0.0), Vector3.UP)
+		npc.rotate_y(PI)
+		_npc_nodes_by_id[str(entry["character_id"])] = npc
+
+
 func _on_bridge_error(endpoint: String, message: String) -> void:
 	if not Anamnesis.is_connected_to_bridge:
 		status_label.text = "Your Library of Loci  ·  Offline Mode (start Anamnesis Desktop for live sync)"
@@ -2304,6 +2857,14 @@ func _on_waypost_focused(waypost: Node) -> void:
 		prompt_label.text = "[E / A] %s on this Hex Tile" % badge
 		prompt_label.visible = true
 		return
+	if kind == "arcade_cabinet":
+		prompt_label.text = "[E / A] Play %s (%s)" % [str(info.get("title", "Arcade")), str(info.get("status_badge", "STARTER"))]
+		prompt_label.visible = true
+		return
+	if kind == "npc_companion":
+		prompt_label.text = "[E / A] Talk with %s — %s" % [str(info.get("character_name", "Companion")), str(info.get("role", "Study Companion"))]
+		prompt_label.visible = true
+		return
 	if kind == "echo":
 		var pct: int = int(round(float(info.get("resonance", 0.5)) * 100.0))
 		var action_hint: String = "Inspect" if bool(info.get("is_demo", false)) else "Greet & Cheer"
@@ -2311,6 +2872,14 @@ func _on_waypost_focused(waypost: Node) -> void:
 		prompt_label.visible = true
 		return
 	var code: String = str(info["udc_code"])
+	if code == "CONCEPT_HEX":
+		prompt_label.text = "[E / A] Inspect Concept Territory — %s" % str(info.get("wing_title", "Concept"))
+		prompt_label.visible = true
+		return
+	if code == "DESK_LANG_SWITCH":
+		prompt_label.text = "[E / A] Switch Desk Voice Language (Now: %s)" % _desk_lang_mode.to_upper()
+		prompt_label.visible = true
+		return
 	if code == "AVATAR_MIRROR":
 		prompt_label.text = "[E / A or C] Open Avatar Wardrobe, Accessory Sockets & Expression Lab"
 	elif code == "INFO_DESK":
@@ -2352,6 +2921,12 @@ func _on_waypost_interacted(waypost: Node) -> void:
 		else:
 			_open_flashcard_totem(totem_node)
 		return
+	if kind == "arcade_cabinet":
+		_open_arcade_ui(str(info.get("game_id", "")))
+		return
+	if kind == "npc_companion":
+		_open_npc_dialogue(info)
+		return
 	_active_totem = null
 	if kind == "echo":
 		var echo_name: String = str(info.get("display_name", "Fellow Traveler"))
@@ -2367,6 +2942,36 @@ func _on_waypost_interacted(waypost: Node) -> void:
 		inspect_panel.visible = true
 		return
 	var code: String = str(info["udc_code"])
+
+	if code == "DESK_LANG_SWITCH":
+		_cycle_desk_language_switch()
+		return
+	if code == "CONCEPT_HEX":
+		var cdata: Dictionary = waypost.get_meta("concept_data", {})
+		var c_title: String = str(cdata.get("title", info.get("wing_title", "Concept")))
+		var c_udc: String = str(cdata.get("udcCode", "8"))
+		var c_lvl: String = str(cdata.get("level", ""))
+		var c_away: int = int(cdata.get("lessonsAway", 0))
+		var c_why: String = str(cdata.get("whyOrderedHere", ""))
+		var lines: PackedStringArray = PackedStringArray()
+		lines.append("UDC %s%s · Hex (%d, %d)" % [c_udc, (" · " + c_lvl if not c_lvl.is_empty() else ""), int(cdata.get("hexQ", 0)), int(cdata.get("hexR", 0))])
+		if c_away == 0:
+			lines.append("Status: Solidified & walkable in Loci")
+		else:
+			lines.append("Status: Materializing (%d %s away)" % [c_away, "lesson" if c_away == 1 else "lessons"])
+		if not c_why.is_empty():
+			lines.append(c_why)
+		var l_raw: Variant = cdata.get("lessons", [])
+		if l_raw is Array and not (l_raw as Array).is_empty():
+			lines.append("")
+			lines.append("Cross-course lessons:")
+			for lv in (l_raw as Array):
+				var ld: Dictionary = lv
+				lines.append("• %s (%s)" % [str(ld.get("lessonTitle", "Lesson")), str(ld.get("courseTitle", "Course"))])
+		inspect_title.text = "Concept Territory · %s" % c_title
+		inspect_body.text = "\n".join(lines)
+		inspect_panel.visible = true
+		return
 
 	if code == "AVATAR_MIRROR":
 		_open_wardrobe()
@@ -2641,6 +3246,87 @@ func _close_holo_tablet() -> void:
 	_holo_tablet_ui.visible = false
 	if player and player.has_method("set_controls_locked"):
 		player.set_controls_locked(false)
+
+
+func _open_arcade_ui(game_id: String = "") -> void:
+	if _arcade_ui == null:
+		return
+	if _wardrobe_ui and _wardrobe_ui.visible:
+		_close_wardrobe()
+	if _holo_tablet_ui and _holo_tablet_ui.visible:
+		_holo_tablet_ui.visible = false
+	inspect_panel.visible = false
+	prompt_label.visible = false
+	if _arcade_ui.has_method("open_game"):
+		_arcade_ui.open_game(game_id)
+	if player and player.has_method("set_controls_locked"):
+		player.set_controls_locked(true)
+	if Anamnesis.is_connected_to_bridge:
+		Anamnesis.fetch_arcade_data()
+
+
+func _close_arcade_ui() -> void:
+	if _arcade_ui == null:
+		return
+	_arcade_ui.visible = false
+	if player and player.has_method("set_controls_locked"):
+		player.set_controls_locked(false)
+
+
+func _open_npc_dialogue(info: Dictionary) -> void:
+	if _npc_dialogue_ui == null:
+		return
+	if _wardrobe_ui and _wardrobe_ui.visible:
+		_close_wardrobe()
+	if _holo_tablet_ui and _holo_tablet_ui.visible:
+		_holo_tablet_ui.visible = false
+	if _arcade_ui and _arcade_ui.visible:
+		_arcade_ui.visible = false
+	inspect_panel.visible = false
+	prompt_label.visible = false
+	_pinned_speaker_id = str(info.get("character_id", ""))
+	if _npc_dialogue_ui.has_method("focus_speaker"):
+		_npc_dialogue_ui.focus_speaker(info, true)
+	# Never lock player controls for walk-up voice conversation!
+	if Anamnesis.is_connected_to_bridge:
+		Anamnesis.fetch_dialogue_scenarios()
+
+
+func _close_npc_dialogue() -> void:
+	if _closing_npc_hud or _npc_dialogue_ui == null:
+		return
+	_closing_npc_hud = true
+	if _npc_dialogue_ui.visible and _npc_dialogue_ui.has_method("dismiss_hud"):
+		_npc_dialogue_ui.dismiss_hud()
+	_closing_npc_hud = false
+	_pinned_speaker_id = ""
+	if player and player.has_method("set_controls_locked"):
+		player.set_controls_locked(false)
+
+
+func _on_npc_language_mode_changed(mode: String) -> void:
+	_apply_desk_language_label(mode)
+
+
+func _apply_desk_language_label(mode: String) -> void:
+	_desk_lang_mode = mode
+	if _desk_lang_label != null:
+		match _desk_lang_mode:
+			"en":
+				_desk_lang_label.text = "Voice: ENGLISH\n(EN)"
+			"de":
+				_desk_lang_label.text = "Voice: DEUTSCH\n(DE)"
+			_:
+				_desk_lang_label.text = "Voice: AUTO\n(EN ⇄ DE)"
+
+
+func _cycle_desk_language_switch() -> void:
+	var order: Array[String] = ["auto", "en", "de"]
+	var idx: int = order.find(_desk_lang_mode)
+	var next_mode: String = order[(idx + 1) % order.size()]
+	_apply_desk_language_label(next_mode)
+	if _npc_dialogue_ui != null and _npc_dialogue_ui.has_method("set_preferred_language"):
+		_npc_dialogue_ui.set_preferred_language(next_mode)
 
 
 func _apply_dream_nebula_sky() -> void:

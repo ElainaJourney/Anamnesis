@@ -72,7 +72,8 @@
   let postDraft = $state('');
   let postUdcInput = $state('');
   let busyPost = $state(false);
-  let showRoomDirectory = $state(true);
+  let showRoomDirectory = $state(false);
+  let syncTab = $state('social'); // 'social' | 'network' | 'storage'
 
   let subjectGroups = $derived.by(() => {
     const map = new Map();
@@ -582,32 +583,54 @@
   });
 </script>
 
-<h2>Streaks, Friends &amp; Decentralized Sync</h2>
+<h2>Loci Flame, Friends &amp; Decentralized Sync</h2>
 
-<!-- 1. UNIFIED STREAK METRICS -->
+<!-- 1. LOCI FLAME METRICS -->
 <div class="stats-grid">
   <div class="card stat">
-    <div class="stat-val">{streak.currentStreak || 0}d</div>
-    <div class="muted">Current Streak (Best: {streak.longestStreak || 0}d)</div>
+    <div class="stat-val" style="color:var(--cyan);">{(streak.flame && streak.flame.studyPct) || 0}%</div>
+    <div class="muted">Learn Flame</div>
   </div>
   <div class="card stat">
     <div class="stat-val">{streak.completedLessonsCount || 0}</div>
     <div class="muted">Lessons Completed</div>
   </div>
   <div class="card stat">
-    <div class="stat-val">
-      {typeof streak.averageQuizScore === 'number'
-        ? `${Math.round(streak.averageQuizScore * 100)}%`
-        : '—'}
+    <div class="stat-val" style="font-size:1.15rem;">
+      {(streak.flame && streak.flame.restBufferActive)
+        ? `${streak.flame.restBufferHoursLeft || 0}h`
+        : (streak.flame && streak.flame.rekindlingBoostActive) ? '2×' : '—'}
     </div>
-    <div class="muted">Quiz Average ({streak.quizCount || 0} graded)</div>
-  </div>
-  <div class="card stat">
-    <div class="stat-val">{streak.totalEvents || 0}</div>
-    <div class="muted">Learning events recorded</div>
+    <div class="muted">{(streak.flame && streak.flame.statusLabel) || '72h rest buffer ready'}</div>
   </div>
 </div>
 
+<!-- CLEAN SUB-TAB SWITCHER (Decluttered default path) -->
+<div class="sync-tabs" role="tablist" aria-label="Sync sections">
+  <button
+    type="button"
+    class={syncTab === 'social' ? 'small' : 'secondary small'}
+    onclick={() => (syncTab = 'social')}
+  >
+    👥 Friends &amp; Feed
+  </button>
+  <button
+    type="button"
+    class={syncTab === 'network' ? 'small' : 'secondary small'}
+    onclick={() => (syncTab = 'network')}
+  >
+    🌱 Seed Bank &amp; Network
+  </button>
+  <button
+    type="button"
+    class={syncTab === 'storage' ? 'small' : 'secondary small'}
+    onclick={() => (syncTab = 'storage')}
+  >
+    📁 Storage &amp; Updates
+  </button>
+</div>
+
+{#if syncTab === 'social'}
 <!-- 2. FRIENDS & ACCOUNTABILITY -->
 <div class="two-col">
   <div class="card">
@@ -640,7 +663,7 @@
 
     <label class="check-row">
       <input type="checkbox" bind:checked={shareStreaksInput} />
-      <span>Include my live streak &amp; completed lesson count on my shared card</span>
+      <span>Include my Loci Flame (Study &amp; Craft) &amp; completed lesson count on my shared card</span>
     </label>
 
     <div class="btn-row">
@@ -718,7 +741,7 @@
                   {/if}
                 </div>
                 <div class="muted small-text">
-                  🔥 {friend.currentStreak || 0}d streak
+                  🔥 Study {friend.studyFlame || 0}% · Craft {friend.craftFlame || 0}%
                   {#if friend.completedLessonsCount > 0}
                     · {friend.completedLessonsCount} done
                   {/if}
@@ -729,7 +752,7 @@
             <div class="friend-actions">
               <button
                 class="secondary small"
-                title="Send a streak cheer"
+                title="Send a flame cheer"
                 onclick={() => handleCheer(friend, CHEER_PRESETS[0])}
               >
                 🔥 Cheer
@@ -808,7 +831,7 @@
 
   {#if showRoomDirectory && subjectGroups.length > 0}
     <div class="subject-tree">
-      <div class="field-label" style="margin-bottom:0.4rem;">Subjects (UDC) &amp; Nested Course Chats</div>
+      <div class="field-label" style="margin-bottom:0.4rem;">Subjects &amp; Course Chats</div>
       {#each subjectGroups as group (group.udcCode)}
         <div class="subject-group">
           <button
@@ -887,7 +910,9 @@
     </p>
   {/if}
 </div>
+{/if}
 
+{#if syncTab === 'network'}
 <!-- 3. PROGRESSIVE DECENTRALIZATION (LEVELS 0-3) -->
 <div class="card">
   <div class="card-head-row">
@@ -1005,8 +1030,14 @@
     <div>
       <h3>Community Seed Bank — Your Space &amp; Bandwidth Donation</h3>
       <p class="muted small-text">
-        Centralized data centers can be <strong>environmentally destructive</strong> — burning massive power and water to host centralized streams. Every bit of storage space and bandwidth you share here is a valuable <strong>donation</strong> that replaces data centers with neighbor-to-neighbor seeding. Your Seed Bank only keeps content you have <strong>already watched or used</strong> (never downloading unfamiliar files onto your machine), protects rare 1-seeder items so community knowledge never hits 0 seeds, and lets you pin favorites to support creators. Active installed plugins &amp; shelved courses seed without using your watched-cache space donation, while <strong>your monthly bandwidth donation limit strictly overrides everything</strong>.
+        Centralized data centers can be <strong>environmentally destructive</strong>. Every bit of storage space and bandwidth you share here is a valuable <strong>donation</strong> that replaces data centers with neighbor-to-neighbor seeding (defaults: <strong>1 GB</strong> space, <strong>Unlimited</strong> bandwidth).
       </p>
+      <details class="advanced-net" style="border-top:none;padding-top:0;margin-top:0.15rem;">
+        <summary class="muted small-text">How your space &amp; bandwidth donation works</summary>
+        <p class="muted small-text" style="margin-top:0.35rem;line-height:1.45;">
+          Your Seed Bank only keeps content you have <strong>already watched or used</strong> (never downloading unfamiliar files onto your machine), protects rare 1-seeder items so community knowledge never reaches 0 seeds, and lets you pin favorites to support creators. <strong>Active voice models, packs, installed plugins, shelved courses, and pinned videos never count toward your watched-cache storage cap</strong>, while your monthly bandwidth donation limit is strictly respected across all outbound P2P seeding donations.
+        </p>
+      </details>
     </div>
     <div class="seed-select-group">
       <select
@@ -1039,10 +1070,10 @@
       <span class="muted small-text">
         {formatBytes(seedBank.totalBytes)} / {formatBytes(seedBank.budgetBytes)} watched-cache space donated
         {#if (seedBank.onDeviceSharedBytes || 0) > 0}
-          · {formatBytes(seedBank.onDeviceSharedBytes)} on-device (exempt)
+          · {formatBytes(seedBank.onDeviceSharedBytes)} in use / packs (exempt)
         {/if}
         {#if (seedBank.pinnedBytes || 0) > 0}
-          · {formatBytes(seedBank.pinnedBytes)} pinned
+          · {formatBytes(seedBank.pinnedBytes)} pinned (exempt)
         {/if}
       </span>
     </div>
@@ -1075,8 +1106,10 @@
             {#if item.estimatedSeeders <= 1}
               <span class="badge ok">Last Seeder Protected</span>
             {/if}
-            {#if item.activeOnDevice}
-              <span class="badge">On-Device (Exempt)</span>
+            {#if item.pinned}
+              <span class="badge">Pinned (Exempt)</span>
+            {:else if item.activeOnDevice || String(item.kind || '').endsWith('_pack') || ['pack', 'plugin', 'voice', 'model', 'course'].includes(String(item.kind || '').toLowerCase())}
+              <span class="badge">In Use (Exempt)</span>
             {/if}
             <div class="muted small-text">
               {item.kind} · {formatBytes(item.sizeBytes)} ·
@@ -1100,7 +1133,9 @@
     <p class="msg ok">{seedNotice}</p>
   {/if}
 </div>
+{/if}
 
+{#if syncTab === 'storage'}
 <!-- 3C. SOFTWARE UPDATES & SETUP -->
 <div class="card">
   <div class="card-head-row">
@@ -1239,8 +1274,15 @@
     </p>
   </div>
 </div>
+{/if}
 
 <style>
+  .sync-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 1rem;
+  }
   .stats-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));

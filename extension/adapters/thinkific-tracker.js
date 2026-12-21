@@ -135,8 +135,8 @@
     const info = await loadCourseContext(slug);
     const normUrl = window.location.href.split('?')[0].replace(/\/+$/, '');
     // Thinkific Course Player uses different path segments depending on content type
-    // (`/lessons/<id>`, `/quizzes/<id>`, `/pdfs/<id>`, `/downloads/<id>`, etc.).
-    const idMatch = normUrl.match(/\/(?:lessons|quizzes|pdfs|downloads|surveys|multimedia|assignments|texts|discussions)\/(\d+)/i);
+    // (`/lessons/<id>`, `/quizzes/<id>`, `/pdfs/<id>`, `/audios/<id>`, etc.).
+    const idMatch = normUrl.match(/\/(?:lessons|quizzes|pdfs|downloads|audios|videos|presentations|surveys|multimedia|assignments|texts|html_items|discussions|exams)\/(\d+)/i);
 
     if (info) {
       if (info.lessonsByUrl.has(normUrl)) return info.lessonsByUrl.get(normUrl);

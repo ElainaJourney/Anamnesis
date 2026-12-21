@@ -13,10 +13,11 @@ use std::path::Path;
 /// treated as "no text" rather than fatal crashes so a single unreadable PDF never breaks
 /// catalogue building.
 pub fn extract_text(path: &Path) -> String {
-    catch_unwind(AssertUnwindSafe(|| pdf_extract::extract_text(path)))
+    let raw = catch_unwind(AssertUnwindSafe(|| pdf_extract::extract_text(path)))
         .ok()
         .and_then(|res| res.ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    crate::text_hygiene::sanitize_text_encoding(&raw)
 }
 
 /// Extract a PDF's text layer page by page (1 page = 1 `String`). Empty on error or panic.
@@ -27,6 +28,9 @@ pub fn extract_pages(path: &Path) -> Vec<String> {
         .ok()
         .and_then(|res| res.ok())
         .unwrap_or_default()
+        .into_iter()
+        .map(|p| crate::text_hygiene::sanitize_text_encoding(&p))
+        .collect()
 }
 
 #[cfg(test)]

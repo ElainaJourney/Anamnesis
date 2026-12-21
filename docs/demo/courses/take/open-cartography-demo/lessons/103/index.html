@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="generator" content="Thinkific" />
+  <meta name="anamnesis-static-demo" content="true" />
+  <title>Open Cartography 101 — Lesson 3: DRM Compliance Boundary</title>
+  <style>
+    :root { color-scheme: dark; --bg:#0c0a16; --panel:#161229; --border:rgba(154,134,224,0.28); --text:#f3f1fa; --muted:#b0a8cc; --cyan:#17e8e2; --pink:#f42eb1; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
+    .course-player { display:grid; grid-template-columns:280px 1fr; min-height:100vh; }
+    aside { background:var(--panel); border-right:1px solid var(--border); padding:1.25rem; }
+    .course-player__course-title { font-size:1.05rem; margin:0 0 1rem; color:var(--cyan); }
+    .course-player__chapters-menu { list-style:none; padding:0; margin:0; }
+    .chapter-item > h2 { font-size:0.85rem; text-transform:uppercase; letter-spacing:0.04em; color:var(--muted); margin:0 0 0.5rem; }
+    .chapter-item ul { list-style:none; padding:0; margin:0; display:grid; gap:0.4rem; }
+    .content-item a { display:block; padding:0.55rem 0.7rem; border-radius:8px; color:var(--text); text-decoration:none; font-size:0.9rem; border:1px solid transparent; }
+    .content-item.active a, .content-item a:hover { background:rgba(23,232,226,0.12); border-color:rgba(23,232,226,0.35); }
+    .course-player__content { padding:2rem 2.25rem; max-width:900px; }
+    .reviewer-note { font-size:0.84rem; padding:0.65rem 0.9rem; border-radius:10px; background:rgba(244,46,177,0.12); border:1px solid rgba(244,46,177,0.45); margin-bottom:1.25rem; color:#ff9ad7; }
+    .drm-box { background:var(--panel); border:1px solid rgba(244,46,177,0.45); border-radius:12px; padding:1.25rem; margin:1rem 0; }
+    code { background:rgba(255,255,255,0.09); padding:0.1rem 0.35rem; border-radius:4px; }
+    @media (max-width: 780px) { .course-player { grid-template-columns:1fr; } aside { border-right:none; border-bottom:1px solid var(--border); } }
+  </style>
+</head>
+<body>
+  <div id="course-player" class="course-player">
+    <aside>
+      <h1 class="course-player__course-title">Open Cartography 101</h1>
+      <ul class="course-player__chapters-menu">
+        <li class="chapter-item" data-qa="chapter-item">
+          <h2>01 Foundations of Personal Archiving</h2>
+          <ul>
+            <li class="content-item"><a href="../../lessons/101/index.html">1. Video, Captions, PDF &amp; Study Notes</a></li>
+            <li class="content-item"><a href="../../quizzes/102/index.html">2. Knowledge Check: Archive Standard Quiz</a></li>
+            <li class="content-item active"><a href="../../lessons/103/index.html">3. DRM Compliance Boundary Example</a></li>
+          </ul>
+        </li>
+      </ul>
+      <p style="margin-top:1.5rem;font-size:0.82rem;"><a href="../../../../../index.html" style="color:var(--muted);">← Reviewer Demo Home</a></p>
+    </aside>
+
+    <main class="course-player__content">
+      <div class="reviewer-note">
+        <strong>Reviewer Step 4:</strong> This lesson intentionally declares <code>"drm_enabled": true</code> in its API payload so you can verify Anamnesis flags it <code>drm-protected</code> with zero bypass attempts.
+      </div>
+      <h1>DRM Compliance Boundary Example</h1>
+      <div class="drm-box">
+        <h2 style="margin-top:0;color:var(--pink);">DRM Non-Bypass Guarantee</h2>
+        <p>
+          Stream reference: <code>https://demo.invalid/protected/manifest.mpd</code> (synthetic non-routable stub).
+        </p>
+        <p>
+          Anamnesis never decrypts, strips, or circumvents Widevine or any other DRM. Surrounding study notes,
+          transcripts, PDFs, and quizzes are still archived cleanly into plain local files.
+        </p>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

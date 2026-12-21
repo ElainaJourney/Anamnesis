@@ -21,6 +21,10 @@ config/icon="res://icon.svg"
 Anamnesis="*res://scripts/anamnesis_sdk.gd"
 PresenceHaptics="*res://scripts/presence_haptics_bus.gd"
 
+[audio]
+
+driver/enable_input=true
+
 [display]
 
 window/size/viewport_width=1440

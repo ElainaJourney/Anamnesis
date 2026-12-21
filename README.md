@@ -20,6 +20,7 @@ Get the latest installers from **[GitHub Releases](https://github.com/ElainaJour
 | **macOS** | `Anamnesis_*_aarch64.dmg` (Apple Silicon) or `x64.dmg` (Intel) | Unsigned preview — right-click the app and choose **Open** the first time. |
 | **Linux / Steam Deck** | `Anamnesis-*.flatpak` (recommended), or `.deb` / `.rpm` | Double-click `.flatpak` to install via GNOME Software / KDE Discover; includes video codecs and Big Screen controller support. |
 | **Firefox Extension** | `anamnesis-firefox-extension-*.zip` | Course & quiz archiver companion for Anamnesis Desktop. |
+| **Chromium Extension (Chrome, Brave, Edge, Opera)** | `anamnesis-chromium-extension-*.zip` | Cross-browser MV3 course & quiz archiver companion. |
 
 ---
 
@@ -49,9 +50,9 @@ Right now, your education is scattered across a dozen websites, expiring subscri
 
 ## What Works Today
 
-* **Firefox Archiver Extension ([`extension/`](./extension)):** Archives Thinkific courses (lesson notes, PDFs, subtitles, videos with automatic recovery) and Google Forms quizzes into portable offline folders and standalone, interactive `.quiz.html` files you can open in any browser.
-* **Anamnesis Desktop App — *The Library of Loci* ([`desktop/`](./desktop)):** Dark-mode course player for videos, Markdown lessons, PDFs, and quizzes, combined with built-in **FSRS** spaced-repetition practice, study streaks, on-demand tool plugin management, and a peer-to-peer & social hub.
-* **The World of *Loci* 3D Client ([`loci-godot/`](./loci-godot)):** Explore a 3-story Heart Library rotunda and surrounding 3-Hex Solarpunk Garden, walk across continuous rolling hills and winding paver trails, inspect **Flashcard Totems** and **Digital Echoes**, customize a VRM-ready avatar in the Wardrobe, and open your **In-World 2D Holo-Tablet** (`Tab`) synced live with the Desktop app.
+* **Browser Archiver Extension — Firefox & Chromium MV3 ([`extension/`](./extension)):** Archives Thinkific courses (lesson notes, PDFs, audio, subtitles, videos with retry/checkpoint recovery) and Google Forms quizzes into portable offline folders and standalone, interactive `.quiz.html` files you can open in any browser.
+* **Anamnesis Desktop App — *The Library of Loci* ([`desktop/`](./desktop)):** Dark-mode course player for videos, Markdown lessons, PDFs, and quizzes, combined with built-in **FSRS** spaced-repetition practice, Anki `.apkg` / CrowdAnki import, local speech & prosody practice, adaptive journey & placement tests, Freenet sidecar + Smart Seed Bank, signed auto-updater, background system tray, on-demand tool plugin management, and a peer-to-peer & social hub.
+* **The World of *Loci* 3D Client ([`loci-godot/`](./loci-godot)):** Explore a 3-story Heart Library rotunda and surrounding 3-Hex Solarpunk Garden, walk across continuous rolling hills and winding paver trails, inspect **Flashcard Totems** and **Digital Echoes**, meet NPC companions, play arcade minigames, customize a VRM-ready avatar in the Wardrobe, and open your **In-World 2D Holo-Tablet** (`Tab`) synced live with the Desktop app.
 * **Canonical World Vault ([`world/loci/`](./world/loci)):** An Obsidian worldbuilding vault containing the *World of Loci* lore templates, biome direction, and community contribution rules.
 
 ---

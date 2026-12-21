@@ -36,6 +36,61 @@ use std::path::Path;
 
 /// Field weight multiplier for terms/bigrams appearing in lesson/module titles and headings.
 const HEADLINE_FIELD_WEIGHT: u32 = 12;
+
+/// Canonical fallback filenames checked on disk for video & standalone audio lessons.
+pub const FALLBACK_AV_FILENAMES: &[&str] = &[
+    "video.mp4",
+    "video.webm",
+    "lesson.mp4",
+    "audio.mp3",
+    "audio.m4a",
+    "audio.ogg",
+    "audio.wav",
+    "audio.opus",
+    "lesson.mp3",
+    "podcast.mp3",
+];
+
+/// Canonical fallback `.vtt` caption/transcript filenames checked for video & audio lessons.
+pub const FALLBACK_VTT_FILENAMES: &[&str] = &[
+    "video.vtt",
+    "audio.vtt",
+    "captions.vtt",
+    "transcript.vtt",
+    "subtitles.vtt",
+];
+
+/// True when `path` ends with a standard standalone audio extension.
+pub fn is_audio_path(path: &str) -> bool {
+    let low = path.trim().to_ascii_lowercase();
+    [".mp3", ".m4a", ".wav", ".ogg", ".oga", ".flac", ".opus", ".aac", ".weba"]
+        .iter()
+        .any(|ext| low.ends_with(ext))
+}
+
+/// True when `path` ends with a standard video extension.
+pub fn is_video_path(path: &str) -> bool {
+    let low = path.trim().to_ascii_lowercase();
+    [".mp4", ".webm", ".m4v", ".mkv", ".mov", ".ogv"]
+        .iter()
+        .any(|ext| low.ends_with(ext))
+}
+
+/// True when an asset represents playable video or audio media.
+pub fn is_av_media_asset(asset_type: &str, file: &str) -> bool {
+    asset_type == "video" || asset_type == "audio" || is_audio_path(file) || is_video_path(file)
+}
+
+/// Derive `<stem>.vtt` from a relative media filename like `podcast.mp3` -> `podcast.vtt`.
+pub fn sibling_vtt_name(media_file: &str) -> Option<String> {
+    let base = media_file.trim().trim_start_matches("./").rsplit('/').next()?;
+    let (stem, _) = base.rsplit_once('.')?;
+    if stem.is_empty() || stem.starts_with("._") {
+        None
+    } else {
+        Some(format!("{stem}.vtt"))
+    }
+}
 /// Field weight multiplier for terms appearing in quiz prompts/options/titles.
 const QUIZ_FIELD_WEIGHT: u32 = 3;
 /// Maximum character length of a single unigram token (filters glued PDF table runs).
@@ -305,6 +360,124 @@ fn classify_lesson_role(title: &str) -> &'static str {
     } else {
         "core"
     }
+}
+
+/// True when a lesson or its containing module is an administrative, welcome, mindset,
+/// orientation, community, survey, or closing wrapper rather than substantive subject content.
+/// Used by downstream review/drill/recommendation/situation engines so learners never get
+/// quizzed on pep talks or onboarding housekeeping.
+pub fn is_non_pedagogical_wrapper(module_title: &str, lesson_title: &str) -> bool {
+    if classify_lesson_role(lesson_title) == "meta"
+        || classify_lesson_role(module_title) == "meta"
+        || is_closing_or_handoff_lesson(module_title, lesson_title)
+    {
+        return true;
+    }
+    let m = module_title.trim().to_lowercase();
+    let l = lesson_title.trim().to_lowercase();
+    if matches!(
+        l.as_str(),
+        "introduction" | "intro" | "welcome" | "start here" | "overview" | "faq" | "downloads"
+    ) || matches!(
+        m.as_str(),
+        "start here" | "welcome" | "orientation" | "onboarding" | "housekeeping" | "downloads"
+    ) {
+        return true;
+    }
+    const WRAPPER_CUES: &[&str] = &[
+        "start here",
+        "before you begin",
+        "before we begin",
+        "before we start",
+        "getting started",
+        "course tour",
+        "course overview",
+        "how this course",
+        "about this course",
+        "intro to the course",
+        "introduction to the course",
+        "study plan",
+        "study tips",
+        "mindset",
+        "faq",
+        "facebook",
+        "discord",
+        "community",
+        "about your teacher",
+        "meet your",
+        "survey",
+        "feedback form",
+        "testimonial",
+        "bonus resources",
+        "downloads",
+    ];
+    WRAPPER_CUES.iter().any(|cue| m.contains(cue) || l.contains(cue))
+}
+
+/// True when a sentence or question is course marketing, mindset reassurance, or video-player
+/// housekeeping rather than genuine subject matter.
+pub fn is_course_chatter_sentence(text: &str) -> bool {
+    let low = text.trim().to_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    const CHATTER_PHRASES: &[&str] = &[
+        "online course",
+        "this course",
+        "our course",
+        "the course",
+        "this program",
+        "in this video",
+        "next video",
+        "last video",
+        "previous video",
+        "this video",
+        "in this lesson",
+        "next lesson",
+        "previous lesson",
+        "welcome to",
+        "welcome back",
+        "glad you're here",
+        "glad you are here",
+        "so excited",
+        "skeptical",
+        "work for me",
+        "going to work for",
+        "right place",
+        "click below",
+        "click the link",
+        "link below",
+        "download below",
+        "download the pdf",
+        "pdf below",
+        "worksheet below",
+        "comment below",
+        "leave a comment",
+        "subscribe",
+        "facebook",
+        "discord",
+        "let's get started",
+        "lets get started",
+        "let's dive in",
+        "lets dive in",
+        "without further ado",
+        "see you in the",
+        "hope you enjoyed",
+        "thanks for watching",
+        "thank you for watching",
+        "feel overwhelmed",
+        "feeling overwhelmed",
+        "don't worry if",
+        "dont worry if",
+        "trust the process",
+        "bonus module",
+        "sign up",
+        "enroll",
+        "money back",
+        "where did you hear about",
+        "rate this course",
+    ];
+    CHATTER_PHRASES.iter().any(|p| low.contains(p))
 }
 
 /// Light English plural stemmer: `genders` -> `gender`, `classes` -> `class`.
@@ -833,13 +1006,22 @@ fn collect_lesson_signals(
         }
     }
 
-    // Parse `.vtt` caption files (from manifest assets or `video.vtt` on disk) into playable
+    // Parse `.vtt` caption files (for BOTH video and standalone audio lessons!) into playable
     // timestamped `MediaClip`s, and index their text when `lesson.md` lacked an inline transcript.
     let primary_media = lesson
         .assets
         .iter()
-        .find(|a| (a.asset_type == "video" || a.asset_type == "audio") && !a.file.is_empty())
+        .find(|a| !a.file.is_empty() && is_av_media_asset(&a.asset_type, &a.file))
         .map(|a| a.file.trim().trim_start_matches("./").to_string())
+        .or_else(|| {
+            FALLBACK_AV_FILENAMES.iter().find_map(|name| {
+                let rel = format!("{}/{}/{}", module_id, lesson.id, name);
+                resolve_course_file(archive_root, course_id, &rel)
+                    .ok()
+                    .filter(|p| p.is_file())
+                    .map(|_| (*name).to_string())
+            })
+        })
         .unwrap_or_else(|| "video.mp4".to_string());
     let mut vtt_candidates: Vec<String> = lesson
         .assets
@@ -850,8 +1032,11 @@ fn collect_lesson_signals(
         })
         .map(|a| a.file.trim().trim_start_matches("./").to_string())
         .collect();
-    if vtt_candidates.is_empty() {
-        vtt_candidates.push("video.vtt".to_string());
+    if let Some(sib) = sibling_vtt_name(&primary_media) {
+        vtt_candidates.push(sib);
+    }
+    for fallback in FALLBACK_VTT_FILENAMES {
+        vtt_candidates.push((*fallback).to_string());
     }
     let mut seen_vtt: HashSet<String> = HashSet::new();
     for vtt_rel_in_lesson in vtt_candidates {
@@ -860,7 +1045,7 @@ fn collect_lesson_signals(
         }
         let rel = format!("{}/{}/{}", module_id, lesson.id, vtt_rel_in_lesson);
         if let Ok(abs) = resolve_course_file(archive_root, course_id, &rel) {
-            if let Ok(raw_vtt) = std::fs::read_to_string(&abs) {
+            if let Ok(raw_vtt) = crate::text_hygiene::read_text_smart(&abs) {
                 let cues = parse_vtt_cues(&raw_vtt);
                 if !cues.is_empty() {
                     clips.extend(cues_to_media_clips(&cues, &primary_media));
@@ -884,7 +1069,7 @@ fn collect_lesson_signals(
     if clips.is_empty() {
         let gen_vtt =
             crate::practice::generated_vtt_path(archive_root, course_id, module_id, &lesson.id);
-        if let Ok(raw_vtt) = std::fs::read_to_string(&gen_vtt) {
+        if let Ok(raw_vtt) = crate::text_hygiene::read_text_smart(&gen_vtt) {
             let cues = parse_vtt_cues(&raw_vtt);
             if !cues.is_empty() {
                 clips.extend(cues_to_media_clips(&cues, &primary_media));
@@ -1310,6 +1495,21 @@ fn is_multi_creator_host(host: &str) -> bool {
     )
 }
 
+/// Rank both CEFR tokens (`"A1".."C2"`) and general-subject difficulty labels
+/// (`"Beginner"`, `"Elementary"`, `"Intermediate"`, `"Upper-Intermediate"`, `"Advanced"`, `"Expert"`).
+pub fn curriculum_level_rank(level: &str) -> Option<u8> {
+    let low = level.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "a1" | "beginner" | "foundations" => Some(0),
+        "a2" | "elementary" => Some(1),
+        "b1" | "intermediate" => Some(2),
+        "b2" | "upper-intermediate" | "upper intermediate" => Some(3),
+        "c1" | "advanced" => Some(4),
+        "c2" | "expert" | "mastery" => Some(5),
+        _ => cefr_rank(level),
+    }
+}
+
 /// CEFR rank of a standalone level token in a title ("A1" -> 0 ... "C2" -> 5).
 fn cefr_rank(title: &str) -> Option<u8> {
     for raw in title.split(|c: char| !c.is_alphanumeric()) {
@@ -1649,6 +1849,8 @@ pub struct LevelSignals {
     pub avg_sentence_words: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_primer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier3_evidence: Option<String>,
 }
 
 /// A proposed directed edge between two concepts (e.g. `de:grammar:noun-gender` ->
@@ -1777,6 +1979,48 @@ pub struct LibraryAnalysis {
     /// Proposed concept prerequisite edges derived from consistent syllabus order (`origin: "tier1"`).
     #[serde(default)]
     pub concept_edges: Vec<ConceptEdge>,
+    /// Many-to-many situational place mappings per lesson (`origin`-gated via `origin_rank`).
+    #[serde(default)]
+    pub lesson_situations: Vec<LessonSituationEntry>,
+    /// Concept territory labels per lesson (`origin`-gated via `origin_rank`:
+    /// `native = user > tier3 > tier2 > tier1`).
+    #[serde(default)]
+    pub lesson_concept_labels: Vec<LessonConceptLabel>,
+}
+
+/// Persisted territory label override/refinement for a single lesson on the Concept Cartography
+/// Map. Merged strictly via `origin_rank` so lower tiers never overwrite higher tiers, and
+/// `user_edit_needs_warning("native")` guards hand-authored native course labels.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonConceptLabel {
+    pub course_id: String,
+    pub module_id: String,
+    pub lesson_id: String,
+    pub family_key: String,
+    pub family_title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub evidence: String,
+    #[serde(default = "default_series_origin")]
+    pub origin: String,
+}
+
+/// Situational place affinities for one lesson (many-to-many: a single lesson can belong to
+/// `grocery_store`, `convenience_store`, `market`, `restaurant`, etc. simultaneously).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonSituationEntry {
+    pub course_id: String,
+    pub module_id: String,
+    pub lesson_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    #[serde(default)]
+    pub places: Vec<crate::situations::PlaceAffinity>,
+    #[serde(default = "default_series_origin")]
+    pub origin: String,
 }
 
 /// Document frequency of every term across the course and lesson catalogues.
@@ -1824,7 +2068,7 @@ pub struct CandidatePair {
 
 /// Schema version of the Tier 2 text cache (`state/analysis-text-cache.json`).
 /// Bump it whenever the extracted text or the fingerprint rules change (cache invalidates).
-pub const TEXT_CACHE_SCHEMA_VERSION: u32 = 7;
+pub const TEXT_CACHE_SCHEMA_VERSION: u32 = 8;
 
 /// Path of the cleaned-text cache handed to later analysis tiers.
 pub fn text_cache_path(archive_root: &Path) -> std::path::PathBuf {
@@ -2860,6 +3104,7 @@ fn infer_levels_ensemble(
                 vocab_score: vocab.as_ref().map(|(_, s, _)| *s),
                 avg_sentence_words: vocab.as_ref().map(|(_, _, w)| *w),
                 is_primer,
+                tier3_evidence: None,
             };
 
             if explicit_rank.is_some() {
@@ -3141,26 +3386,272 @@ fn compute_concept_edges(
     edges
 }
 
+/// Path of human-rejected concept edges (`<archive_root>/state/rejected-concept-edges.json`).
+pub fn rejected_concept_edges_path(archive_root: &Path) -> std::path::PathBuf {
+    archive_root.join("state").join("rejected-concept-edges.json")
+}
+
+/// Load rejected `(from, to)` concept edges (normalized lowercase pairs).
+pub fn load_rejected_concept_edges(archive_root: &Path) -> std::collections::BTreeSet<(String, String)> {
+    let Ok(raw) = std::fs::read_to_string(rejected_concept_edges_path(archive_root)) else {
+        return std::collections::BTreeSet::new();
+    };
+    let pairs: Vec<(String, String)> = serde_json::from_str(&raw).unwrap_or_default();
+    pairs
+        .into_iter()
+        .map(|(f, t)| (normalize_tag(&f), normalize_tag(&t)))
+        .collect()
+}
+
+fn save_rejected_concept_edges(
+    archive_root: &Path,
+    rejected: &std::collections::BTreeSet<(String, String)>,
+) -> Result<(), String> {
+    let list: Vec<(&str, &str)> = rejected
+        .iter()
+        .map(|(f, t)| (f.as_str(), t.as_str()))
+        .collect();
+    let json = serde_json::to_string_pretty(&list)
+        .map_err(|e| format!("Failed to serialize rejected concept edges: {}", e))?;
+    write_atomic(&rejected_concept_edges_path(archive_root), &json)
+}
+
 /// Merge concept edges respecting `origin_rank` (`native = user > tier3 > tier2 > tier1`).
+#[cfg_attr(not(test), allow(dead_code))]
 fn merge_concept_edges(
     machine: &[ConceptEdge],
     existing: &[ConceptEdge],
     producer_rank: u8,
 ) -> Vec<ConceptEdge> {
+    let empty = std::collections::BTreeSet::new();
+    merge_concept_edges_with_rejections(machine, existing, producer_rank, &empty)
+}
+
+/// Merge concept edges respecting `origin_rank` AND filtering out human-rejected machine edges.
+fn merge_concept_edges_with_rejections(
+    machine: &[ConceptEdge],
+    existing: &[ConceptEdge],
+    producer_rank: u8,
+    rejected: &std::collections::BTreeSet<(String, String)>,
+) -> Vec<ConceptEdge> {
+    let user_rank = origin_rank("user");
     let mut out: Vec<ConceptEdge> = Vec::new();
-    let mut protected: HashSet<(&str, &str)> = HashSet::new();
+    let mut protected: HashSet<(String, String)> = HashSet::new();
     for e in existing {
-        if origin_rank(&e.origin) > producer_rank {
-            protected.insert((e.from.as_str(), e.to.as_str()));
+        let key = (normalize_tag(&e.from), normalize_tag(&e.to));
+        let rank = origin_rank(&e.origin);
+        if rank > producer_rank {
+            if rank < user_rank && rejected.contains(&key) {
+                continue;
+            }
+            protected.insert(key);
             out.push(e.clone());
         }
     }
     for m in machine {
-        if !protected.contains(&(m.from.as_str(), m.to.as_str())) {
+        let key = (normalize_tag(&m.from), normalize_tag(&m.to));
+        let rank = origin_rank(&m.origin);
+        if rank < user_rank && rejected.contains(&key) {
+            continue;
+        }
+        if !protected.contains(&key) {
+            protected.insert(key);
             out.push(m.clone());
         }
     }
     out.sort_by(|a, b| a.from.cmp(&b.from).then_with(|| a.to.cmp(&b.to)));
+    out
+}
+
+/// Order courses in curriculum sequence (subject -> level -> primer first -> series order -> title)
+/// so primers appear before full beginner courses instead of alphabetically at the end.
+fn sort_course_analysis_entries(courses: &mut [CourseAnalysisEntry]) {
+    let mut series_anchor_title: HashMap<String, String> = HashMap::new();
+    for c in courses.iter() {
+        if c.is_primer {
+            continue;
+        }
+        if let Some(sk) = &c.series_key {
+            let entry = series_anchor_title
+                .entry(sk.clone())
+                .or_insert_with(|| c.title.to_lowercase());
+            if c.series_position == Some(1) {
+                *entry = c.title.to_lowercase();
+            }
+        }
+    }
+    courses.sort_by(|a, b| {
+        let udc_a = a
+            .udc_assignment
+            .as_ref()
+            .map(|u| u.code.as_str())
+            .unwrap_or("");
+        let udc_b = b
+            .udc_assignment
+            .as_ref()
+            .map(|u| u.code.as_str())
+            .unwrap_or("");
+        let lvl_a = a
+            .cefr_level
+            .as_deref()
+            .or(a.inferred_level.as_deref())
+            .and_then(curriculum_level_rank)
+            .unwrap_or(99);
+        let lvl_b = b
+            .cefr_level
+            .as_deref()
+            .or(b.inferred_level.as_deref())
+            .and_then(curriculum_level_rank)
+            .unwrap_or(99);
+        let anchor_a = a
+            .series_key
+            .as_ref()
+            .and_then(|sk| series_anchor_title.get(sk))
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        let anchor_b = b
+            .series_key
+            .as_ref()
+            .and_then(|sk| series_anchor_title.get(sk))
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        udc_a
+            .cmp(udc_b)
+            .then_with(|| lvl_a.cmp(&lvl_b))
+            .then_with(|| (!a.is_primer).cmp(&(!b.is_primer)))
+            .then_with(|| {
+                let ta = if anchor_a.is_empty() {
+                    a.title.to_lowercase()
+                } else {
+                    anchor_a.to_string()
+                };
+                let tb = if anchor_b.is_empty() {
+                    b.title.to_lowercase()
+                } else {
+                    anchor_b.to_string()
+                };
+                ta.cmp(&tb)
+            })
+            .then_with(|| {
+                a.series_position
+                    .unwrap_or(usize::MAX)
+                    .cmp(&b.series_position.unwrap_or(usize::MAX))
+            })
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+}
+
+/// Merge concept territory labels strictly honoring `origin_rank`
+/// (`native = user > tier3 > tier2 > tier1`).
+pub fn merge_lesson_concept_labels(
+    fresh: &[LessonConceptLabel],
+    existing: &[LessonConceptLabel],
+    producer_rank: u8,
+) -> Vec<LessonConceptLabel> {
+    let mut out: Vec<LessonConceptLabel> = Vec::new();
+    let mut protected: HashSet<(&str, &str, &str)> = HashSet::new();
+    for e in existing {
+        if origin_rank(&e.origin) > producer_rank {
+            protected.insert((e.course_id.as_str(), e.module_id.as_str(), e.lesson_id.as_str()));
+            out.push(e.clone());
+        }
+    }
+    let mut added_fresh: HashSet<(&str, &str, &str)> = HashSet::new();
+    for m in fresh {
+        let key = (m.course_id.as_str(), m.module_id.as_str(), m.lesson_id.as_str());
+        if !protected.contains(&key) && added_fresh.insert(key) {
+            out.push(m.clone());
+        }
+    }
+    // Keep existing records at or below `producer_rank` when `fresh` does not replace them.
+    for e in existing {
+        let key = (e.course_id.as_str(), e.module_id.as_str(), e.lesson_id.as_str());
+        if origin_rank(&e.origin) <= producer_rank
+            && !protected.contains(&key)
+            && added_fresh.insert(key)
+        {
+            out.push(e.clone());
+        }
+    }
+    out.sort_by(|a, b| {
+        a.course_id
+            .cmp(&b.course_id)
+            .then_with(|| a.module_id.cmp(&b.module_id))
+            .then_with(|| a.lesson_id.cmp(&b.lesson_id))
+    });
+    out
+}
+
+/// Persist a learner-authored (`origin: "user"`) concept territory label for a lesson.
+/// Returns `Ok(true)` without modifying disk when the existing label has `origin: "native"`
+/// and `force_override_native` is `false` (so the UI warns first per `docs/ANALYSIS_TIERS.md`).
+pub fn set_user_lesson_concept_label(
+    archive_root: &Path,
+    mut label: LessonConceptLabel,
+    force_override_native: bool,
+) -> Result<bool, String> {
+    let mut analysis = match load_library_analysis(archive_root) {
+        Some(a) => a,
+        None => refresh_library_analysis(archive_root)?,
+    };
+    let clean_title = label.family_title.trim().to_string();
+    if clean_title.is_empty() {
+        return Err("Territory title cannot be empty.".to_string());
+    }
+    if label.family_key.trim().is_empty() {
+        label.family_key = crate::decks::slugify(&clean_title);
+    }
+    label.family_title = clean_title;
+    label.origin = "user".to_string();
+
+    if let Some(existing) = analysis.lesson_concept_labels.iter().find(|e| {
+        e.course_id == label.course_id
+            && e.module_id == label.module_id
+            && e.lesson_id == label.lesson_id
+    }) {
+        if user_edit_needs_warning(&existing.origin) && !force_override_native {
+            return Ok(true);
+        }
+    }
+
+    analysis.lesson_concept_labels = merge_lesson_concept_labels(
+        &[label],
+        &analysis.lesson_concept_labels,
+        origin_rank("user"),
+    );
+    analysis.generated_at = crate::events::now_iso();
+    let json = serde_json::to_string_pretty(&analysis)
+        .map_err(|e| format!("Failed to serialize analysis: {}", e))?;
+    write_atomic(&library_analysis_path(archive_root), &json)?;
+    write_atomic(&library_map_path(archive_root), &render_library_map(&analysis))?;
+    Ok(false)
+}
+
+/// Merge situational place mappings strictly honoring `origin_rank` (`native = user > tier3 > tier2 > tier1`).
+fn merge_lesson_situations(
+    machine: &[LessonSituationEntry],
+    existing: &[LessonSituationEntry],
+    producer_rank: u8,
+) -> Vec<LessonSituationEntry> {
+    let mut out: Vec<LessonSituationEntry> = Vec::new();
+    let mut protected: HashSet<(&str, &str, &str)> = HashSet::new();
+    for e in existing {
+        if origin_rank(&e.origin) > producer_rank {
+            protected.insert((e.course_id.as_str(), e.module_id.as_str(), e.lesson_id.as_str()));
+            out.push(e.clone());
+        }
+    }
+    for m in machine {
+        if !protected.contains(&(m.course_id.as_str(), m.module_id.as_str(), m.lesson_id.as_str())) {
+            out.push(m.clone());
+        }
+    }
+    out.sort_by(|a, b| {
+        a.course_id
+            .cmp(&b.course_id)
+            .then_with(|| a.module_id.cmp(&b.module_id))
+            .then_with(|| a.lesson_id.cmp(&b.lesson_id))
+    });
     out
 }
 
@@ -3261,10 +3752,32 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
     } else {
         None
     };
+    let existing_courses: Vec<CourseAnalysisEntry> = existing_analysis
+        .as_ref()
+        .map(|a| a.courses.clone())
+        .unwrap_or_default();
+    let existing_courses_by_id: HashMap<&str, &CourseAnalysisEntry> = existing_courses
+        .iter()
+        .map(|c| (c.course_id.as_str(), c))
+        .collect();
     let existing_edges = existing_analysis
         .as_ref()
         .map(|a| a.concept_edges.clone())
         .unwrap_or_default();
+    let existing_situations = existing_analysis
+        .as_ref()
+        .map(|a| a.lesson_situations.clone())
+        .unwrap_or_default();
+    let existing_concept_labels = existing_analysis
+        .as_ref()
+        .map(|a| a.lesson_concept_labels.clone())
+        .unwrap_or_default();
+    let existing_lesson_overlaps = existing_analysis
+        .as_ref()
+        .map(|a| a.lesson_overlaps.clone())
+        .unwrap_or_default();
+    let rejected_edges = load_rejected_concept_edges(archive_root);
+    let suppressed_overlaps = load_suppressed_overlaps(archive_root);
     let series = match existing_analysis {
         Some(existing) => merge_series(&machine_series, &existing.series, origin_rank("tier1")),
         None => machine_series,
@@ -3294,111 +3807,62 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
     let mut courses: Vec<CourseAnalysisEntry> = entries
         .iter()
         .enumerate()
-        .map(|(i, e)| CourseAnalysisEntry {
-            course_id: e.course_id.clone(),
-            title: e.title.clone(),
-            source_host: e.source_host.clone(),
-            cefr_level: cefr_rank(&e.title)
-                .map(|r| ["A1", "A2", "B1", "B2", "C1", "C2"][r as usize].to_string()),
-            series_key: series_key_for.get(e.course_id.as_str()).cloned(),
-            series_position: series_pos_for.get(e.course_id.as_str()).copied(),
-            series_size: series_size_for.get(e.course_id.as_str()).copied(),
-            keywords: keywords[i].clone(),
-            udc_assignment: resolve_udc_assignment(e, &overrides),
-            level_hints: level_hints_for(&lessons, &e.course_id),
-            inferred_level: level_ensemble[i].0.as_ref().map(|(l, _)| l.clone()),
-            inferred_level_score: level_ensemble[i].0.as_ref().map(|(_, s)| *s),
-            level_signals: Some(level_ensemble[i].1.clone()),
-            is_primer: level_ensemble[i].1.is_primer,
-            start_lesson: first_lesson.get(e.course_id.as_str()).map(|l| LessonRef {
-                module_id: l.module_id.clone(),
-                lesson_id: l.lesson_id.clone(),
-                title: l.lesson_title.clone(),
-            }),
-            end_lesson: last_lesson.get(e.course_id.as_str()).map(|l| LessonRef {
-                module_id: l.module_id.clone(),
-                lesson_id: l.lesson_id.clone(),
-                title: l.lesson_title.clone(),
-            }),
-            origin: "tier1".to_string(),
+        .map(|(i, e)| {
+            let explicit_cefr = cefr_rank(&e.title)
+                .map(|r| ["A1", "A2", "B1", "B2", "C1", "C2"][r as usize].to_string());
+            let mut inferred_level = level_ensemble[i].0.as_ref().map(|(l, _)| l.clone());
+            let mut inferred_level_score = level_ensemble[i].0.as_ref().map(|(_, s)| *s);
+            let mut signals = level_ensemble[i].1.clone();
+            let mut is_primer = signals.is_primer;
+            let mut origin = "tier1".to_string();
+
+            if explicit_cefr.is_none() {
+                if let Some(prev) = existing_courses_by_id.get(e.course_id.as_str()) {
+                    if origin_rank(&prev.origin) > origin_rank("tier1") {
+                        inferred_level = prev.inferred_level.clone();
+                        inferred_level_score = prev.inferred_level_score;
+                        is_primer = prev.is_primer;
+                        signals.is_primer = prev.is_primer;
+                        signals.tier3_evidence = prev
+                            .level_signals
+                            .as_ref()
+                            .and_then(|s| s.tier3_evidence.clone());
+                        origin = prev.origin.clone();
+                    }
+                }
+            }
+
+            CourseAnalysisEntry {
+                course_id: e.course_id.clone(),
+                title: e.title.clone(),
+                source_host: e.source_host.clone(),
+                cefr_level: explicit_cefr,
+                series_key: series_key_for.get(e.course_id.as_str()).cloned(),
+                series_position: series_pos_for.get(e.course_id.as_str()).copied(),
+                series_size: series_size_for.get(e.course_id.as_str()).copied(),
+                keywords: keywords[i].clone(),
+                udc_assignment: resolve_udc_assignment(e, &overrides),
+                level_hints: level_hints_for(&lessons, &e.course_id),
+                inferred_level,
+                inferred_level_score,
+                level_signals: Some(signals),
+                is_primer,
+                start_lesson: first_lesson.get(e.course_id.as_str()).map(|l| LessonRef {
+                    module_id: l.module_id.clone(),
+                    lesson_id: l.lesson_id.clone(),
+                    title: l.lesson_title.clone(),
+                }),
+                end_lesson: last_lesson.get(e.course_id.as_str()).map(|l| LessonRef {
+                    module_id: l.module_id.clone(),
+                    lesson_id: l.lesson_id.clone(),
+                    title: l.lesson_title.clone(),
+                }),
+                origin,
+            }
         })
         .collect();
 
-    // Order courses in curriculum sequence (subject -> level -> primer first -> series order -> title)
-    // so primers appear before full beginner courses instead of alphabetically at the end.
-    let mut series_anchor_title: HashMap<String, String> = HashMap::new();
-    for c in &courses {
-        if c.is_primer {
-            continue;
-        }
-        if let Some(sk) = &c.series_key {
-            let entry = series_anchor_title
-                .entry(sk.clone())
-                .or_insert_with(|| c.title.to_lowercase());
-            if c.series_position == Some(1) {
-                *entry = c.title.to_lowercase();
-            }
-        }
-    }
-    courses.sort_by(|a, b| {
-        let udc_a = a
-            .udc_assignment
-            .as_ref()
-            .map(|u| u.code.as_str())
-            .unwrap_or("");
-        let udc_b = b
-            .udc_assignment
-            .as_ref()
-            .map(|u| u.code.as_str())
-            .unwrap_or("");
-        let lvl_a = a
-            .cefr_level
-            .as_deref()
-            .or(a.inferred_level.as_deref())
-            .and_then(cefr_rank)
-            .unwrap_or(99);
-        let lvl_b = b
-            .cefr_level
-            .as_deref()
-            .or(b.inferred_level.as_deref())
-            .and_then(cefr_rank)
-            .unwrap_or(99);
-        let anchor_a = a
-            .series_key
-            .as_ref()
-            .and_then(|sk| series_anchor_title.get(sk))
-            .map(|s| s.as_str())
-            .unwrap_or("");
-        let anchor_b = b
-            .series_key
-            .as_ref()
-            .and_then(|sk| series_anchor_title.get(sk))
-            .map(|s| s.as_str())
-            .unwrap_or("");
-        udc_a
-            .cmp(udc_b)
-            .then_with(|| lvl_a.cmp(&lvl_b))
-            .then_with(|| (!a.is_primer).cmp(&(!b.is_primer)))
-            .then_with(|| {
-                let ta = if anchor_a.is_empty() {
-                    a.title.to_lowercase()
-                } else {
-                    anchor_a.to_string()
-                };
-                let tb = if anchor_b.is_empty() {
-                    b.title.to_lowercase()
-                } else {
-                    anchor_b.to_string()
-                };
-                ta.cmp(&tb)
-            })
-            .then_with(|| {
-                a.series_position
-                    .unwrap_or(usize::MAX)
-                    .cmp(&b.series_position.unwrap_or(usize::MAX))
-            })
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-    });
+    sort_course_analysis_entries(&mut courses);
 
     let lkw = lesson_keywords(&lessons, 8);
     let topic_index = build_topic_index(&lessons, &lkw);
@@ -3417,7 +3881,120 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
     let term_df = compute_term_df(&entries, &lessons);
     let candidate_pairs = compute_candidate_pairs(&lessons);
     let machine_edges = compute_concept_edges(&lessons, &series);
-    let concept_edges = merge_concept_edges(&machine_edges, &existing_edges, origin_rank("tier1"));
+    let concept_edges = merge_concept_edges_with_rejections(
+        &machine_edges,
+        &existing_edges,
+        origin_rank("tier1"),
+        &rejected_edges,
+    );
+
+    // Many-to-many situational place mappings (`origin: "tier1"`, preserving higher-tier records).
+    // Read directly from in-memory `lessons` (`headline_text` + `text`) so cold refreshes see
+    // full lesson transcripts/notes immediately instead of waiting for a second pass.
+    let sit_catalog = crate::situations::SituationCatalog::load(archive_root);
+    let sit_matcher = crate::situations::SituationMatcher::new(&sit_catalog);
+    let course_meta_for_sit: HashMap<&str, (&str, Option<&str>)> = courses
+        .iter()
+        .map(|c| {
+            let udc = c.udc_assignment.as_ref().map(|u| u.code.as_str()).unwrap_or("");
+            let lvl = c.cefr_level.as_deref().or(c.inferred_level.as_deref());
+            (c.course_id.as_str(), (udc, lvl))
+        })
+        .collect();
+    let machine_situations: Vec<LessonSituationEntry> = lessons
+        .iter()
+        .filter(|l| !is_non_pedagogical_wrapper(&l.module_title, &l.lesson_title))
+        .filter_map(|l| {
+            let (udc, lvl) = course_meta_for_sit
+                .get(l.course_id.as_str())
+                .copied()
+                .unwrap_or(("", None));
+            let body = if !l.text.trim().is_empty() || !l.headline_text.trim().is_empty() {
+                format!("{}\n{}", l.headline_text, l.text)
+            } else {
+                format!("{} {}", l.module_title, l.lesson_title)
+            };
+            let places = crate::situations::infer_place_affinities_with_matcher(&body, udc, &sit_matcher, 5);
+            if places.is_empty() {
+                None
+            } else {
+                Some(LessonSituationEntry {
+                    course_id: l.course_id.clone(),
+                    module_id: l.module_id.clone(),
+                    lesson_id: l.lesson_id.clone(),
+                    level: lvl.map(str::to_string),
+                    places,
+                    origin: "tier1".to_string(),
+                })
+            }
+        })
+        .collect();
+    let lesson_situations =
+        merge_lesson_situations(&machine_situations, &existing_situations, origin_rank("tier1"));
+
+    let live_lessons: HashSet<(&str, &str, &str)> = lessons
+        .iter()
+        .map(|l| (l.course_id.as_str(), l.module_id.as_str(), l.lesson_id.as_str()))
+        .collect();
+    let native_course_ids: HashSet<&str> = entries
+        .iter()
+        .filter(|e| is_native_source_platform(&e.source_platform))
+        .map(|e| e.course_id.as_str())
+        .collect();
+    let native_concept_labels: Vec<LessonConceptLabel> = lessons
+        .iter()
+        .filter(|l| native_course_ids.contains(l.course_id.as_str()))
+        .filter_map(|l| {
+            let first_tag = l.concepts.iter().find(|c| !c.trim().is_empty())?;
+            let (fk, ft, ic, _, _) = crate::expedition::map_pack_concept_to_family(first_tag)?;
+            Some(LessonConceptLabel {
+                course_id: l.course_id.clone(),
+                module_id: l.module_id.clone(),
+                lesson_id: l.lesson_id.clone(),
+                family_key: fk.to_string(),
+                family_title: ft.to_string(),
+                icon: ic.to_string(),
+                evidence: format!("native course concept: {first_tag}"),
+                origin: "native".to_string(),
+            })
+        })
+        .collect();
+    let live_existing_concept_labels: Vec<LessonConceptLabel> = existing_concept_labels
+        .into_iter()
+        .filter(|cl| {
+            live_lessons.contains(&(
+                cl.course_id.as_str(),
+                cl.module_id.as_str(),
+                cl.lesson_id.as_str(),
+            ))
+        })
+        .collect();
+    let lesson_concept_labels = merge_lesson_concept_labels(
+        &native_concept_labels,
+        &live_existing_concept_labels,
+        origin_rank("tier1"),
+    );
+    let live_existing_overlaps: Vec<LessonOverlap> = existing_lesson_overlaps
+        .into_iter()
+        .filter(|o| {
+            live_lessons.contains(&(
+                o.course_a_id.as_str(),
+                o.module_a_id.as_str(),
+                o.lesson_a_id.as_str(),
+            )) && live_lessons.contains(&(
+                o.course_b_id.as_str(),
+                o.module_b_id.as_str(),
+                o.lesson_b_id.as_str(),
+            ))
+        })
+        .collect();
+    let machine_lesson_overlaps = compute_lesson_overlaps(&lessons);
+    let lesson_overlaps = merge_lesson_overlaps_with_suppressions(
+        &machine_lesson_overlaps,
+        &live_existing_overlaps,
+        origin_rank("tier1"),
+        &suppressed_overlaps,
+    );
 
     let (book_mappings, book_page_texts) =
         compute_book_mappings_from_sources(&lessons, &book_sources);
@@ -3429,7 +4006,7 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
         series,
         courses,
         course_overlaps: compute_overlaps(&entries),
-        lesson_overlaps: compute_lesson_overlaps(&lessons),
+        lesson_overlaps,
         book_mappings,
         lesson_keywords: lesson_keyword_entries,
         lesson_book_pages,
@@ -3437,6 +4014,8 @@ pub fn refresh_library_analysis(archive_root: &Path) -> Result<LibraryAnalysis, 
         term_df,
         candidate_pairs,
         concept_edges,
+        lesson_situations,
+        lesson_concept_labels,
     };
 
     let path = library_analysis_path(archive_root);
@@ -3522,6 +4101,8 @@ pub struct Tier2PassReport {
     pub newly_embedded: usize,
     pub total_cached_vectors: usize,
     pub upgraded_lesson_overlaps: usize,
+    #[serde(default)]
+    pub upgraded_concept_labels: usize,
 }
 
 fn cosine_q8_q8(a: &[i8], b: &[i8]) -> f32 {
@@ -3554,23 +4135,91 @@ fn lesson_pair_key(o: &LessonOverlap) -> LessonPairKey {
     if a <= b { (a, b) } else { (b, a) }
 }
 
+/// Persisted suppression entry written when Tier 3 (or a human) marks a candidate lesson pair
+/// as `"unrelated"`, preventing lower-rank Tier 1/2 refreshes from resurrecting the noise.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SuppressedLessonOverlap {
+    pub course_a_id: String,
+    pub module_a_id: String,
+    pub lesson_a_id: String,
+    pub course_b_id: String,
+    pub module_b_id: String,
+    pub lesson_b_id: String,
+    #[serde(default = "default_series_origin")]
+    pub origin: String,
+    #[serde(default)]
+    pub evidence: String,
+}
+
+impl SuppressedLessonOverlap {
+    fn pair_key(&self) -> LessonPairKey {
+        let a = (self.course_a_id.clone(), self.module_a_id.clone(), self.lesson_a_id.clone());
+        let b = (self.course_b_id.clone(), self.module_b_id.clone(), self.lesson_b_id.clone());
+        if a <= b { (a, b) } else { (b, a) }
+    }
+}
+
+/// Path of suppressed lesson overlaps (`<archive_root>/state/tier3-suppressed-overlaps.json`).
+pub fn suppressed_overlaps_path(archive_root: &Path) -> std::path::PathBuf {
+    archive_root.join("state").join("tier3-suppressed-overlaps.json")
+}
+
+/// Load persisted suppressed lesson overlaps.
+pub fn load_suppressed_overlaps(archive_root: &Path) -> Vec<SuppressedLessonOverlap> {
+    let Ok(raw) = std::fs::read_to_string(suppressed_overlaps_path(archive_root)) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_suppressed_overlaps(
+    archive_root: &Path,
+    suppressed: &[SuppressedLessonOverlap],
+) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(suppressed)
+        .map_err(|e| format!("Failed to serialize suppressed overlaps: {}", e))?;
+    write_atomic(&suppressed_overlaps_path(archive_root), &json)
+}
+
 /// Merge fresh `LessonOverlap` entries into `existing`, strictly preserving any record whose
 /// `origin_rank` exceeds `producer_rank` (`native = user > tier3 > tier2 > tier1`).
+#[allow(dead_code)]
 fn merge_lesson_overlaps(
     fresh: &[LessonOverlap],
     existing: &[LessonOverlap],
     producer_rank: u8,
 ) -> Vec<LessonOverlap> {
+    merge_lesson_overlaps_with_suppressions(fresh, existing, producer_rank, &[])
+}
+
+/// Like `merge_lesson_overlaps`, also filtering out pairs suppressed by a higher-rank producer
+/// (e.g. Tier 3 marking a lexical/embedding match `"unrelated"`).
+fn merge_lesson_overlaps_with_suppressions(
+    fresh: &[LessonOverlap],
+    existing: &[LessonOverlap],
+    producer_rank: u8,
+    suppressed: &[SuppressedLessonOverlap],
+) -> Vec<LessonOverlap> {
+    let mut blocked_pairs: HashSet<LessonPairKey> = HashSet::new();
+    for s in suppressed {
+        if origin_rank(&s.origin) > producer_rank {
+            blocked_pairs.insert(s.pair_key());
+        }
+    }
+
     let mut out = Vec::new();
     let mut protected_pairs = HashSet::new();
     for e in existing {
+        let key = lesson_pair_key(e);
         if origin_rank(&e.origin) > producer_rank {
-            protected_pairs.insert(lesson_pair_key(e));
+            protected_pairs.insert(key);
             out.push(e.clone());
         }
     }
     for m in fresh {
-        if !protected_pairs.contains(&lesson_pair_key(m)) {
+        let key = lesson_pair_key(m);
+        if !protected_pairs.contains(&key) && !blocked_pairs.contains(&key) {
             out.push(m.clone());
         }
     }
@@ -3634,6 +4283,39 @@ pub fn run_tier2_embedding_pass(
             to_embed.push((bp.content_hash.clone(), truncated));
         }
     }
+    let prototypes = crate::expedition::canonical_concept_prototypes();
+    let mut proto_cache_keys: Vec<(&str, &str, &str, String)> = Vec::with_capacity(prototypes.len());
+    for &(fkey, ftitle, ficon, desc) in prototypes {
+        let p_hash = crate::social::sha256_hex(desc.as_bytes());
+        let p_key = format!("proto:v1:{fkey}:{}", &p_hash[..16.min(p_hash.len())]);
+        if !emb.vectors.contains_key(&p_key) && seen_hashes.insert(p_key.clone()) {
+            to_embed.push((p_key.clone(), desc.to_string()));
+        }
+        proto_cache_keys.push((fkey, ftitle, ficon, p_key));
+    }
+    // Also queue canonical subject prototypes (`proto:v1:subj:*`) for non-language courses.
+    let mut subj_proto_keys: HashMap<String, Vec<(&'static str, &'static str, &'static str, String)>> =
+        HashMap::new();
+    for c in &analysis.courses {
+        let Some(ref udc_assign) = c.udc_assignment else {
+            continue;
+        };
+        let udc = udc_assign.code.trim();
+        if udc.is_empty() || udc.starts_with("811") || subj_proto_keys.contains_key(udc) {
+            continue;
+        }
+        let s_protos = crate::curriculum::subject_prototypes_for_udc(udc);
+        let mut keys_for_udc = Vec::with_capacity(s_protos.len());
+        for (fk, ft, ic, desc) in s_protos {
+            let p_hash = crate::social::sha256_hex(desc.as_bytes());
+            let p_key = format!("proto:v1:subj:{udc}:{fk}:{}", &p_hash[..12.min(p_hash.len())]);
+            if !emb.vectors.contains_key(&p_key) && seen_hashes.insert(p_key.clone()) {
+                to_embed.push((p_key.clone(), desc));
+            }
+            keys_for_udc.push((fk, ft, ic, p_key));
+        }
+        subj_proto_keys.insert(udc.to_string(), keys_for_udc);
+    }
 
     let mut newly_embedded = 0usize;
     for batch in to_embed.chunks(16) {
@@ -3652,7 +4334,9 @@ pub fn run_tier2_embedding_pass(
             }
             emb.vectors
                 .insert(hash.clone(), crate::practice::quantize_unit_vector_q8(vec_f32));
-            newly_embedded += 1;
+            if !hash.starts_with("proto:") {
+                newly_embedded += 1;
+            }
         }
     }
 
@@ -3766,16 +4450,366 @@ pub fn run_tier2_embedding_pass(
         }
     }
 
-    let merged_overlaps = merge_lesson_overlaps(
+    let suppressed_overlaps = load_suppressed_overlaps(archive_root);
+    let merged_overlaps = merge_lesson_overlaps_with_suppressions(
         &fresh_tier2,
         &analysis.lesson_overlaps,
         origin_rank("tier2"),
+        &suppressed_overlaps,
     );
     let upgraded_count = merged_overlaps
         .iter()
         .filter(|o| o.origin == "tier2")
         .count();
     analysis.lesson_overlaps = merged_overlaps;
+
+    // Semantic rescue for unmapped workbook pages using already-embedded lesson & page vectors.
+    for bm in &mut analysis.book_mappings {
+        if origin_rank(&bm.origin) > origin_rank("tier2") {
+            continue;
+        }
+        let mut assigned_pages: HashSet<usize> = HashSet::new();
+        for lpr in &bm.lessons {
+            for r in &lpr.ranges {
+                for p in r.start..=r.end {
+                    assigned_pages.insert(p);
+                }
+            }
+        }
+        let lesson_vecs: Vec<(&str, &str, String, &Vec<i8>)> = cache_text
+            .lessons
+            .iter()
+            .filter(|l| l.course_id == bm.course_id)
+            .filter_map(|l| {
+                let lt = lesson_title_by_key
+                    .get(&(l.course_id.as_str(), l.module_id.as_str(), l.lesson_id.as_str()))
+                    .cloned()
+                    .or_else(|| l.headline_text.lines().next().map(String::from))
+                    .unwrap_or_else(|| l.lesson_id.clone());
+                if classify_lesson_role(&lt) == "meta" {
+                    return None;
+                }
+                let vec = emb.vectors.get(&l.content_hash)?;
+                Some((l.module_id.as_str(), l.lesson_id.as_str(), lt, vec))
+            })
+            .collect();
+        if lesson_vecs.is_empty() {
+            continue;
+        }
+        let mut added_any = false;
+        for bp in cache_text
+            .book_pages
+            .iter()
+            .filter(|p| p.course_id == bm.course_id && p.book_file == bm.book_file)
+        {
+            if assigned_pages.contains(&bp.page) {
+                continue;
+            }
+            let Some(vp) = emb.vectors.get(&bp.content_hash) else {
+                continue;
+            };
+            let best = lesson_vecs
+                .iter()
+                .map(|(mid, lid, lt, vl)| {
+                    let cos_pct = (cosine_q8_q8(vp, vl).max(0.0) * 100.0).round() as u32;
+                    (*mid, *lid, lt.as_str(), cos_pct)
+                })
+                .max_by_key(|x| x.3);
+            if let Some((mid, lid, lt, best_cos_pct)) = best {
+                if best_cos_pct >= 62 {
+                    assigned_pages.insert(bp.page);
+                    added_any = true;
+                    if let Some(lpr) = bm
+                        .lessons
+                        .iter_mut()
+                        .find(|l| l.module_id == mid && l.lesson_id == lid)
+                    {
+                        if let Some(prev) = lpr
+                            .ranges
+                            .iter_mut()
+                            .find(|r| r.end + 1 == bp.page)
+                        {
+                            let old_len = (prev.end - prev.start + 1) as u32;
+                            prev.avg_score =
+                                (prev.avg_score * old_len + best_cos_pct) / (old_len + 1);
+                            prev.end = bp.page;
+                        } else {
+                            lpr.ranges.push(PageRange {
+                                start: bp.page,
+                                end: bp.page,
+                                avg_score: best_cos_pct,
+                            });
+                        }
+                        lpr.ranges.sort_by_key(|r| r.start);
+                    } else {
+                        bm.lessons.push(LessonPageRange {
+                            module_id: mid.to_string(),
+                            lesson_id: lid.to_string(),
+                            lesson_title: lt.to_string(),
+                            ranges: vec![PageRange {
+                                start: bp.page,
+                                end: bp.page,
+                                avg_score: best_cos_pct,
+                            }],
+                        });
+                    }
+                }
+            }
+        }
+        if added_any {
+            bm.assigned_pages = assigned_pages.len();
+            bm.coverage_percent = if bm.page_count > 0 {
+                ((bm.assigned_pages as f32 / bm.page_count as f32) * 100.0).round() as u32
+            } else {
+                0
+            };
+            bm.origin = "tier2".to_string();
+        }
+    }
+    analysis.lesson_book_pages = build_lesson_book_pages(&analysis.book_mappings);
+
+    // Tier 2 Semantic Concept Territory Labeling:
+    //   1. Cross-subject semantic neighbor propagation (same UDC wing) from strongly-labeled lessons.
+    //   2. Canonical archetype prototype snap for `811.*` language courses (margin-guarded against
+    //      anisotropic embedding cones).
+    let tier2_rank = origin_rank("tier2");
+    let course_udc_by_id: HashMap<&str, String> = analysis
+        .courses
+        .iter()
+        .map(|c| {
+            let udc = c
+                .udc_assignment
+                .as_ref()
+                .map(|u| u.code.clone())
+                .unwrap_or_else(|| "001".to_string());
+            (c.course_id.as_str(), udc)
+        })
+        .collect();
+    let existing_label_by_key: HashMap<(&str, &str, &str), &LessonConceptLabel> = analysis
+        .lesson_concept_labels
+        .iter()
+        .map(|cl| {
+            (
+                (cl.course_id.as_str(), cl.module_id.as_str(), cl.lesson_id.as_str()),
+                cl,
+            )
+        })
+        .collect();
+    let mut pack_by_udc: HashMap<String, Option<crate::lang_pack::LanguagePack>> = HashMap::new();
+    // Strong anchors for semantic neighbor propagation.
+    struct ConceptAnchor<'a> {
+        wing: char,
+        title: String,
+        family_key: String,
+        family_title: String,
+        icon: String,
+        vec: &'a Vec<i8>,
+    }
+    let mut strong_anchors: Vec<ConceptAnchor<'_>> = Vec::new();
+    let mut needs_tier2: Vec<(&LessonTextEntry, char, String, &Vec<i8>)> = Vec::new();
+
+    for l in &cache_text.lessons {
+        let Some(vec) = emb.vectors.get(&l.content_hash) else {
+            continue;
+        };
+        let udc = course_udc_by_id
+            .get(l.course_id.as_str())
+            .cloned()
+            .unwrap_or_else(|| "001".to_string());
+        let wing = udc.chars().next().unwrap_or('0');
+        let lt = lesson_title_by_key
+            .get(&(l.course_id.as_str(), l.module_id.as_str(), l.lesson_id.as_str()))
+            .cloned()
+            .or_else(|| l.headline_text.lines().next().map(String::from))
+            .unwrap_or_else(|| l.lesson_id.clone());
+        if classify_lesson_role(&lt) == "meta" {
+            continue;
+        }
+        let lkey = (l.course_id.as_str(), l.module_id.as_str(), l.lesson_id.as_str());
+        if let Some(existing) = existing_label_by_key.get(&lkey) {
+            if origin_rank(&existing.origin) > tier2_rank {
+                strong_anchors.push(ConceptAnchor {
+                    wing,
+                    title: lt,
+                    family_key: existing.family_key.clone(),
+                    family_title: existing.family_title.clone(),
+                    icon: if existing.icon.is_empty() {
+                        "🧭".to_string()
+                    } else {
+                        existing.icon.clone()
+                    },
+                    vec,
+                });
+                continue;
+            }
+        }
+        let pack_opt = pack_by_udc
+            .entry(udc.clone())
+            .or_insert_with(|| crate::lang_pack::load_language_pack_for_udc(archive_root, &udc));
+        let mut pack_family: Option<(&str, &str, &str)> = None;
+        if let Some(pack) = pack_opt.as_ref() {
+            let head_hits = pack.match_concepts(&format!("{lt}\n{}", l.headline_text), "");
+            for tag in head_hits.iter().chain(l.concepts.iter()) {
+                if let Some((fk, ft, ic, _, _)) = crate::expedition::map_pack_concept_to_family(tag)
+                {
+                    pack_family = Some((fk, ft, ic));
+                    break;
+                }
+            }
+        }
+        if let Some((fk, ft, ic)) = pack_family {
+            strong_anchors.push(ConceptAnchor {
+                wing,
+                title: lt,
+                family_key: fk.to_string(),
+                family_title: ft.to_string(),
+                icon: ic.to_string(),
+                vec,
+            });
+        } else if wing != '8' {
+            if let Some(sm) = crate::curriculum::match_lesson_to_curriculum_stage(
+                &udc,
+                &format!("{lt}\n{}", l.headline_text),
+                &[],
+            ) {
+                strong_anchors.push(ConceptAnchor {
+                    wing,
+                    title: lt,
+                    family_key: sm.family_key.to_string(),
+                    family_title: sm.family_title.to_string(),
+                    icon: sm.icon.to_string(),
+                    vec,
+                });
+                continue;
+            }
+            if let Some(clean) = crate::expedition::clean_topical_phrase(&lt, &[]) {
+                let fk = crate::decks::slugify(&clean);
+                if !fk.is_empty() {
+                    strong_anchors.push(ConceptAnchor {
+                        wing,
+                        title: lt,
+                        family_key: fk,
+                        family_title: clean,
+                        icon: "🧭".to_string(),
+                        vec,
+                    });
+                    continue;
+                }
+            }
+            needs_tier2.push((l, wing, udc, vec));
+        } else {
+            needs_tier2.push((l, wing, udc, vec));
+        }
+    }
+
+    let median_u32 = |scores: &mut [u32]| -> u32 {
+        if scores.is_empty() {
+            return 0;
+        }
+        scores.sort_unstable();
+        scores[scores.len() / 2]
+    };
+
+    let mut fresh_labels: Vec<LessonConceptLabel> = Vec::new();
+    for (l, wing, udc, vl) in needs_tier2 {
+        let mut n_scores: Vec<(u32, usize)> = strong_anchors
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.wing == wing)
+            .map(|(idx, a)| {
+                let pct = (cosine_q8_q8(vl, a.vec).max(0.0) * 100.0).round() as u32;
+                (pct, idx)
+            })
+            .collect();
+        let mut matched: Option<LessonConceptLabel> = None;
+        if let Some(&(best_pct, best_idx)) = n_scores.iter().max_by_key(|x| x.0) {
+            let mut raw_scores: Vec<u32> = n_scores.iter().map(|x| x.0).collect();
+            let med = median_u32(&mut raw_scores);
+            let margin_ok = n_scores.len() < 2 || best_pct >= med.saturating_add(6);
+            if best_pct >= 66 && margin_ok {
+                let anchor = &strong_anchors[best_idx];
+                matched = Some(LessonConceptLabel {
+                    course_id: l.course_id.clone(),
+                    module_id: l.module_id.clone(),
+                    lesson_id: l.lesson_id.clone(),
+                    family_key: anchor.family_key.clone(),
+                    family_title: anchor.family_title.clone(),
+                    icon: anchor.icon.clone(),
+                    evidence: format!("semantic neighbor ({best_pct}%): {}", anchor.title),
+                    origin: "tier2".to_string(),
+                });
+            }
+        }
+        if matched.is_none() && !udc.starts_with("811") {
+            if let Some(sp_list) = subj_proto_keys.get(&udc) {
+                let p_scores: Vec<(u32, &str, &str, &str)> = sp_list
+                    .iter()
+                    .filter_map(|(fk, ft, ic, pk)| {
+                        let vp = emb.vectors.get(pk)?;
+                        let pct = (cosine_q8_q8(vl, vp).max(0.0) * 100.0).round() as u32;
+                        Some((pct, *fk, *ft, *ic))
+                    })
+                    .collect();
+                if let Some(&(best_pct, fk, ft, ic)) = p_scores.iter().max_by_key(|x| x.0) {
+                    let mut raw_scores: Vec<u32> = p_scores.iter().map(|x| x.0).collect();
+                    let med = median_u32(&mut raw_scores);
+                    let margin_ok = p_scores.len() < 2 || best_pct >= med.saturating_add(6);
+                    if best_pct >= 64 && margin_ok {
+                        matched = Some(LessonConceptLabel {
+                            course_id: l.course_id.clone(),
+                            module_id: l.module_id.clone(),
+                            lesson_id: l.lesson_id.clone(),
+                            family_key: fk.to_string(),
+                            family_title: ft.to_string(),
+                            icon: ic.to_string(),
+                            evidence: format!("subject prototype ({best_pct}%): {ft}"),
+                            origin: "tier2".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        if matched.is_none() && udc.starts_with("811") {
+            let p_scores: Vec<(u32, &str, &str, &str)> = proto_cache_keys
+                .iter()
+                .filter_map(|(fk, ft, ic, pk)| {
+                    let vp = emb.vectors.get(pk)?;
+                    let pct = (cosine_q8_q8(vl, vp).max(0.0) * 100.0).round() as u32;
+                    Some((pct, *fk, *ft, *ic))
+                })
+                .collect();
+            if let Some(&(best_pct, fk, ft, ic)) = p_scores.iter().max_by_key(|x| x.0) {
+                let mut raw_scores: Vec<u32> = p_scores.iter().map(|x| x.0).collect();
+                let med = median_u32(&mut raw_scores);
+                let margin_ok = p_scores.len() < 2 || best_pct >= med.saturating_add(6);
+                if best_pct >= 64 && margin_ok {
+                    matched = Some(LessonConceptLabel {
+                        course_id: l.course_id.clone(),
+                        module_id: l.module_id.clone(),
+                        lesson_id: l.lesson_id.clone(),
+                        family_key: fk.to_string(),
+                        family_title: ft.to_string(),
+                        icon: ic.to_string(),
+                        evidence: format!("semantic prototype ({best_pct}%): {ft}"),
+                        origin: "tier2".to_string(),
+                    });
+                }
+            }
+        }
+        n_scores.clear();
+        if let Some(lbl) = matched {
+            fresh_labels.push(lbl);
+        }
+    }
+    let upgraded_concept_labels = fresh_labels.len();
+    if !fresh_labels.is_empty() {
+        analysis.lesson_concept_labels = merge_lesson_concept_labels(
+            &fresh_labels,
+            &analysis.lesson_concept_labels,
+            tier2_rank,
+        );
+    }
+
     analysis.generated_at = crate::events::now_iso();
 
     let analysis_json = serde_json::to_string_pretty(&analysis)
@@ -3783,16 +4817,1232 @@ pub fn run_tier2_embedding_pass(
     write_atomic(&library_analysis_path(archive_root), &analysis_json)?;
     write_atomic(&library_map_path(archive_root), &render_library_map(&analysis))?;
 
+    let total_doc_vectors = emb
+        .vectors
+        .keys()
+        .filter(|k| !k.starts_with("proto:"))
+        .count();
     Ok(Tier2PassReport {
         model_id: emb.model_id,
         newly_embedded,
-        total_cached_vectors: emb.vectors.len(),
+        total_cached_vectors: total_doc_vectors,
         upgraded_lesson_overlaps: upgraded_count,
+        upgraded_concept_labels,
     })
 }
 
-/// A searchable jump-point returned by `search_library_clips`.
+// ---------------------------------------------------------------------------
+// Tier 3 Library Structuring & DIY-MKG Human Concept-Graph Review
+// ---------------------------------------------------------------------------
+
+/// One compact lesson-pair packet sent to the opt-in Tier 3 local LLM.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3LessonPairPrompt {
+    pub pair_id: String,
+    pub course_a_id: String,
+    pub course_a_title: String,
+    pub module_a_id: String,
+    pub lesson_a_id: String,
+    pub lesson_a_title: String,
+    pub default_concept_a: String,
+    pub excerpt_a: String,
+    pub course_b_id: String,
+    pub course_b_title: String,
+    pub module_b_id: String,
+    pub lesson_b_id: String,
+    pub lesson_b_title: String,
+    pub default_concept_b: String,
+    pub excerpt_b: String,
+    pub same_course: bool,
+    pub prior_score: u32,
+    pub prior_origin: String,
+}
+
+/// One compact course-level packet sent to the opt-in Tier 3 local LLM.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3CourseLevelPrompt {
+    pub course_id: String,
+    pub title: String,
+    pub udc_code: String,
+    pub is_language_course: bool,
+    pub sample_lessons: Vec<String>,
+    pub excerpts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_inferred_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_score: Option<u32>,
+}
+
+/// Lesson pointer inside a Tier 3 concept-cluster naming prompt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3ClusterLessonRef {
+    pub course_id: String,
+    pub module_id: String,
+    pub lesson_id: String,
+}
+
+/// One compact cluster of lessons needing a quote-grounded 2–4 word territory title polish.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3ConceptClusterPrompt {
+    pub cluster_id: String,
+    pub udc_wing: String,
+    pub current_label: String,
+    pub lesson_refs: Vec<Tier3ClusterLessonRef>,
+    pub sample_titles: Vec<String>,
+    pub top_keywords: Vec<String>,
+    pub excerpts: Vec<String>,
+}
+
+/// Pure-Rust prompt batch handed from `anamnesis-core` to the Tier 3 LLM runner.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3StructuringWork {
+    pub lesson_pairs: Vec<Tier3LessonPairPrompt>,
+    pub courses: Vec<Tier3CourseLevelPrompt>,
+    #[serde(default)]
+    pub concept_clusters: Vec<Tier3ConceptClusterPrompt>,
+}
+
+/// Structured classification returned by Tier 3 for one lesson pair.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3PairDecision {
+    pub pair_id: String,
+    /// `"same_concept" | "prerequisite_a_to_b" | "prerequisite_b_to_a" | "continuation_a_to_b" | "unrelated"`
+    pub relation: String,
+    #[serde(default)]
+    pub from_concept: Option<String>,
+    #[serde(default)]
+    pub to_concept: Option<String>,
+    #[serde(default)]
+    pub quote: String,
+}
+
+/// Structured level assessment returned by Tier 3 for one course.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3CourseLevelDecision {
+    pub course_id: String,
+    pub level: String,
+    #[serde(default)]
+    pub confidence: Option<u32>,
+    #[serde(default)]
+    pub is_primer: Option<bool>,
+    #[serde(default)]
+    pub quote: String,
+}
+
+/// Structured territory title returned by Tier 3 for one concept cluster.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3ConceptClusterDecision {
+    pub cluster_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub quote: String,
+}
+
+/// Combined structured output validated & merged by `apply_tier3_structuring_decisions`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3StructuringDecisions {
+    #[serde(default)]
+    pub pair_decisions: Vec<Tier3PairDecision>,
+    #[serde(default)]
+    pub course_levels: Vec<Tier3CourseLevelDecision>,
+    #[serde(default)]
+    pub cluster_titles: Vec<Tier3ConceptClusterDecision>,
+}
+
+/// Summary returned after running a Tier 3 library structuring pass.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3PassReport {
+    pub model_id: String,
+    pub pairs_reviewed: usize,
+    pub overlaps_upgraded: usize,
+    pub noisy_overlaps_suppressed: usize,
+    pub proposed_edges_added: usize,
+    pub courses_leveled: usize,
+    #[serde(default)]
+    pub clusters_polished: usize,
+}
+
+fn compact_excerpt(text: &str, max_chars: usize) -> String {
+    let flat: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = flat.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", head.trim_end())
+    } else {
+        head
+    }
+}
+
+fn sanitize_tier3_quote(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .chars()
+        .filter(|c| !c.is_control() || *c == ' ')
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'))
+        .to_string();
+    if clean.chars().count() < 6 {
+        return None;
+    }
+    Some(clean.chars().take(180).collect())
+}
+
+fn slugify_concept_part(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for c in raw.trim().to_ascii_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').chars().take(36).collect()
+}
+
+fn derive_default_concept_tag(
+    udc_code: &str,
+    cached: Option<&LessonTextEntry>,
+    lesson_title: &str,
+) -> String {
+    if let Some(entry) = cached {
+        if let Some(tag) = entry
+            .concepts
+            .iter()
+            .find(|c| !c.trim().is_empty())
+        {
+            return normalize_tag(tag);
+        }
+    }
+    let prefix = if udc_code.starts_with("811") {
+        "lang:topic"
+    } else if let Some(wing) = udc_code.chars().next().filter(|c| c.is_ascii_digit()) {
+        match wing {
+            '0' => "udc0:topic",
+            '1' => "udc1:topic",
+            '2' => "udc2:topic",
+            '3' => "udc3:topic",
+            '5' => "udc5:topic",
+            '6' => "udc6:topic",
+            '7' => "udc7:topic",
+            '8' => "udc8:topic",
+            _ => "udc9:topic",
+        }
+    } else {
+        "topic:core"
+    };
+    let slug = slugify_concept_part(lesson_title);
+    if slug.is_empty() {
+        format!("{prefix}:lesson")
+    } else {
+        format!("{prefix}:{slug}")
+    }
+}
+
+fn normalize_tier3_concept_id(raw: Option<&str>, fallback: &str) -> String {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return normalize_tag(fallback);
+    };
+    let low = normalize_tag(s);
+    if low.contains(':') {
+        let parts: Vec<String> = low
+            .split(':')
+            .map(slugify_concept_part)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() >= 2 {
+            return parts.join(":");
+        }
+    }
+    let slug = slugify_concept_part(&low);
+    if slug.is_empty() {
+        normalize_tag(fallback)
+    } else if let Some((ns, _)) = fallback.rsplit_once(':') {
+        format!("{ns}:{slug}")
+    } else {
+        format!("topic:{slug}")
+    }
+}
+
+fn graph_reaches(edges: &[ConceptEdge], start: &str, goal: &str) -> bool {
+    let start_n = normalize_tag(start);
+    let goal_n = normalize_tag(goal);
+    if start_n == goal_n {
+        return true;
+    }
+    let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+    for e in edges {
+        if e.kind != "related" {
+            adj.entry(normalize_tag(&e.from))
+                .or_default()
+                .push(normalize_tag(&e.to));
+        }
+    }
+    let mut stack = vec![start_n];
+    let mut visited = HashSet::new();
+    while let Some(cur) = stack.pop() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        if let Some(nexts) = adj.get(&cur) {
+            for nx in nexts {
+                if nx == &goal_n {
+                    return true;
+                }
+                stack.push(nx.clone());
+            }
+        }
+    }
+    false
+}
+
+fn normalize_tier3_level(raw: &str, is_language: bool) -> Option<String> {
+    let low = raw.trim().to_ascii_lowercase();
+    if is_language {
+        match low.as_str() {
+            "a1" | "beginner" | "foundations" => Some("A1".to_string()),
+            "a2" | "elementary" => Some("A2".to_string()),
+            "b1" | "intermediate" => Some("B1".to_string()),
+            "b2" | "upper-intermediate" | "upper intermediate" => Some("B2".to_string()),
+            "c1" | "advanced" => Some("C1".to_string()),
+            "c2" | "expert" | "mastery" => Some("C2".to_string()),
+            _ => cefr_rank(raw).map(|r| ["A1", "A2", "B1", "B2", "C1", "C2"][r as usize].to_string()),
+        }
+    } else {
+        match low.as_str() {
+            "a1" => Some("A1".to_string()),
+            "a2" => Some("A2".to_string()),
+            "b1" => Some("B1".to_string()),
+            "b2" => Some("B2".to_string()),
+            "c1" => Some("C1".to_string()),
+            "c2" => Some("C2".to_string()),
+            "beginner" | "foundations" => Some("Beginner".to_string()),
+            "elementary" => Some("Elementary".to_string()),
+            "intermediate" => Some("Intermediate".to_string()),
+            "upper-intermediate" | "upper intermediate" => Some("Upper-Intermediate".to_string()),
+            "advanced" => Some("Advanced".to_string()),
+            "expert" | "mastery" => Some("Expert".to_string()),
+            _ => None,
+        }
+    }
+}
+
+/// Build compact, quote-grounded lesson-pair and course-level micro-prompts for Tier 3.
+pub fn prepare_tier3_structuring_work(
+    archive_root: &Path,
+    max_pairs: usize,
+    max_courses: usize,
+) -> Result<Tier3StructuringWork, String> {
+    let analysis = match load_library_analysis(archive_root) {
+        Some(a) => a,
+        None => refresh_library_analysis(archive_root)?,
+    };
+    let text_cache = match load_text_cache(archive_root) {
+        Some(tc) => tc,
+        None => {
+            let _ = refresh_library_analysis(archive_root)?;
+            load_text_cache(archive_root)
+                .ok_or_else(|| "Text cache missing — run library analysis first.".to_string())?
+        }
+    };
+    let suppressed = load_suppressed_overlaps(archive_root);
+    let suppressed_keys: HashSet<LessonPairKey> = suppressed
+        .iter()
+        .filter(|s| origin_rank(&s.origin) >= origin_rank("tier3"))
+        .map(|s| s.pair_key())
+        .collect();
+
+    let course_by_id: HashMap<&str, &CourseAnalysisEntry> = analysis
+        .courses
+        .iter()
+        .map(|c| (c.course_id.as_str(), c))
+        .collect();
+    let tc_by_lesson: HashMap<(&str, &str, &str), &LessonTextEntry> = text_cache
+        .lessons
+        .iter()
+        .map(|l| {
+            (
+                (l.course_id.as_str(), l.module_id.as_str(), l.lesson_id.as_str()),
+                l,
+            )
+        })
+        .collect();
+    let title_by_lesson: HashMap<(&str, &str, &str), String> = analysis
+        .topic_index
+        .iter()
+        .flat_map(|t| t.lessons.iter())
+        .map(|r| {
+            (
+                (r.course_id.as_str(), r.module_id.as_str(), r.lesson_id.as_str()),
+                r.lesson_title.clone(),
+            )
+        })
+        .collect();
+
+    let mut seen_pairs: HashSet<LessonPairKey> = HashSet::new();
+    let mut lesson_pairs: Vec<Tier3LessonPairPrompt> = Vec::new();
+    let tier3_rank = origin_rank("tier3");
+
+    // 1. Prioritize ambiguous cross-course `lesson_overlaps` not yet verified by Tier 3+.
+    let mut overlap_order: Vec<&LessonOverlap> = analysis
+        .lesson_overlaps
+        .iter()
+        .filter(|o| origin_rank(&o.origin) < tier3_rank)
+        .filter(|o| classify_lesson_role(&o.lesson_a_title) != "meta")
+        .filter(|o| classify_lesson_role(&o.lesson_b_title) != "meta")
+        .collect();
+    overlap_order.sort_by_key(|o| {
+        let mid_bonus = if (18..=88).contains(&o.score) { 0u8 } else { 1u8 };
+        (mid_bonus, std::cmp::Reverse(o.score))
+    });
+
+    for o in overlap_order {
+        if lesson_pairs.len() >= max_pairs {
+            break;
+        }
+        let pk = lesson_pair_key(o);
+        if suppressed_keys.contains(&pk) || !seen_pairs.insert(pk) {
+            continue;
+        }
+        let tc_a = tc_by_lesson
+            .get(&(o.course_a_id.as_str(), o.module_a_id.as_str(), o.lesson_a_id.as_str()))
+            .copied();
+        let tc_b = tc_by_lesson
+            .get(&(o.course_b_id.as_str(), o.module_b_id.as_str(), o.lesson_b_id.as_str()))
+            .copied();
+        let udc_a = course_by_id
+            .get(o.course_a_id.as_str())
+            .and_then(|c| c.udc_assignment.as_ref())
+            .map(|u| u.code.as_str())
+            .unwrap_or("");
+        let udc_b = course_by_id
+            .get(o.course_b_id.as_str())
+            .and_then(|c| c.udc_assignment.as_ref())
+            .map(|u| u.code.as_str())
+            .unwrap_or("");
+        let excerpt_a = compact_excerpt(
+            tc_a.map(|t| t.text.as_str()).unwrap_or(&o.lesson_a_title),
+            240,
+        );
+        let excerpt_b = compact_excerpt(
+            tc_b.map(|t| t.text.as_str()).unwrap_or(&o.lesson_b_title),
+            240,
+        );
+        let pair_id = format!("p{}", lesson_pairs.len() + 1);
+        lesson_pairs.push(Tier3LessonPairPrompt {
+            pair_id,
+            course_a_id: o.course_a_id.clone(),
+            course_a_title: o.course_a_title.clone(),
+            module_a_id: o.module_a_id.clone(),
+            lesson_a_id: o.lesson_a_id.clone(),
+            lesson_a_title: o.lesson_a_title.clone(),
+            default_concept_a: derive_default_concept_tag(udc_a, tc_a, &o.lesson_a_title),
+            excerpt_a,
+            course_b_id: o.course_b_id.clone(),
+            course_b_title: o.course_b_title.clone(),
+            module_b_id: o.module_b_id.clone(),
+            lesson_b_id: o.lesson_b_id.clone(),
+            lesson_b_title: o.lesson_b_title.clone(),
+            default_concept_b: derive_default_concept_tag(udc_b, tc_b, &o.lesson_b_title),
+            excerpt_b,
+            same_course: o.course_a_id == o.course_b_id,
+            prior_score: o.score,
+            prior_origin: o.origin.clone(),
+        });
+    }
+
+    // 2. Fill remaining slots with top `candidate_pairs` (including intra-course prerequisite pairs).
+    if lesson_pairs.len() < max_pairs {
+        let mut cands: Vec<&CandidatePair> = analysis
+            .candidate_pairs
+            .iter()
+            .filter(|c| origin_rank(&c.origin) < tier3_rank)
+            .filter(|c| classify_lesson_role(&c.lesson_a_title) != "meta")
+            .filter(|c| classify_lesson_role(&c.lesson_b_title) != "meta")
+            .collect();
+        cands.sort_by_key(|c| std::cmp::Reverse(c.score));
+
+        for c in cands {
+            if lesson_pairs.len() >= max_pairs {
+                break;
+            }
+            let ka = (c.course_a_id.clone(), c.module_a_id.clone(), c.lesson_a_id.clone());
+            let kb = (c.course_b_id.clone(), c.module_b_id.clone(), c.lesson_b_id.clone());
+            let pk = if ka <= kb { (ka, kb) } else { (kb, ka) };
+            if suppressed_keys.contains(&pk) || !seen_pairs.insert(pk) {
+                continue;
+            }
+            let tc_a = tc_by_lesson
+                .get(&(c.course_a_id.as_str(), c.module_a_id.as_str(), c.lesson_a_id.as_str()))
+                .copied();
+            let tc_b = tc_by_lesson
+                .get(&(c.course_b_id.as_str(), c.module_b_id.as_str(), c.lesson_b_id.as_str()))
+                .copied();
+            let udc_a = course_by_id
+                .get(c.course_a_id.as_str())
+                .and_then(|x| x.udc_assignment.as_ref())
+                .map(|u| u.code.as_str())
+                .unwrap_or("");
+            let udc_b = course_by_id
+                .get(c.course_b_id.as_str())
+                .and_then(|x| x.udc_assignment.as_ref())
+                .map(|u| u.code.as_str())
+                .unwrap_or("");
+            let pair_id = format!("p{}", lesson_pairs.len() + 1);
+            lesson_pairs.push(Tier3LessonPairPrompt {
+                pair_id,
+                course_a_id: c.course_a_id.clone(),
+                course_a_title: c.course_a_title.clone(),
+                module_a_id: c.module_a_id.clone(),
+                lesson_a_id: c.lesson_a_id.clone(),
+                lesson_a_title: c.lesson_a_title.clone(),
+                default_concept_a: derive_default_concept_tag(udc_a, tc_a, &c.lesson_a_title),
+                excerpt_a: compact_excerpt(
+                    tc_a.map(|t| t.text.as_str()).unwrap_or(&c.lesson_a_title),
+                    240,
+                ),
+                course_b_id: c.course_b_id.clone(),
+                course_b_title: c.course_b_title.clone(),
+                module_b_id: c.module_b_id.clone(),
+                lesson_b_id: c.lesson_b_id.clone(),
+                lesson_b_title: c.lesson_b_title.clone(),
+                default_concept_b: derive_default_concept_tag(udc_b, tc_b, &c.lesson_b_title),
+                excerpt_b: compact_excerpt(
+                    tc_b.map(|t| t.text.as_str()).unwrap_or(&c.lesson_b_title),
+                    240,
+                ),
+                same_course: c.same_course,
+                prior_score: c.score,
+                prior_origin: c.origin.clone(),
+            });
+        }
+    }
+
+    // 3. Collect untitled courses needing quote-backed level inference.
+    let mut courses: Vec<Tier3CourseLevelPrompt> = Vec::new();
+    for c in &analysis.courses {
+        if courses.len() >= max_courses {
+            break;
+        }
+        if c.cefr_level.is_some() || origin_rank(&c.origin) >= tier3_rank {
+            continue;
+        }
+        let udc_code = c
+            .udc_assignment
+            .as_ref()
+            .map(|u| u.code.clone())
+            .unwrap_or_default();
+        let is_language_course = udc_code.starts_with("811");
+        let course_lessons: Vec<&LessonTextEntry> = text_cache
+            .lessons
+            .iter()
+            .filter(|l| l.course_id == c.course_id)
+            .collect();
+        let sample_lessons: Vec<String> = course_lessons
+            .iter()
+            .filter_map(|l| {
+                let lt = title_by_lesson
+                    .get(&(l.course_id.as_str(), l.module_id.as_str(), l.lesson_id.as_str()))
+                    .cloned()
+                    .or_else(|| l.headline_text.lines().next().map(String::from))
+                    .unwrap_or_else(|| l.lesson_id.clone());
+                if classify_lesson_role(&lt) == "meta" {
+                    None
+                } else {
+                    Some(lt)
+                }
+            })
+            .take(10)
+            .collect();
+        let mut excerpts: Vec<String> = Vec::new();
+        if let Some(first) = course_lessons.first() {
+            let ex = compact_excerpt(&first.text, 220);
+            if !ex.is_empty() {
+                excerpts.push(ex);
+            }
+        }
+        if course_lessons.len() > 2 {
+            let mid = &course_lessons[course_lessons.len() / 2];
+            let ex = compact_excerpt(&mid.text, 220);
+            if !ex.is_empty() {
+                excerpts.push(ex);
+            }
+        }
+        courses.push(Tier3CourseLevelPrompt {
+            course_id: c.course_id.clone(),
+            title: c.title.clone(),
+            udc_code,
+            is_language_course,
+            sample_lessons,
+            excerpts,
+            prior_inferred_level: c.inferred_level.clone(),
+            prior_score: c.inferred_level_score,
+        });
+    }
+
+    // 4. Collect coarse/fallback concept clusters needing quote-grounded 2–4 word title polish.
+    let existing_label_rank: HashMap<(&str, &str, &str), u8> = analysis
+        .lesson_concept_labels
+        .iter()
+        .map(|cl| {
+            (
+                (cl.course_id.as_str(), cl.module_id.as_str(), cl.lesson_id.as_str()),
+                origin_rank(&cl.origin),
+            )
+        })
+        .collect();
+    let kw_by_lesson: HashMap<(&str, &str, &str), &Vec<String>> = analysis
+        .lesson_keywords
+        .iter()
+        .map(|k| {
+            (
+                (k.course_id.as_str(), k.module_id.as_str(), k.lesson_id.as_str()),
+                &k.keywords,
+            )
+        })
+        .collect();
+    struct ClusterBucket {
+        current_label: String,
+        lesson_refs: Vec<Tier3ClusterLessonRef>,
+        sample_titles: Vec<String>,
+        top_keywords: Vec<String>,
+        excerpts: Vec<String>,
+    }
+    let mut pack_cache: HashMap<String, Option<crate::lang_pack::LanguagePack>> = HashMap::new();
+    let mut cluster_buckets: BTreeMap<(char, String), ClusterBucket> = BTreeMap::new();
+
+    for l in &text_cache.lessons {
+        if crate::curriculum::find_curriculum_framework(&l.course_id).is_some() {
+            continue;
+        }
+        let lkey = (l.course_id.as_str(), l.module_id.as_str(), l.lesson_id.as_str());
+        if existing_label_rank.get(&lkey).copied().unwrap_or(0) >= tier3_rank {
+            continue;
+        }
+        let lt = title_by_lesson
+            .get(&lkey)
+            .cloned()
+            .or_else(|| l.headline_text.lines().next().map(String::from))
+            .unwrap_or_else(|| l.lesson_id.clone());
+        if classify_lesson_role(&lt) == "meta" {
+            continue;
+        }
+        let udc_code = course_by_id
+            .get(l.course_id.as_str())
+            .and_then(|c| c.udc_assignment.as_ref())
+            .map(|u| u.code.clone())
+            .unwrap_or_else(|| "001".to_string());
+        let wing = udc_code.chars().next().unwrap_or('0');
+        let pack_opt = pack_cache
+            .entry(udc_code.clone())
+            .or_insert_with(|| crate::lang_pack::load_language_pack_for_udc(archive_root, &udc_code));
+        if let Some(pack) = pack_opt.as_ref() {
+            let hits = pack.match_concepts(&format!("{lt}\n{}", l.headline_text), "");
+            if hits
+                .iter()
+                .chain(l.concepts.iter())
+                .any(|t| crate::expedition::map_pack_concept_to_family(t).is_some())
+            {
+                continue;
+            }
+        }
+        let current_label = crate::expedition::clean_topical_phrase(&lt, &[])
+            .or_else(|| {
+                kw_by_lesson
+                    .get(&lkey)
+                    .and_then(|kws| kws.iter().find_map(|k| crate::expedition::clean_topical_phrase(k, &[])))
+            })
+            .unwrap_or_else(|| "Core Foundations".to_string());
+        let slug = crate::decks::slugify(&current_label);
+        let bucket_key = (wing, if slug.is_empty() { "foundations".to_string() } else { slug });
+        let ent = cluster_buckets.entry(bucket_key).or_insert_with(|| ClusterBucket {
+            current_label,
+            lesson_refs: Vec::new(),
+            sample_titles: Vec::new(),
+            top_keywords: Vec::new(),
+            excerpts: Vec::new(),
+        });
+        ent.lesson_refs.push(Tier3ClusterLessonRef {
+            course_id: l.course_id.clone(),
+            module_id: l.module_id.clone(),
+            lesson_id: l.lesson_id.clone(),
+        });
+        if ent.sample_titles.len() < 5 && !ent.sample_titles.contains(&lt) {
+            ent.sample_titles.push(lt);
+        }
+        if let Some(kws) = kw_by_lesson.get(&lkey) {
+            for kw in kws.iter().take(4) {
+                if ent.top_keywords.len() < 6 && !ent.top_keywords.contains(kw) {
+                    ent.top_keywords.push(kw.clone());
+                }
+            }
+        }
+        if ent.excerpts.len() < 2 {
+            let ex = compact_excerpt(&l.text, 200);
+            if !ex.is_empty() {
+                ent.excerpts.push(ex);
+            }
+        }
+    }
+
+    let mut concept_clusters: Vec<Tier3ConceptClusterPrompt> = Vec::new();
+    for ((wing, _), b) in cluster_buckets.into_iter().take(8) {
+        concept_clusters.push(Tier3ConceptClusterPrompt {
+            cluster_id: format!("c{}", concept_clusters.len() + 1),
+            udc_wing: wing.to_string(),
+            current_label: b.current_label,
+            lesson_refs: b.lesson_refs,
+            sample_titles: b.sample_titles,
+            top_keywords: b.top_keywords,
+            excerpts: b.excerpts,
+        });
+    }
+
+    Ok(Tier3StructuringWork {
+        lesson_pairs,
+        courses,
+        concept_clusters,
+    })
+}
+
+/// Validate and merge Tier 3 LLM structuring outputs into `state/library-analysis.json`.
+///
+/// Strictly honors `origin_rank` (`native = user > tier3 > tier2 > tier1`), rejects self-loops
+/// and DAG cycles, filters human-rejected edges (`state/rejected-concept-edges.json`), and
+/// records `"unrelated"` pair suppressions (`state/tier3-suppressed-overlaps.json`).
+pub fn apply_tier3_structuring_decisions(
+    archive_root: &Path,
+    work: &Tier3StructuringWork,
+    decisions: &Tier3StructuringDecisions,
+    model_id: &str,
+) -> Result<Tier3PassReport, String> {
+    let mut analysis = load_library_analysis(archive_root)
+        .ok_or_else(|| "Library analysis missing — run library analysis first.".to_string())?;
+    let rejected_edges = load_rejected_concept_edges(archive_root);
+    let mut suppressed = load_suppressed_overlaps(archive_root);
+    let tier3_rank = origin_rank("tier3");
+    let user_rank = origin_rank("user");
+
+    let pair_by_id: HashMap<&str, &Tier3LessonPairPrompt> = work
+        .lesson_pairs
+        .iter()
+        .map(|p| (p.pair_id.as_str(), p))
+        .collect();
+
+    let mut report = Tier3PassReport {
+        model_id: model_id.to_string(),
+        ..Tier3PassReport::default()
+    };
+
+    let mut fresh_overlaps: Vec<LessonOverlap> = Vec::new();
+    let mut new_edges: Vec<ConceptEdge> = Vec::new();
+    let mut suppressed_changed = false;
+
+    let mut working_edges = analysis.concept_edges.clone();
+
+    for dec in &decisions.pair_decisions {
+        let Some(pair) = pair_by_id.get(dec.pair_id.as_str()).copied() else {
+            continue;
+        };
+        let Some(quote) = sanitize_tier3_quote(&dec.quote) else {
+            continue;
+        };
+        let rel = dec.relation.trim().to_ascii_lowercase();
+        let ka = (
+            pair.course_a_id.clone(),
+            pair.module_a_id.clone(),
+            pair.lesson_a_id.clone(),
+        );
+        let kb = (
+            pair.course_b_id.clone(),
+            pair.module_b_id.clone(),
+            pair.lesson_b_id.clone(),
+        );
+        let pk = if ka <= kb { (ka, kb) } else { (kb, ka) };
+
+        match rel.as_str() {
+            "same_concept" | "continuation" | "continuation_a_to_b" => {
+                report.pairs_reviewed += 1;
+                if !pair.same_course {
+                    let existing_rank = analysis
+                        .lesson_overlaps
+                        .iter()
+                        .find(|o| lesson_pair_key(o) == pk)
+                        .map(|o| origin_rank(&o.origin))
+                        .unwrap_or(0);
+                    if existing_rank <= tier3_rank {
+                        let rel_label = if rel == "same_concept" {
+                            "same_concept"
+                        } else {
+                            "continuation"
+                        };
+                        let floor_score = if rel == "same_concept" { 74 } else { 66 };
+                        fresh_overlaps.push(LessonOverlap {
+                            course_a_id: pair.course_a_id.clone(),
+                            course_a_title: pair.course_a_title.clone(),
+                            module_a_id: pair.module_a_id.clone(),
+                            lesson_a_id: pair.lesson_a_id.clone(),
+                            lesson_a_title: pair.lesson_a_title.clone(),
+                            course_b_id: pair.course_b_id.clone(),
+                            course_b_title: pair.course_b_title.clone(),
+                            module_b_id: pair.module_b_id.clone(),
+                            lesson_b_id: pair.lesson_b_id.clone(),
+                            lesson_b_title: pair.lesson_b_title.clone(),
+                            reasons: vec![OverlapReason::SharedConcept(format!(
+                                "tier3:{rel_label}: \"{quote}\""
+                            ))],
+                            score: pair.prior_score.clamp(floor_score, 100),
+                            origin: "tier3".to_string(),
+                        });
+                        report.overlaps_upgraded += 1;
+                        let before = suppressed.len();
+                        suppressed.retain(|s| s.pair_key() != pk || origin_rank(&s.origin) > tier3_rank);
+                        if suppressed.len() != before {
+                            suppressed_changed = true;
+                        }
+                    }
+                }
+            }
+            "prerequisite_a_to_b" | "prerequisite_b_to_a" => {
+                report.pairs_reviewed += 1;
+                let (def_from, def_to) = if rel == "prerequisite_a_to_b" {
+                    (pair.default_concept_a.as_str(), pair.default_concept_b.as_str())
+                } else {
+                    (pair.default_concept_b.as_str(), pair.default_concept_a.as_str())
+                };
+                let from = normalize_tier3_concept_id(dec.from_concept.as_deref(), def_from);
+                let to = normalize_tier3_concept_id(dec.to_concept.as_deref(), def_to);
+                let edge_key = (normalize_tag(&from), normalize_tag(&to));
+
+                let already_protected = analysis.concept_edges.iter().any(|e| {
+                    (normalize_tag(&e.from), normalize_tag(&e.to)) == edge_key
+                        && origin_rank(&e.origin) > tier3_rank
+                });
+                if from != to
+                    && !rejected_edges.contains(&edge_key)
+                    && !already_protected
+                    && !graph_reaches(&working_edges, &to, &from)
+                {
+                    let mut courses = vec![pair.course_a_id.clone(), pair.course_b_id.clone()];
+                    courses.sort();
+                    courses.dedup();
+                    let edge = ConceptEdge {
+                        from: from.clone(),
+                        to: to.clone(),
+                        kind: "prerequisite".to_string(),
+                        supporting_courses: courses,
+                        evidence: format!("Tier 3 quote: \"{quote}\""),
+                        origin: "tier3".to_string(),
+                    };
+                    working_edges.push(edge.clone());
+                    new_edges.push(edge);
+                    report.proposed_edges_added += 1;
+                }
+
+                if !pair.same_course {
+                    let existing_rank = analysis
+                        .lesson_overlaps
+                        .iter()
+                        .find(|o| lesson_pair_key(o) == pk)
+                        .map(|o| origin_rank(&o.origin))
+                        .unwrap_or(0);
+                    if existing_rank <= tier3_rank {
+                        fresh_overlaps.push(LessonOverlap {
+                            course_a_id: pair.course_a_id.clone(),
+                            course_a_title: pair.course_a_title.clone(),
+                            module_a_id: pair.module_a_id.clone(),
+                            lesson_a_id: pair.lesson_a_id.clone(),
+                            lesson_a_title: pair.lesson_a_title.clone(),
+                            course_b_id: pair.course_b_id.clone(),
+                            course_b_title: pair.course_b_title.clone(),
+                            module_b_id: pair.module_b_id.clone(),
+                            lesson_b_id: pair.lesson_b_id.clone(),
+                            lesson_b_title: pair.lesson_b_title.clone(),
+                            reasons: vec![OverlapReason::SharedConcept(format!(
+                                "tier3:prerequisite: {from} → {to}"
+                            ))],
+                            score: pair.prior_score.clamp(62, 100),
+                            origin: "tier3".to_string(),
+                        });
+                        report.overlaps_upgraded += 1;
+                    }
+                }
+            }
+            "unrelated" => {
+                report.pairs_reviewed += 1;
+                let has_protected = analysis
+                    .lesson_overlaps
+                    .iter()
+                    .any(|o| lesson_pair_key(o) == pk && origin_rank(&o.origin) >= user_rank);
+                if has_protected {
+                    continue;
+                }
+                let before_ov = analysis.lesson_overlaps.len();
+                analysis
+                    .lesson_overlaps
+                    .retain(|o| !(lesson_pair_key(o) == pk && origin_rank(&o.origin) <= tier3_rank));
+                if analysis.lesson_overlaps.len() < before_ov {
+                    report.noisy_overlaps_suppressed += 1;
+                }
+                if let Some(existing_sup) = suppressed.iter_mut().find(|s| s.pair_key() == pk) {
+                    if origin_rank(&existing_sup.origin) <= tier3_rank {
+                        existing_sup.origin = "tier3".to_string();
+                        existing_sup.evidence = quote;
+                        suppressed_changed = true;
+                    }
+                } else {
+                    suppressed.push(SuppressedLessonOverlap {
+                        course_a_id: pair.course_a_id.clone(),
+                        module_a_id: pair.module_a_id.clone(),
+                        lesson_a_id: pair.lesson_a_id.clone(),
+                        course_b_id: pair.course_b_id.clone(),
+                        module_b_id: pair.module_b_id.clone(),
+                        lesson_b_id: pair.lesson_b_id.clone(),
+                        origin: "tier3".to_string(),
+                        evidence: quote,
+                    });
+                    suppressed_changed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !fresh_overlaps.is_empty() {
+        analysis.lesson_overlaps = merge_lesson_overlaps_with_suppressions(
+            &fresh_overlaps,
+            &analysis.lesson_overlaps,
+            tier3_rank,
+            &suppressed,
+        );
+    }
+
+    if !new_edges.is_empty() {
+        analysis.concept_edges = merge_concept_edges_with_rejections(
+            &new_edges,
+            &analysis.concept_edges,
+            tier3_rank,
+            &rejected_edges,
+        );
+    }
+
+    if suppressed_changed {
+        save_suppressed_overlaps(archive_root, &suppressed)?;
+    }
+
+    let course_prompt_by_id: HashMap<&str, &Tier3CourseLevelPrompt> = work
+        .courses
+        .iter()
+        .map(|c| (c.course_id.as_str(), c))
+        .collect();
+    for dec in &decisions.course_levels {
+        let Some(prompt) = course_prompt_by_id.get(dec.course_id.as_str()).copied() else {
+            continue;
+        };
+        let Some(quote) = sanitize_tier3_quote(&dec.quote) else {
+            continue;
+        };
+        let Some(level) = normalize_tier3_level(&dec.level, prompt.is_language_course) else {
+            continue;
+        };
+        let Some(entry) = analysis
+            .courses
+            .iter_mut()
+            .find(|c| c.course_id == dec.course_id)
+        else {
+            continue;
+        };
+        if entry.cefr_level.is_some() || origin_rank(&entry.origin) > tier3_rank {
+            continue;
+        }
+        entry.inferred_level = Some(level.clone());
+        entry.inferred_level_score = Some(dec.confidence.unwrap_or(82).clamp(55, 96));
+        entry.origin = "tier3".to_string();
+        let primer_ok = dec.is_primer.unwrap_or(entry.is_primer)
+            && matches!(level.as_str(), "A1" | "Beginner");
+        entry.is_primer = primer_ok;
+        let signals = entry.level_signals.get_or_insert_with(LevelSignals::default);
+        signals.is_primer = primer_ok;
+        signals.tier3_evidence = Some(quote);
+        report.courses_leveled += 1;
+    }
+
+    let cluster_by_id: HashMap<&str, &Tier3ConceptClusterPrompt> = work
+        .concept_clusters
+        .iter()
+        .map(|c| (c.cluster_id.as_str(), c))
+        .collect();
+    let mut tier3_labels: Vec<LessonConceptLabel> = Vec::new();
+    for dec in &decisions.cluster_titles {
+        let Some(cluster) = cluster_by_id.get(dec.cluster_id.as_str()).copied() else {
+            continue;
+        };
+        let Some(quote) = sanitize_tier3_quote(&dec.quote) else {
+            continue;
+        };
+        // Quote-grounding check: at least one 4+ char token from `quote` must appear in the
+        // cluster's excerpts or sample lesson titles.
+        let haystack = format!(
+            "{} {}",
+            cluster.sample_titles.join(" "),
+            cluster.excerpts.join(" ")
+        )
+        .to_lowercase();
+        let grounded = quote
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|tok| tok.chars().count() >= 4 && haystack.contains(&tok.to_lowercase()));
+        if !grounded {
+            continue;
+        }
+        // Clean proposed title and reject generic containers like "Chapter 1" or "General Topics".
+        let clean_title = dec
+            .title
+            .trim()
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'))
+            .trim_end_matches(|c: char| c.is_ascii_digit() || c.is_whitespace())
+            .trim()
+            .to_string();
+        let word_count = clean_title.split_whitespace().count();
+        let char_len = clean_title.chars().count();
+        if !(1..=5).contains(&word_count)
+            || !(3..=42).contains(&char_len)
+            || crate::expedition::is_generic_container_label(&clean_title)
+        {
+            continue;
+        }
+        let family_key = crate::decks::slugify(&clean_title);
+        if family_key.is_empty() {
+            continue;
+        }
+        let mut applied_this_cluster = false;
+        for lref in &cluster.lesson_refs {
+            let existing_rank = analysis
+                .lesson_concept_labels
+                .iter()
+                .find(|e| {
+                    e.course_id == lref.course_id
+                        && e.module_id == lref.module_id
+                        && e.lesson_id == lref.lesson_id
+                })
+                .map(|e| origin_rank(&e.origin))
+                .unwrap_or(0);
+            if existing_rank <= tier3_rank {
+                tier3_labels.push(LessonConceptLabel {
+                    course_id: lref.course_id.clone(),
+                    module_id: lref.module_id.clone(),
+                    lesson_id: lref.lesson_id.clone(),
+                    family_key: family_key.clone(),
+                    family_title: clean_title.clone(),
+                    icon: "🧭".to_string(),
+                    evidence: format!("Tier 3 quote: \"{quote}\""),
+                    origin: "tier3".to_string(),
+                });
+                applied_this_cluster = true;
+            }
+        }
+        if applied_this_cluster {
+            report.clusters_polished += 1;
+        }
+    }
+    if !tier3_labels.is_empty() {
+        analysis.lesson_concept_labels = merge_lesson_concept_labels(
+            &tier3_labels,
+            &analysis.lesson_concept_labels,
+            tier3_rank,
+        );
+    }
+
+    sort_course_analysis_entries(&mut analysis.courses);
+    analysis.generated_at = crate::events::now_iso();
+
+    let json = serde_json::to_string_pretty(&analysis)
+        .map_err(|e| format!("Failed to serialize analysis: {}", e))?;
+    write_atomic(&library_analysis_path(archive_root), &json)?;
+    write_atomic(&library_map_path(archive_root), &render_library_map(&analysis))?;
+
+    Ok(report)
+}
+
+/// Confirm (`origin: "user"`) or reject (remove + remember in `state/rejected-concept-edges.json`)
+/// a concept graph edge. Enforces `user_edit_needs_warning("native")` unless `force_override_native`.
+pub fn review_concept_edge(
+    archive_root: &Path,
+    from: &str,
+    to: &str,
+    action: &str,
+    force_override_native: bool,
+) -> Result<LibraryAnalysis, String> {
+    let mut analysis = load_library_analysis(archive_root)
+        .ok_or_else(|| "Library analysis missing — run library analysis first.".to_string())?;
+    let key = (normalize_tag(from), normalize_tag(to));
+    let Some(idx) = analysis
+        .concept_edges
+        .iter()
+        .position(|e| (normalize_tag(&e.from), normalize_tag(&e.to)) == key)
+    else {
+        return Err(format!("Concept edge `{from}` → `{to}` was not found."));
+    };
+
+    if user_edit_needs_warning(&analysis.concept_edges[idx].origin) && !force_override_native {
+        return Err(
+            "NATIVE_WARNING: This prerequisite link came from an Anamnesis-native course author. Confirm if you want to override it."
+                .to_string(),
+        );
+    }
+
+    let mut rejected = load_rejected_concept_edges(archive_root);
+    match action.trim().to_ascii_lowercase().as_str() {
+        "confirm" => {
+            analysis.concept_edges[idx].origin = "user".to_string();
+            if rejected.remove(&key) {
+                save_rejected_concept_edges(archive_root, &rejected)?;
+            }
+        }
+        "reject" => {
+            analysis.concept_edges.remove(idx);
+            rejected.insert(key);
+            save_rejected_concept_edges(archive_root, &rejected)?;
+        }
+        other => {
+            return Err(format!(
+                "Unknown review action `{other}` — expected `confirm` or `reject`."
+            ));
+        }
+    }
+
+    analysis.generated_at = crate::events::now_iso();
+    let json = serde_json::to_string_pretty(&analysis)
+        .map_err(|e| format!("Failed to serialize analysis: {}", e))?;
+    write_atomic(&library_analysis_path(archive_root), &json)?;
+    write_atomic(&library_map_path(archive_root), &render_library_map(&analysis))?;
+    Ok(analysis)
+}
+
+fn resolve_user_concept_input(raw: &str, existing_edges: &[ConceptEdge]) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains(':') {
+        let parts: Vec<String> = trimmed
+            .split(':')
+            .map(slugify_concept_part)
+            .filter(|p| !p.is_empty())
+            .collect();
+        return parts.join(":");
+    }
+    let slug = slugify_concept_part(trimmed);
+    if slug.is_empty() {
+        return String::new();
+    }
+    for e in existing_edges {
+        for cand in [&e.from, &e.to] {
+            if cand.rsplit(':').next() == Some(slug.as_str()) {
+                return normalize_tag(cand);
+            }
+        }
+    }
+    format!("custom:concept:{slug}")
+}
+
+/// Add or confirm a human-owned (`origin: "user"`) concept edge with DAG cycle protection.
+pub fn add_user_concept_edge(
+    archive_root: &Path,
+    from: &str,
+    to: &str,
+    kind: &str,
+    evidence: &str,
+    force_override_native: bool,
+) -> Result<LibraryAnalysis, String> {
+    let mut analysis = match load_library_analysis(archive_root) {
+        Some(a) => a,
+        None => refresh_library_analysis(archive_root)?,
+    };
+    let resolved_from = resolve_user_concept_input(from, &analysis.concept_edges);
+    let resolved_to = resolve_user_concept_input(to, &analysis.concept_edges);
+    if resolved_from.is_empty() || resolved_to.is_empty() {
+        return Err("Enter both a starting concept and the concept it unlocks.".to_string());
+    }
+    if resolved_from == resolved_to {
+        return Err("A concept cannot be a prerequisite for itself.".to_string());
+    }
+    let clean_kind = if kind.trim().eq_ignore_ascii_case("related") {
+        "related".to_string()
+    } else {
+        "prerequisite".to_string()
+    };
+
+    let key = (normalize_tag(&resolved_from), normalize_tag(&resolved_to));
+    if let Some(pos) = analysis
+        .concept_edges
+        .iter()
+        .position(|e| (normalize_tag(&e.from), normalize_tag(&e.to)) == key)
+    {
+        if user_edit_needs_warning(&analysis.concept_edges[pos].origin) && !force_override_native {
+            return Err(
+                "NATIVE_WARNING: This prerequisite link came from an Anamnesis-native course author. Confirm if you want to override it."
+                    .to_string(),
+            );
+        }
+        analysis.concept_edges[pos].kind = clean_kind;
+        analysis.concept_edges[pos].origin = "user".to_string();
+        if !evidence.trim().is_empty() {
+            analysis.concept_edges[pos].evidence = evidence.trim().to_string();
+        }
+    } else {
+        if clean_kind == "prerequisite"
+            && graph_reaches(&analysis.concept_edges, &resolved_to, &resolved_from)
+        {
+            return Err(format!(
+                "Adding `{resolved_from}` → `{resolved_to}` would create a circular prerequisite loop."
+            ));
+        }
+        let note = if evidence.trim().is_empty() {
+            "Confirmed by learner".to_string()
+        } else {
+            evidence.trim().to_string()
+        };
+        analysis.concept_edges.push(ConceptEdge {
+            from: resolved_from,
+            to: resolved_to,
+            kind: clean_kind,
+            supporting_courses: Vec::new(),
+            evidence: note,
+            origin: "user".to_string(),
+        });
+    }
+
+    analysis
+        .concept_edges
+        .sort_by(|a, b| a.from.cmp(&b.from).then_with(|| a.to.cmp(&b.to)));
+    let mut rejected = load_rejected_concept_edges(archive_root);
+    if rejected.remove(&key) {
+        save_rejected_concept_edges(archive_root, &rejected)?;
+    }
+    analysis.generated_at = crate::events::now_iso();
+    let json = serde_json::to_string_pretty(&analysis)
+        .map_err(|e| format!("Failed to serialize analysis: {}", e))?;
+    write_atomic(&library_analysis_path(archive_root), &json)?;
+    write_atomic(&library_map_path(archive_root), &render_library_map(&analysis))?;
+    Ok(analysis)
+}
+
+/// A searchable jump-point returned by `search_library_clips`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryClipHit {
     /// `"video_clip" | "workbook_page" | "lesson_note"`.
@@ -3831,6 +6081,25 @@ fn clip_lexical_score(q_tokens: &HashSet<String>, q_low: &str, text: &str) -> u3
         .filter(|qt| t_tokens.contains(*qt) || t_low.contains(qt.as_str()))
         .count();
     if hits == 0 && exact_bonus == 0 {
+        // Multi-script character n-gram fallback handles typos, missing umlauts, Hangul Jamo,
+        // and spaceless CJK/Thai queries with zero neural model overhead.
+        let ng = crate::classical_ml::char_ngram_similarity(q_low, text);
+        if ng >= 58 {
+            return (ng.min(72)).min(100);
+        }
+        let best_tok = q_tokens
+            .iter()
+            .filter(|qt| qt.chars().count() >= 3)
+            .flat_map(|qt| {
+                t_tokens
+                    .iter()
+                    .map(move |tt| crate::classical_ml::char_ngram_similarity(qt, tt))
+            })
+            .max()
+            .unwrap_or(0);
+        if best_tok >= 72 {
+            return ((best_tok as f32) * 0.65).round() as u32;
+        }
         return 0;
     }
     let cov = ((hits as f32 / q_tokens.len().max(1) as f32) * 65.0).round() as u32;
@@ -3905,7 +6174,11 @@ pub fn search_library_clips(
                     None => (lex, "tier1"),
                 };
                 hits.push(LibraryClipHit {
-                    kind: "video_clip".to_string(),
+                    kind: if is_audio_path(&clip.asset) {
+                        "audio_clip".to_string()
+                    } else {
+                        "video_clip".to_string()
+                    },
                     course_id: l.course_id.clone(),
                     course_title: course_title.to_string(),
                     module_id: l.module_id.clone(),
@@ -5303,6 +7576,588 @@ mod tests {
         assert!(!hits.is_empty());
         assert_eq!(hits[0].kind, "video_clip");
         assert_eq!(hits[0].start_sec, Some(72.0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_lessons_extract_vtt_media_clips_and_surface_in_clip_search() {
+        let dir = temp_dir("audio_clips");
+        let ldir = dir.join("courses").join("german-pod").join("01_M").join("01_L");
+        std::fs::create_dir_all(&ldir).unwrap();
+        std::fs::write(
+            dir.join("courses").join("german-pod").join("course.json"),
+            r#"{"schemaVersion":1,"id":"german-pod","title":"German Podcast","modules":[{"id":"01_M","title":"Listening","lessons":[{"id":"01_L","title":"At the Bakery","assets":[{"type":"audio","file":"audio.mp3","status":"archived"}]}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(ldir.join("audio.mp3"), b"fake-mp3").unwrap();
+        std::fs::write(
+            ldir.join("audio.vtt"),
+            "WEBVTT\n\n00:00:14.000 --> 00:00:21.000\nGuten Morgen! Zwei frische Brötchen bitte.\n",
+        )
+        .unwrap();
+
+        refresh_library_analysis(&dir).unwrap();
+        let cache = load_text_cache(&dir).unwrap();
+        assert_eq!(cache.lessons[0].clips.len(), 1);
+        assert_eq!(cache.lessons[0].clips[0].asset, "audio.mp3");
+
+        let hits = search_library_clips(&dir, "Brötchen", None, 5);
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].kind, "audio_clip");
+        assert_eq!(hits[0].start_sec, Some(14.0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn higher_tier_lesson_situations_are_never_overwritten_by_tier1() {
+        let existing = vec![LessonSituationEntry {
+            course_id: "de-a1".into(),
+            module_id: "m1".into(),
+            lesson_id: "l1".into(),
+            level: Some("A1".into()),
+            places: vec![crate::situations::PlaceAffinity {
+                place_id: "market".into(),
+                score: 99,
+                matched_facets: vec!["transactional".into()],
+                matched_cues: vec!["market".into()],
+                origin: "user".into(),
+            }],
+            origin: "user".into(),
+        }];
+        let machine = vec![LessonSituationEntry {
+            course_id: "de-a1".into(),
+            module_id: "m1".into(),
+            lesson_id: "l1".into(),
+            level: Some("A1".into()),
+            places: vec![crate::situations::PlaceAffinity {
+                place_id: "grocery_store".into(),
+                score: 40,
+                matched_facets: vec!["transactional".into()],
+                matched_cues: vec!["price".into()],
+                origin: "tier1".into(),
+            }],
+            origin: "tier1".into(),
+        }];
+        let merged = merge_lesson_situations(&machine, &existing, origin_rank("tier1"));
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].origin, "user");
+        assert_eq!(merged[0].places[0].place_id, "market");
+    }
+
+    #[test]
+    fn tier1_refresh_preserves_higher_tier_lesson_overlaps_and_drops_deleted_lessons() {
+        let dir = temp_dir("tier1_preserves_tier2_overlaps");
+        for (id, title, body) in [
+            ("c1", "German A", "Akkusativ direct object case den Mann"),
+            ("c2", "German B", "Direct object accusative declension den Tisch"),
+            ("c3", "German C", "Accusative endings direct object den Hund"),
+        ] {
+            let ldir = dir.join("courses").join(id).join("01_M").join("01_L");
+            std::fs::create_dir_all(&ldir).unwrap();
+            std::fs::write(ldir.join("lesson.md"), body).unwrap();
+            std::fs::write(
+                dir.join("courses").join(id).join("course.json"),
+                serde_json::json!({
+                    "schemaVersion": 1,
+                    "id": id,
+                    "title": title,
+                    "modules": [{
+                        "id": "01_M",
+                        "title": "Cases",
+                        "lessons": [{
+                            "id": "01_L",
+                            "title": "Object Case",
+                            "assets": [{ "type": "notes", "file": "lesson.md" }]
+                        }]
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+
+        let _ = refresh_library_analysis(&dir).unwrap();
+        let _ = run_tier2_embedding_pass(&dir, &MockEmbeddingProvider).unwrap();
+
+        let after_t2 = load_library_analysis(&dir).unwrap();
+        assert!(
+            after_t2.lesson_overlaps.iter().any(|o| o.origin == "tier2"),
+            "expected at least one tier2 overlap after embedding pass"
+        );
+
+        // Delete c3 from disk, then run Tier 1 refresh again.
+        let _ = std::fs::remove_dir_all(dir.join("courses").join("c3"));
+        let after_t1 = refresh_library_analysis(&dir).unwrap();
+        assert!(
+            after_t1
+                .lesson_overlaps
+                .iter()
+                .any(|o| o.origin == "tier2" && o.course_a_id != "c3" && o.course_b_id != "c3"),
+            "Tier 1 refresh must preserve live tier2 lesson_overlaps"
+        );
+        assert!(
+            after_t1
+                .lesson_overlaps
+                .iter()
+                .all(|o| o.course_a_id != "c3" && o.course_b_id != "c3"),
+            "deleted course overlaps must be pruned during refresh"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tier3_structuring_applies_edges_overlaps_levels_and_suppressions_without_overwriting_user_or_native()
+    {
+        let dir = temp_dir("tier3_structuring_provenance");
+        for (id, title, mod_title, lesson_title, body) in [
+            (
+                "c1",
+                "German Basics",
+                "Cases",
+                "Direct Objects",
+                "The accusative case marks the direct object such as den Mann.",
+            ),
+            (
+                "c2",
+                "Everyday Deutsch",
+                "Grammar",
+                "Accusative Case",
+                "Direct object declension uses den Mann and einen Tisch.",
+            ),
+            (
+                "c3",
+                "Speaking Studio",
+                "Travel",
+                "Train Ticket",
+                "Direct object accusative ticket phrase den Tisch and eine Karte.",
+            ),
+        ] {
+            let ldir = dir.join("courses").join(id).join("01_M").join("01_L");
+            std::fs::create_dir_all(&ldir).unwrap();
+            std::fs::write(ldir.join("lesson.md"), body).unwrap();
+            std::fs::write(
+                dir.join("courses").join(id).join("course.json"),
+                serde_json::json!({
+                    "schemaVersion": 1,
+                    "id": id,
+                    "title": title,
+                    "classification": { "code": "811.112.2", "label": "German" },
+                    "modules": [{
+                        "id": "01_M",
+                        "title": mod_title,
+                        "lessons": [{
+                            "id": "01_L",
+                            "title": lesson_title,
+                            "assets": [{ "type": "notes", "file": "lesson.md" }]
+                        }]
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+
+        // Seed a protected user course level and a native concept edge.
+        let mut initial = refresh_library_analysis(&dir).unwrap();
+        if let Some(c2) = initial.courses.iter_mut().find(|c| c.course_id == "c2") {
+            c2.inferred_level = Some("B1".to_string());
+            c2.inferred_level_score = Some(100);
+            c2.origin = "user".to_string();
+        }
+        initial.concept_edges.push(ConceptEdge {
+            from: "de:grammar:noun-gender".to_string(),
+            to: "de:grammar:accusative".to_string(),
+            kind: "prerequisite".to_string(),
+            supporting_courses: vec!["c1".to_string()],
+            evidence: "Native author link".to_string(),
+            origin: "native".to_string(),
+        });
+        write_atomic(
+            &library_analysis_path(&dir),
+            &serde_json::to_string_pretty(&initial).unwrap(),
+        )
+        .unwrap();
+
+        let work = prepare_tier3_structuring_work(&dir, 12, 8).unwrap();
+        assert!(!work.lesson_pairs.is_empty());
+        assert!(
+            work.courses.iter().any(|c| c.course_id == "c1"),
+            "untitled tier1 course c1 must be included in Tier 3 work"
+        );
+        assert!(
+            work.courses.iter().all(|c| c.course_id != "c2"),
+            "user-leveled course c2 must be skipped by Tier 3 work"
+        );
+
+        let p1 = &work.lesson_pairs[0];
+        let mut pair_decisions = vec![Tier3PairDecision {
+            pair_id: p1.pair_id.clone(),
+            relation: "prerequisite_a_to_b".to_string(),
+            from_concept: Some("de:grammar:nominative".to_string()),
+            to_concept: Some("de:grammar:accusative".to_string()),
+            quote: "accusative case marks the direct object".to_string(),
+        }];
+        let suppressed_pair = work.lesson_pairs.get(1).cloned();
+        if let Some(ref p2) = suppressed_pair {
+            pair_decisions.push(Tier3PairDecision {
+                pair_id: p2.pair_id.clone(),
+                relation: "unrelated".to_string(),
+                from_concept: None,
+                to_concept: None,
+                quote: "ticket phrase is unrelated to grammar intro".to_string(),
+            });
+        }
+        let decisions = Tier3StructuringDecisions {
+            pair_decisions,
+            course_levels: vec![Tier3CourseLevelDecision {
+                course_id: "c1".to_string(),
+                level: "A1".to_string(),
+                confidence: Some(86),
+                is_primer: Some(true),
+                quote: "accusative case marks the direct object".to_string(),
+            }],
+            cluster_titles: vec![],
+        };
+
+        let report = apply_tier3_structuring_decisions(&dir, &work, &decisions, "qwen-test").unwrap();
+        assert!(report.proposed_edges_added >= 1);
+        assert_eq!(report.courses_leveled, 1);
+
+        // Tier 1 refresh must preserve Tier 3 course level, Tier 3 edges, native edges, user level,
+        // and keep the suppressed pair suppressed.
+        let after_t1 = refresh_library_analysis(&dir).unwrap();
+        let c1 = after_t1.courses.iter().find(|c| c.course_id == "c1").unwrap();
+        assert_eq!(c1.origin, "tier3");
+        assert_eq!(c1.inferred_level.as_deref(), Some("A1"));
+        assert!(c1.is_primer);
+        assert_eq!(
+            c1.level_signals.as_ref().and_then(|s| s.tier3_evidence.as_deref()),
+            Some("accusative case marks the direct object")
+        );
+        let c2 = after_t1.courses.iter().find(|c| c.course_id == "c2").unwrap();
+        assert_eq!(c2.origin, "user");
+        assert_eq!(c2.inferred_level.as_deref(), Some("B1"));
+        assert!(after_t1
+            .concept_edges
+            .iter()
+            .any(|e| e.from == "de:grammar:noun-gender" && e.origin == "native"));
+        assert!(after_t1
+            .concept_edges
+            .iter()
+            .any(|e| e.from == "de:grammar:nominative" && e.origin == "tier3"));
+        if let Some(p2) = suppressed_pair {
+            let p2_key = {
+                let a = (p2.course_a_id, p2.module_a_id, p2.lesson_a_id);
+                let b = (p2.course_b_id, p2.module_b_id, p2.lesson_b_id);
+                if a <= b { (a, b) } else { (b, a) }
+            };
+            assert!(
+                after_t1.lesson_overlaps.iter().all(|o| lesson_pair_key(o) != p2_key),
+                "Tier 1 refresh must not resurrect Tier 3 suppressed overlaps"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diy_mkg_confirm_reject_and_add_concept_edge_persists_and_guards_native() {
+        let dir = temp_dir("diy_mkg_review");
+        let ldir = dir.join("courses").join("c1").join("01_M").join("01_L");
+        std::fs::create_dir_all(&ldir).unwrap();
+        std::fs::write(ldir.join("lesson.md"), "Noun gender before accusative case.").unwrap();
+        std::fs::write(
+            dir.join("courses").join("c1").join("course.json"),
+            serde_json::json!({
+                "schemaVersion": 1,
+                "id": "c1",
+                "title": "Native German",
+                "modules": [{
+                    "id": "01_M",
+                    "title": "Core",
+                    "lessons": [{ "id": "01_L", "title": "Gender", "assets": [{ "type": "notes", "file": "lesson.md" }] }]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut analysis = refresh_library_analysis(&dir).unwrap();
+        analysis.concept_edges = vec![
+            ConceptEdge {
+                from: "de:grammar:noun-gender".to_string(),
+                to: "de:grammar:accusative".to_string(),
+                kind: "prerequisite".to_string(),
+                supporting_courses: vec!["c1".to_string()],
+                evidence: "Proposed by tier3".to_string(),
+                origin: "tier3".to_string(),
+            },
+            ConceptEdge {
+                from: "de:grammar:accusative".to_string(),
+                to: "de:grammar:dative".to_string(),
+                kind: "prerequisite".to_string(),
+                supporting_courses: vec!["c1".to_string()],
+                evidence: "Native link".to_string(),
+                origin: "native".to_string(),
+            },
+        ];
+        write_atomic(
+            &library_analysis_path(&dir),
+            &serde_json::to_string_pretty(&analysis).unwrap(),
+        )
+        .unwrap();
+
+        // Confirm promotes tier3 -> user.
+        let confirmed = review_concept_edge(
+            &dir,
+            "de:grammar:noun-gender",
+            "de:grammar:accusative",
+            "confirm",
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            confirmed
+                .concept_edges
+                .iter()
+                .find(|e| e.from == "de:grammar:noun-gender")
+                .unwrap()
+                .origin,
+            "user"
+        );
+
+        // Native edge requires warning confirmation before override/reject.
+        let native_err = review_concept_edge(
+            &dir,
+            "de:grammar:accusative",
+            "de:grammar:dative",
+            "reject",
+            false,
+        )
+        .unwrap_err();
+        assert!(native_err.starts_with("NATIVE_WARNING:"));
+
+        // Force-reject removes and records in rejected-concept-edges.json.
+        let after_reject = review_concept_edge(
+            &dir,
+            "de:grammar:accusative",
+            "de:grammar:dative",
+            "reject",
+            true,
+        )
+        .unwrap();
+        assert!(after_reject
+            .concept_edges
+            .iter()
+            .all(|e| !(e.from == "de:grammar:accusative" && e.to == "de:grammar:dative")));
+        assert!(load_rejected_concept_edges(&dir).contains(&(
+            "de:grammar:accusative".to_string(),
+            "de:grammar:dative".to_string()
+        )));
+
+        // Cycle guard rejects `accusative -> noun-gender` when `noun-gender -> accusative` exists.
+        let cycle_err = add_user_concept_edge(
+            &dir,
+            "de:grammar:accusative",
+            "de:grammar:noun-gender",
+            "prerequisite",
+            "",
+            false,
+        )
+        .unwrap_err();
+        assert!(cycle_err.contains("circular prerequisite loop"));
+
+        // Re-adding a previously rejected edge explicitly as user un-rejects and persists it.
+        let re_added = add_user_concept_edge(
+            &dir,
+            "de:grammar:accusative",
+            "de:grammar:dative",
+            "prerequisite",
+            "Learner wants dative next",
+            false,
+        )
+        .unwrap();
+        assert!(re_added
+            .concept_edges
+            .iter()
+            .any(|e| e.from == "de:grammar:accusative" && e.to == "de:grammar:dative" && e.origin == "user"));
+        assert!(!load_rejected_concept_edges(&dir).contains(&(
+            "de:grammar:accusative".to_string(),
+            "de:grammar:dative".to_string()
+        )));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lesson_concept_labels_honor_origin_precedence_and_warn_on_native() {
+        let base = |origin: &str, title: &str| LessonConceptLabel {
+            course_id: "c1".into(),
+            module_id: "m1".into(),
+            lesson_id: "l1".into(),
+            family_key: crate::decks::slugify(title),
+            family_title: title.into(),
+            icon: "🧭".into(),
+            evidence: String::new(),
+            origin: origin.into(),
+        };
+
+        // tier1 cannot overwrite tier2; tier2 cannot overwrite tier3; tier3 cannot overwrite user or native.
+        let m12 = merge_lesson_concept_labels(&[base("tier1", "From Tier1")], &[base("tier2", "From Tier2")], origin_rank("tier1"));
+        assert_eq!(m12[0].family_title, "From Tier2");
+
+        let m23 = merge_lesson_concept_labels(&[base("tier2", "From Tier2")], &[base("tier3", "From Tier3")], origin_rank("tier2"));
+        assert_eq!(m23[0].family_title, "From Tier3");
+
+        let m3u = merge_lesson_concept_labels(&[base("tier3", "From Tier3")], &[base("user", "User Custom")], origin_rank("tier3"));
+        assert_eq!(m3u[0].family_title, "User Custom");
+
+        let m3n = merge_lesson_concept_labels(&[base("tier3", "From Tier3")], &[base("native", "Author Native")], origin_rank("tier3"));
+        assert_eq!(m3n[0].family_title, "Author Native");
+
+        // End-to-end native warning guard in `set_user_lesson_concept_label`.
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis_native_label_warn_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ldir = dir.join("courses").join("c1").join("m1").join("l1");
+        std::fs::create_dir_all(&ldir).unwrap();
+        std::fs::write(ldir.join("lesson.md"), "# Author Topic\nNative content.").unwrap();
+        std::fs::write(
+            dir.join("courses").join("c1").join("course.json"),
+            r#"{"schemaVersion":1,"id":"c1","title":"Native Course","sourcePlatform":"anamnesis","classification":{"code":"811.112.2"},"modules":[{"id":"m1","title":"M1","lessons":[{"id":"l1","title":"L1"}]}]}"#,
+        )
+        .unwrap();
+        let mut analysis = refresh_library_analysis(&dir).unwrap();
+        analysis.lesson_concept_labels.push(base("native", "Author Native"));
+        let json = serde_json::to_string_pretty(&analysis).unwrap();
+        write_atomic(&library_analysis_path(&dir), &json).unwrap();
+
+        let needs_warn = set_user_lesson_concept_label(&dir, base("user", "Learner Override"), false).unwrap();
+        assert!(needs_warn, "must warn before overriding a native label");
+        assert_eq!(
+            load_library_analysis(&dir).unwrap().lesson_concept_labels[0].family_title,
+            "Author Native"
+        );
+
+        let needs_warn_forced = set_user_lesson_concept_label(&dir, base("user", "Learner Override"), true).unwrap();
+        assert!(!needs_warn_forced);
+        let saved = load_library_analysis(&dir).unwrap();
+        assert_eq!(saved.lesson_concept_labels[0].family_title, "Learner Override");
+        assert_eq!(saved.lesson_concept_labels[0].origin, "user");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tier2_and_tier3_polish_concept_territory_labels_without_hallucinating_containers() {
+        struct DirectionalMock;
+        impl crate::practice::EmbeddingProvider for DirectionalMock {
+            fn model_id(&self) -> &str {
+                "mock-territory-e5"
+            }
+            fn embed_texts(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
+                let mut out = Vec::with_capacity(texts.len());
+                for t in texts {
+                    let low = t.to_lowercase();
+                    // Axis 0: transit/station, Axis 1: bakery/coffee, Axis 2: grammar/cases, Axis 3: noise
+                    let v = if low.contains("gleis") || low.contains("fahrkarte") || low.contains("train") || low.contains("station") || low.contains("transit") {
+                        vec![1.0, 0.0, 0.0, 0.0]
+                    } else if low.contains("kaffee") || low.contains("bäckerei") || low.contains("coffee") {
+                        vec![0.0, 1.0, 0.0, 0.0]
+                    } else if low.contains("nominativ") || low.contains("akkusativ") || low.contains("cases") {
+                        vec![0.0, 0.0, 1.0, 0.0]
+                    } else {
+                        vec![0.0, 0.0, 0.0, 1.0]
+                    };
+                    out.push(v);
+                }
+                Ok(out)
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis_t2_t3_labels_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let c_root = dir.join("courses").join("de-pack");
+        for (mid, lid, md) in [
+            ("ch1", "l_anchor", "# Travel & Directions\nAt the train station platform buying a ticket."),
+            ("ch2", "l_zero_overlap", "# Audio Clip\nAm Gleis steht der Express und braucht eine Fahrkarte."),
+            ("ch3", "l_polish", "# Deep Dive\nChoosing regional rail passes and checking departure boards."),
+        ] {
+            let ldir = c_root.join(mid).join(lid);
+            std::fs::create_dir_all(&ldir).unwrap();
+            std::fs::write(ldir.join("lesson.md"), md).unwrap();
+        }
+        std::fs::write(
+            c_root.join("course.json"),
+            r#"{"schemaVersion":1,"id":"de-pack","title":"German Mix","classification":{"code":"811.112.2"},"modules":[{"id":"ch1","title":"Chapter 1","lessons":[{"id":"l_anchor","title":"Asking for Directions"}]},{"id":"ch2","title":"Chapter 2","lessons":[{"id":"l_zero_overlap","title":"Mini Podcast 2"}]},{"id":"ch3","title":"Chapter 3","lessons":[{"id":"l_polish","title":"Regional Pass Notes"}]}]}"#,
+        )
+        .unwrap();
+
+        let _ = refresh_library_analysis(&dir).unwrap();
+        let t2_report = run_tier2_embedding_pass(&dir, &DirectionalMock).unwrap();
+        assert!(t2_report.upgraded_concept_labels >= 1);
+
+        let after_t2 = load_library_analysis(&dir).unwrap();
+        let snapped = after_t2
+            .lesson_concept_labels
+            .iter()
+            .find(|l| l.lesson_id == "l_zero_overlap")
+            .expect("expected Tier 2 semantic label on l_zero_overlap");
+        assert_eq!(snapped.family_key, "travel_directions");
+        assert_eq!(snapped.origin, "tier2");
+
+        // Now run Tier 3 polish on remaining unmapped cluster (`l_polish`).
+        let work = prepare_tier3_structuring_work(&dir, 4, 4).unwrap();
+        let cluster = work
+            .concept_clusters
+            .iter()
+            .find(|c| c.lesson_refs.iter().any(|r| r.lesson_id == "l_polish"))
+            .expect("expected l_polish in Tier 3 concept_clusters");
+
+        let decisions = Tier3StructuringDecisions {
+            pair_decisions: vec![],
+            course_levels: vec![],
+            cluster_titles: vec![
+                // Valid quote-grounded specific title -> accepted with origin: "tier3".
+                Tier3ConceptClusterDecision {
+                    cluster_id: cluster.cluster_id.clone(),
+                    title: "Train Tickets & Platforms".into(),
+                    quote: "regional rail passes and checking departure boards".into(),
+                },
+            ],
+        };
+        let t3_report = apply_tier3_structuring_decisions(&dir, &work, &decisions, "mock-llm").unwrap();
+        assert_eq!(t3_report.clusters_polished, 1);
+
+        // Verify generic container output like "Chapter 1" is rejected even with valid quote.
+        let bad_decisions = Tier3StructuringDecisions {
+            pair_decisions: vec![],
+            course_levels: vec![],
+            cluster_titles: vec![Tier3ConceptClusterDecision {
+                cluster_id: cluster.cluster_id.clone(),
+                title: "Chapter 1".into(),
+                quote: "regional rail passes".into(),
+            }],
+        };
+        let bad_report = apply_tier3_structuring_decisions(&dir, &work, &bad_decisions, "mock-llm").unwrap();
+        assert_eq!(bad_report.clusters_polished, 0);
+
+        let after_t3 = load_library_analysis(&dir).unwrap();
+        let polished = after_t3
+            .lesson_concept_labels
+            .iter()
+            .find(|l| l.lesson_id == "l_polish")
+            .unwrap();
+        assert_eq!(polished.family_title, "Train Tickets & Platforms");
+        assert_eq!(polished.origin, "tier3");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,6 +1,6 @@
 # Local Course Analysis — Design Note
 
-**Status:** Tier 1 (deterministic) implemented (`core/src/analysis.rs` + `get_course_overlaps`) · Tiers 2–3 proposed
+**Status:** Tier 1 (deterministic), Tier 2 (multilingual embeddings), and Tier 3 (opt-in local LLM) implemented (`core/src/analysis.rs`, `desktop/src-tauri/src/onnx_embed.rs`, `desktop/src-tauri/src/llm_bridge.rs`)
 **Boundary:** `VISION.md` item 4 (Optional, local-first analysis of shelved courses to organize them within Loci) + `SPEC.md §5` Tier 3.
 
 > **Normative tier rules:** [`docs/ANALYSIS_TIERS.md`](./ANALYSIS_TIERS.md) — precedence
@@ -117,6 +117,7 @@ Bump `TEXT_CACHE_SCHEMA_VERSION` when the extracted text or fingerprint rules ch
 | `termDf` | `{ origin, courseCount, lessonCount, course: { term: n }, lesson: { term: n } }` — document frequency per term (stable BTreeMap order) |
 | `candidatePairs[]` | `{ courseAId, courseATitle, moduleAId, lessonAId, lessonATitle, …B…, score, sharedTerms[], sameCourse, origin }` — each lesson's top cross-course + same-course lexical neighbours, deduplicated |
 | `conceptEdges[]` | `{ from, to, kind: "prerequisite", supportingCourses[], evidence, origin }` — transitively reduced prerequisite arrows seeded from consistent syllabus order (`origin_rank`-merged) |
+| `lessonConceptLabels[]` | `{ courseId, moduleId, lessonId, familyKey, familyTitle, icon, evidence, origin }` — concept territory labels refined across `tier1` → `tier2` (semantic neighbor/prototype snap) → `tier3` (quote-grounded title polish), strictly `origin_rank`-merged (`native = user > tier3 > tier2 > tier1`) |
 
 **Tiered provenance, higher precedence is never overwritten:**
 `native` = `user` > `tier3` (LLM) > `tier2` (embeddings) > `tier1` (this deterministic pass).

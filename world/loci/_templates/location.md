@@ -8,6 +8,8 @@ map_depth: 1
 parent_location: library-of-loci
 connected_locations: []
 theme: ""
+place_archetypes: []
+facets: []
 anchors: []
 residents: []
 unlock_concepts: []

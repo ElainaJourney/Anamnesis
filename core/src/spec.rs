@@ -247,6 +247,29 @@ pub fn save_course_classification(
 }
 
 /// Scan `<archive_root>/courses/*/course.json` and return all valid archived courses.
+fn is_ignored_os_metadata_name(name: &str) -> bool {
+    name.is_empty()
+        || name.starts_with("._")
+        || name == ".DS_Store"
+        || name.eq_ignore_ascii_case("Thumbs.db")
+}
+
+/// Strip random Thinkific upload token prefixes (e.g. `TTXG1TgpQnSBIY697bNM_Mini_Podcast_A1_Ep2.mp3`
+/// -> `Mini_Podcast_A1_Ep2.mp3`) strictly for display while keeping disk paths untouched.
+fn clean_media_display_title(raw_filename: &str) -> String {
+    if let Some((prefix, rest)) = raw_filename.split_once('_') {
+        let len_ok = (16..=28).contains(&prefix.len());
+        let all_alnum = prefix.bytes().all(|b| b.is_ascii_alphanumeric());
+        let has_upper = prefix.bytes().any(|b| b.is_ascii_uppercase());
+        let has_lower = prefix.bytes().any(|b| b.is_ascii_lowercase());
+        let has_digit = prefix.bytes().any(|b| b.is_ascii_digit());
+        if len_ok && all_alnum && has_upper && has_lower && has_digit && rest.len() >= 3 {
+            return rest.to_string();
+        }
+    }
+    raw_filename.to_string()
+}
+
 pub fn scan_courses(archive_root: &Path) -> Result<Vec<CourseManifest>, String> {
     let courses_dir = archive_root.join("courses");
     if !courses_dir.exists() {
@@ -258,6 +281,10 @@ pub fn scan_courses(archive_root: &Path) -> Result<Vec<CourseManifest>, String> 
         .map_err(|e| format!("Could not read {}: {}", courses_dir.display(), e))?;
 
     for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_ignored_os_metadata_name(&name) {
+            continue;
+        }
         let path = entry.path();
         if !path.is_dir() {
             continue;
@@ -384,7 +411,7 @@ pub fn read_lesson_markdown(
         &format!("{}/{}/lesson.md", module_id, lesson_id),
     )?;
     if nested.exists() {
-        return fs::read_to_string(&nested).map_err(|e| e.to_string());
+        return crate::text_hygiene::read_text_smart(&nested);
     }
     let flat = resolve_course_file(
         archive_root,
@@ -392,7 +419,7 @@ pub fn read_lesson_markdown(
         &format!("{}/{}.md", module_id, lesson_id),
     )?;
     if flat.exists() {
-        return fs::read_to_string(&flat).map_err(|e| e.to_string());
+        return crate::text_hygiene::read_text_smart(&flat);
     }
     Ok(String::new())
 }
@@ -404,10 +431,26 @@ pub fn read_quiz_file(
     relative_quiz_path: &str,
 ) -> Result<QuizPayload, String> {
     let path = resolve_course_file(archive_root, course_id, relative_quiz_path)?;
-    let raw = fs::read_to_string(&path)
+    let raw = crate::text_hygiene::read_raw_utf8_or_windows1252(&path)
         .map_err(|e| format!("Could not read quiz {}: {}", path.display(), e))?;
-    serde_json::from_str::<QuizPayload>(&raw)
-        .map_err(|e| format!("Invalid quiz JSON {}: {}", path.display(), e))
+    let mut quiz = serde_json::from_str::<QuizPayload>(&raw)
+        .map_err(|e| format!("Invalid quiz JSON {}: {}", path.display(), e))?;
+    quiz.meta.title = crate::text_hygiene::sanitize_text_encoding(&quiz.meta.title);
+    for q in &mut quiz.questions {
+        q.question = crate::text_hygiene::sanitize_text_encoding(&q.question);
+        q.options = q
+            .options
+            .iter()
+            .map(|o| crate::text_hygiene::sanitize_text_encoding(o))
+            .collect();
+        q.correct = q
+            .correct
+            .iter()
+            .map(|c| crate::text_hygiene::sanitize_text_encoding(c))
+            .collect();
+        q.feedback = crate::text_hygiene::sanitize_text_encoding(&q.feedback);
+    }
+    Ok(quiz)
 }
 
 /// Discover ALL quizzes for a given lesson using a Filesystem-as-Database approach:
@@ -479,6 +522,9 @@ pub fn list_lesson_quizzes(
                 for entry in entries.flatten() {
                     let path = entry.path();
                     let name = entry.file_name().to_string_lossy().to_string();
+                    if is_ignored_os_metadata_name(&name) {
+                        continue;
+                    }
 
                     // Case A: Nested folder `quiz_01/quiz.json` (SPEC v1.1 standard)
                     if path.is_dir() {
@@ -577,6 +623,294 @@ pub fn list_lesson_quizzes(
     });
 
     Ok(result)
+}
+
+/// A media or document asset discovered for a lesson via Filesystem-as-Database scanning
+/// (`<lessonDir>/`, `<lessonDir>/assets/`, plus declared `course.json` entries).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonMediaAsset {
+    /// `"audio"` or `"pdf"`.
+    pub kind: String,
+    /// Relative path inside the lesson folder (e.g. `"assets/track_01.mp3"` or `"assets/doc.pdf"`).
+    pub relative_file: String,
+    /// Relative path inside the course folder (e.g. `"01_Mod/01_Lesson/assets/track_01.mp3"`).
+    pub course_relative_path: String,
+    /// Absolute filesystem path (empty when declared in `course.json` with only an `externalUrl`).
+    pub absolute_path: String,
+    /// Display filename/title.
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_url: Option<String>,
+    /// Set to a true audio MIME type (e.g. `"audio/mpeg"`) when a `.pdf`-named file on disk
+    /// contains audio bytes instead of `%PDF-` (from an older misnamed download).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub misnamed_audio_mime: Option<String>,
+}
+
+fn is_audio_extension_lower(name_lower: &str) -> bool {
+    [
+        ".mp3", ".m4a", ".wav", ".ogg", ".oga", ".flac", ".opus", ".aac", ".weba",
+    ]
+    .iter()
+    .any(|ext| name_lower.ends_with(ext))
+}
+
+fn sniff_audio_mime_from_header(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut f = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 16];
+    let n = f.read(&mut buf).ok()?;
+    if n < 4 {
+        return None;
+    }
+    if n >= 5 && &buf[..5] == b"%PDF-" {
+        return None;
+    }
+    if &buf[..3] == b"ID3" || (buf[0] == 0xFF && (buf[1] & 0xE0) == 0xE0) {
+        return Some("audio/mpeg");
+    }
+    if n >= 8 && &buf[4..8] == b"ftyp" {
+        return Some("audio/mp4");
+    }
+    if n >= 12 && &buf[..4] == b"RIFF" && &buf[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if &buf[..4] == b"OggS" {
+        return Some("audio/ogg");
+    }
+    if &buf[..4] == b"fLaC" {
+        return Some("audio/flac");
+    }
+    None
+}
+
+fn normalize_lesson_rel_path(lesson_prefix: &str, raw_hint: &str) -> (String, String) {
+    let clean = raw_hint.replace('\\', "/");
+    let trimmed = clean.trim().trim_start_matches("./").trim_start_matches('/');
+    if trimmed.is_empty() {
+        return (String::new(), String::new());
+    }
+    let course_rel = if trimmed.starts_with(lesson_prefix) {
+        trimmed.to_string()
+    } else if trimmed.starts_with("../") {
+        let mut parts: Vec<&str> = lesson_prefix.split('/').filter(|s| !s.is_empty()).collect();
+        for seg in trimmed.split('/') {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            if seg == ".." {
+                parts.pop();
+            } else {
+                parts.push(seg);
+            }
+        }
+        parts.join("/")
+    } else {
+        format!("{}/{}", lesson_prefix, trimmed)
+    };
+    let lesson_rel = course_rel
+        .strip_prefix(&format!("{}/", lesson_prefix))
+        .unwrap_or(trimmed)
+        .to_string();
+    (lesson_rel, course_rel)
+}
+
+/// Discover ALL audio and PDF assets for a given lesson using Filesystem-as-Database scanning
+/// (strictly read-only on course folders). Also detects legacy `.pdf`-named audio files via
+/// magic bytes so they play cleanly instead of showing up as broken PDFs.
+pub fn list_lesson_media_assets(
+    archive_root: &Path,
+    course_id: &str,
+    module_id: &str,
+    lesson_id: &str,
+) -> Result<Vec<LessonMediaAsset>, String> {
+    use std::collections::BTreeMap;
+
+    let mut by_key: BTreeMap<String, LessonMediaAsset> = BTreeMap::new();
+    let lesson_prefix = format!("{}/{}", module_id, lesson_id);
+
+    let insert_real_file =
+        |map: &mut BTreeMap<String, LessonMediaAsset>, rel_in_lesson: String, abs_path: &Path| {
+            let lower = rel_in_lesson.to_ascii_lowercase();
+            let is_audio_ext = is_audio_extension_lower(&lower);
+            let is_pdf_ext = lower.ends_with(".pdf");
+            if !is_audio_ext && !is_pdf_ext {
+                return;
+            }
+            let misnamed_audio_mime = if is_pdf_ext {
+                sniff_audio_mime_from_header(abs_path).map(|s| s.to_string())
+            } else {
+                None
+            };
+            let kind = if is_audio_ext || misnamed_audio_mime.is_some() {
+                "audio".to_string()
+            } else {
+                "pdf".to_string()
+            };
+            let course_rel = format!("{}/{}", lesson_prefix, rel_in_lesson);
+            let raw_title = abs_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&rel_in_lesson);
+            let title = clean_media_display_title(raw_title);
+            map.insert(
+                course_rel.to_ascii_lowercase(),
+                LessonMediaAsset {
+                    kind,
+                    relative_file: rel_in_lesson,
+                    course_relative_path: course_rel,
+                    absolute_path: abs_path.to_string_lossy().to_string(),
+                    title,
+                    external_url: None,
+                    misnamed_audio_mime,
+                },
+            );
+        };
+
+    // 1. Scan real files in `<lessonDir>/` and `<lessonDir>/assets/`
+    if let Ok(lesson_dir) = resolve_course_file(archive_root, course_id, &lesson_prefix) {
+        if lesson_dir.is_dir() {
+            for sub in [lesson_dir.clone(), lesson_dir.join("assets")] {
+                let is_assets = sub != lesson_dir;
+                if !sub.is_dir() {
+                    continue;
+                }
+                if let Ok(entries) = fs::read_dir(&sub) {
+                    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+                    paths.sort();
+                    for path in paths {
+                        if !path.is_file() {
+                            continue;
+                        }
+                        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                            continue;
+                        };
+                        if is_ignored_os_metadata_name(name) {
+                            continue;
+                        }
+                        let rel = if is_assets {
+                            format!("assets/{}", name)
+                        } else {
+                            name.to_string()
+                        };
+                        insert_real_file(&mut by_key, rel, &path);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Merge declared audio/pdf assets from `course.json` (preserving `externalUrl` and
+    //    resolving course-root-relative paths like `../../assets/guide.pdf`).
+    if let Ok(manifest) = load_course(archive_root, course_id) {
+        if let Some(module) = manifest.modules.iter().find(|m| m.id == module_id) {
+            if let Some(lesson) = module.lessons.iter().find(|l| l.id == lesson_id) {
+                for asset in &lesson.assets {
+                    let t = asset.asset_type.to_ascii_lowercase();
+                    let file_lower = asset.file.to_ascii_lowercase();
+                    let is_audio_declared = t == "audio" || is_audio_extension_lower(&file_lower);
+                    let is_pdf_declared = t == "pdf" || file_lower.ends_with(".pdf");
+                    if !is_audio_declared && !is_pdf_declared {
+                        continue;
+                    }
+                    let (rel_in_lesson, course_rel) =
+                        normalize_lesson_rel_path(&lesson_prefix, &asset.file);
+                    if let Some(base_name) = rel_in_lesson.rsplit('/').next() {
+                        if is_ignored_os_metadata_name(base_name) {
+                            continue;
+                        }
+                    }
+                    let key = if !course_rel.is_empty() {
+                        course_rel.to_ascii_lowercase()
+                    } else if let Some(u) = &asset.external_url {
+                        format!("url:{}", u.trim().to_ascii_lowercase())
+                    } else {
+                        continue;
+                    };
+
+                    if let Some(existing) = by_key.get_mut(&key) {
+                        if existing.external_url.is_none() {
+                            existing.external_url = asset.external_url.clone();
+                        }
+                        continue;
+                    }
+
+                    if !course_rel.is_empty() {
+                        if let Ok(abs) = resolve_course_file(archive_root, course_id, &course_rel) {
+                            if abs.is_file() {
+                                let misnamed = if course_rel.to_ascii_lowercase().ends_with(".pdf") {
+                                    sniff_audio_mime_from_header(&abs).map(|s| s.to_string())
+                                } else {
+                                    None
+                                };
+                                let kind = if is_audio_declared || misnamed.is_some() {
+                                    "audio".to_string()
+                                } else {
+                                    "pdf".to_string()
+                                };
+                                let raw_title = abs
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or(&rel_in_lesson);
+                                let title = clean_media_display_title(raw_title);
+                                by_key.insert(
+                                    key,
+                                    LessonMediaAsset {
+                                        kind,
+                                        relative_file: rel_in_lesson,
+                                        course_relative_path: course_rel,
+                                        absolute_path: abs.to_string_lossy().to_string(),
+                                        title,
+                                        external_url: asset.external_url.clone(),
+                                        misnamed_audio_mime: misnamed,
+                                    },
+                                );
+                                continue;
+                            }
+                        }
+                    }
+
+                    if asset.external_url.is_some() {
+                        let raw_title = rel_in_lesson
+                            .rsplit('/')
+                            .next()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(if is_audio_declared {
+                                "Audio"
+                            } else {
+                                "Worksheet.pdf"
+                            });
+                        let title = clean_media_display_title(raw_title);
+                        by_key.insert(
+                            key,
+                            LessonMediaAsset {
+                                kind: if is_audio_declared {
+                                    "audio".to_string()
+                                } else {
+                                    "pdf".to_string()
+                                },
+                                relative_file: rel_in_lesson,
+                                course_relative_path: course_rel,
+                                absolute_path: String::new(),
+                                title,
+                                external_url: asset.external_url.clone(),
+                                misnamed_audio_mime: None,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out: Vec<LessonMediaAsset> = by_key.into_values().collect();
+    out.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then_with(|| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+    });
+    Ok(out)
 }
 
 fn sanitize_path_segment(seg: &str) -> Result<&str, String> {
@@ -711,5 +1045,92 @@ mod tests {
         assert_eq!(summaries.len(), 1);
         assert_eq!(summaries[0].modules_count, 1);
         assert_eq!(summaries[0].lessons_count, 1);
+    }
+
+    #[test]
+    fn discovers_audio_and_pdf_assets_and_detects_misnamed_mp3_pdf() {
+        let tmp = std::env::temp_dir().join(format!(
+            "anamnesis_media_assets_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let assets_dir = tmp
+            .join("courses")
+            .join("de-course")
+            .join("01_Mod")
+            .join("01_Lesson")
+            .join("assets");
+        fs::create_dir_all(&assets_dir).unwrap();
+        fs::write(
+            tmp.join("courses/de-course/course.json"),
+            r#"{
+              "schemaVersion": 1,
+              "id": "de-course",
+              "title": "German Audio Course",
+              "modules": [{
+                "id": "01_Mod",
+                "title": "Module 1",
+                "lessons": [{
+                  "id": "01_Lesson",
+                  "title": "Lesson 1",
+                  "assets": [
+                    { "type": "pdf", "file": "assets/remote_only.pdf", "externalUrl": "https://example.com/remote.pdf", "status": "pending" }
+                  ]
+                }]
+              }]
+            }"#,
+        )
+        .unwrap();
+
+        // Undeclared MP3 in assets/
+        fs::write(assets_dir.join("dialogue_01.mp3"), b"ID3\x03\x00\x00\x00\x00\x00\x00fake-mp3").unwrap();
+        // Thinkific hash-prefixed MP3 + macOS exFAT AppleDouble sidecar files (must be hidden!)
+        fs::write(
+            assets_dir.join("TTXG1TgpQnSBIY697bNM_Mini_Podcast_A1_Ep2.mp3"),
+            b"ID3\x03\x00\x00\x00\x00\x00\x00real-podcast",
+        )
+        .unwrap();
+        fs::write(
+            assets_dir.join("._TTXG1TgpQnSBIY697bNM_Mini_Podcast_A1_Ep2.mp3"),
+            b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X",
+        )
+        .unwrap();
+        fs::write(assets_dir.join("._worksheet.pdf"), b"\x00\x05\x16\x07sidecar").unwrap();
+        // Genuine PDF in assets/
+        fs::write(assets_dir.join("worksheet.pdf"), b"%PDF-1.7\nhello").unwrap();
+        // Legacy misnamed MP3 saved with .pdf extension
+        fs::write(assets_dir.join("legacy_clip.pdf"), b"ID3\x03\x00\x00\x00\x00\x00\x00audio-bytes").unwrap();
+
+        let media = list_lesson_media_assets(&tmp, "de-course", "01_Mod", "01_Lesson").unwrap();
+        let _ = fs::remove_dir_all(&tmp);
+
+        assert!(
+            media.iter().all(|m| !m.title.starts_with("._") && !m.relative_file.contains("/._")),
+            "macOS exFAT AppleDouble sidecars must be excluded: {:?}",
+            media
+        );
+
+        let podcast = media
+            .iter()
+            .find(|m| m.relative_file.ends_with("TTXG1TgpQnSBIY697bNM_Mini_Podcast_A1_Ep2.mp3"))
+            .expect("podcast mp3 missing");
+        assert_eq!(podcast.kind, "audio");
+        assert_eq!(podcast.title, "Mini_Podcast_A1_Ep2.mp3");
+
+        let d1 = media.iter().find(|m| m.title == "dialogue_01.mp3").expect("dialogue_01.mp3 missing");
+        assert_eq!(d1.kind, "audio");
+        assert!(d1.misnamed_audio_mime.is_none());
+
+        let legacy = media.iter().find(|m| m.title == "legacy_clip.pdf").expect("legacy_clip.pdf missing");
+        assert_eq!(legacy.kind, "audio");
+        assert_eq!(legacy.misnamed_audio_mime.as_deref(), Some("audio/mpeg"));
+
+        let ws = media.iter().find(|m| m.title == "worksheet.pdf").expect("worksheet.pdf missing");
+        assert_eq!(ws.kind, "pdf");
+        assert!(ws.misnamed_audio_mime.is_none());
+
+        let remote = media.iter().find(|m| m.title == "remote_only.pdf").expect("remote_only.pdf missing");
+        assert_eq!(remote.kind, "pdf");
+        assert_eq!(remote.external_url.as_deref(), Some("https://example.com/remote.pdf"));
     }
 }

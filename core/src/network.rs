@@ -118,6 +118,11 @@ pub struct SyncEnvelope {
     pub cheers: Vec<Cheer>,
     #[serde(default)]
     pub posts: Vec<CommunityPost>,
+    #[serde(default)]
+    pub bridge_packs: Vec<crate::practice::CommunityBridgePack>,
+    /// Strictly opted-in `CreatorSignal`s (`share_approved == true` only!).
+    #[serde(default)]
+    pub shared_creator_signals: Vec<crate::practice::CreatorSignal>,
     pub sent_at: String,
 }
 
@@ -130,6 +135,8 @@ pub struct PeerSyncOutcome {
     pub received_cheers: usize,
     #[serde(default)]
     pub received_posts: usize,
+    #[serde(default)]
+    pub received_bridges: usize,
     pub messages: Vec<String>,
 }
 
@@ -318,8 +325,22 @@ pub fn save_network_config(archive_root: &Path, cfg: &NetworkConfig) -> Result<(
 // 4. Transport-Agnostic Sync Envelope Exchange (Used by P2P, Freenet & LXMF)
 // ============================================================================
 
+/// Resolve the shared `<archive_root>` from either a single-user archive root or a multi-user
+/// state path (`<archive_root>/users/<id>` -> `<archive_root>`).
+pub fn resolve_shared_archive_root(state_or_archive_root: &Path) -> PathBuf {
+    if let Some(parent) = state_or_archive_root.parent() {
+        if parent.file_name().and_then(|s| s.to_str()) == Some("users") {
+            if let Some(grand) = parent.parent() {
+                return grand.to_path_buf();
+            }
+        }
+    }
+    state_or_archive_root.to_path_buf()
+}
+
 /// Build an outgoing `SyncEnvelope` containing our live profile card, recent cheers
-/// addressed to `target_peer_id` (if specified), and recent study/subject/course posts.
+/// addressed to `target_peer_id` (if specified), recent study/subject/course posts,
+/// local `CommunityBridgePack`s, and strictly opted-in `CreatorSignal`s.
 pub fn build_sync_envelope(
     archive_root: &Path,
     target_peer_id: Option<&str>,
@@ -341,23 +362,35 @@ pub fn build_sync_envelope(
     let mut posts = load_posts(archive_root, None).unwrap_or_default();
     posts.truncate(50);
 
+    let shared_archive = resolve_shared_archive_root(archive_root);
+    let mut bridge_packs = crate::practice::list_community_bridge_packs(&shared_archive);
+    bridge_packs.truncate(32);
+
+    // Privacy invariant: NEVER attach CreatorSignals unless explicitly opted in (`share_approved == true`).
+    let shared_creator_signals: Vec<crate::practice::CreatorSignal> =
+        crate::practice::load_creator_signals(&archive_root.join("state"))
+            .into_iter()
+            .filter(|s| s.share_approved)
+            .take(40)
+            .collect();
+
     Ok(SyncEnvelope {
         schema_version: 1,
         profile,
         cheers,
         posts,
+        bridge_packs,
+        shared_creator_signals,
         sent_at: now_iso(),
     })
 }
 
-/// Merge an incoming `SyncEnvelope` received over ANY transport (Direct P2P, Freenet,
-/// or Reticulum): updates the sender's friend streak card, stores cheers for us, and
-/// deduplicates incoming subject/course/feed posts. Returns `(received_cheers, received_posts)`.
-pub fn ingest_sync_envelope_counts(
+/// Merge an incoming `SyncEnvelope` and return `(received_cheers, received_posts, received_bridges)`.
+pub fn ingest_sync_envelope_full(
     archive_root: &Path,
     envelope: &SyncEnvelope,
     transport_name: &str,
-) -> Result<(usize, usize), String> {
+) -> Result<(usize, usize, usize), String> {
     let me = load_or_create_identity(archive_root)?;
     if envelope.profile.peer_id != me.peer_id {
         let _ = upsert_friend_from_card(archive_root, &envelope.profile, transport_name)?;
@@ -377,7 +410,32 @@ pub fn ingest_sync_envelope_counts(
 
     let received_cheers = append_cheers(archive_root, &incoming_for_me)?;
     let received_posts = append_posts(archive_root, &envelope.posts)?;
-    Ok((received_cheers, received_posts))
+
+    let shared_archive = resolve_shared_archive_root(archive_root);
+    let mut received_bridges = 0usize;
+    for pack in &envelope.bridge_packs {
+        received_bridges += crate::practice::merge_incoming_bridge_pack(&shared_archive, pack)?;
+    }
+    if !envelope.shared_creator_signals.is_empty() {
+        let _ = crate::practice::merge_shared_creator_signals(
+            &archive_root.join("state"),
+            &envelope.shared_creator_signals,
+        )?;
+    }
+    Ok((received_cheers, received_posts, received_bridges))
+}
+
+/// Merge an incoming `SyncEnvelope` received over ANY transport (Direct P2P, Freenet,
+/// or Reticulum): updates the sender's friend streak card, stores cheers for us,
+/// deduplicates incoming subject/course/feed posts, and merges Community Bridge Packs.
+/// Returns `(received_cheers, received_posts)`.
+pub fn ingest_sync_envelope_counts(
+    archive_root: &Path,
+    envelope: &SyncEnvelope,
+    transport_name: &str,
+) -> Result<(usize, usize), String> {
+    ingest_sync_envelope_full(archive_root, envelope, transport_name)
+        .map(|(cheers, posts, _)| (cheers, posts))
 }
 
 /// Merge an incoming `SyncEnvelope` and return the count of newly stored cheers.
@@ -494,6 +552,7 @@ pub fn sync_all_direct_peers(archive_root: &Path) -> Result<PeerSyncOutcome, Str
         failed_peers: 0,
         received_cheers: 0,
         received_posts: 0,
+        received_bridges: 0,
         messages: Vec::new(),
     };
 
@@ -592,6 +651,78 @@ mod tests {
 
         let statuses = probe_all_transports(&loaded);
         assert_eq!(statuses.len(), 4);
+
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn sync_envelope_shares_bridges_and_hides_private_creator_signals() {
+        let dir_a = std::env::temp_dir().join(format!(
+            "anamnesis_net_bridge_a_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let dir_b = std::env::temp_dir().join(format!(
+            "anamnesis_net_bridge_b_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&dir_a);
+        let _ = fs::create_dir_all(&dir_b);
+
+        let entry = crate::practice::CommunityBridgeEntry {
+            scene_id: "opening".into(),
+            detour_intent: "Ask about tea".into(),
+            sample_utterances: vec!["Haben Sie Tee?".into()],
+            embedding_q8: Vec::new(),
+            reply: "Ja, wir haben Pfefferminztee!".into(),
+            next_scene: "ask-quantity".into(),
+            author: "alice".into(),
+            origin: "user".into(),
+        };
+        let _ = crate::practice::distill_verified_bridge_entry(&dir_a, "bakery-a", entry).unwrap();
+
+        let state_a = dir_a.join("state");
+        let _ = crate::practice::append_creator_signal(
+            &state_a,
+            &crate::practice::KnowledgeGap {
+                kind: "character_lore".into(),
+                subject_id: "marta".into(),
+                topic: "PRIVATE_TOPIC_MUST_NOT_LEAK".into(),
+            },
+            "bakery-a",
+        )
+        .unwrap();
+        let _ = crate::practice::append_creator_signal(
+            &state_a,
+            &crate::practice::KnowledgeGap {
+                kind: "world_lore".into(),
+                subject_id: "garden".into(),
+                topic: "OPTED_IN_TOPIC".into(),
+            },
+            "bakery-a",
+        )
+        .unwrap();
+        let sigs = crate::practice::load_creator_signals(&state_a);
+        let opt_in = sigs
+            .iter()
+            .find(|s| s.topic == "OPTED_IN_TOPIC")
+            .unwrap()
+            .id
+            .clone();
+        let _ = crate::practice::set_creator_signal_share_approved(&state_a, &opt_in, true).unwrap();
+
+        let env = build_sync_envelope(&dir_a, None).unwrap();
+        assert_eq!(env.bridge_packs.len(), 1);
+        assert_eq!(env.shared_creator_signals.len(), 1);
+        assert_eq!(env.shared_creator_signals[0].topic, "OPTED_IN_TOPIC");
+
+        let (_, _, bridges) = ingest_sync_envelope_full(&dir_b, &env, "iroh").unwrap();
+        assert_eq!(bridges, 1);
+        assert_eq!(crate::practice::list_community_bridge_packs(&dir_b).len(), 1);
+        let b_sigs = crate::practice::load_creator_signals(&dir_b.join("state"));
+        assert_eq!(b_sigs.len(), 1);
+        assert_eq!(b_sigs[0].topic, "OPTED_IN_TOPIC");
+        assert!(!b_sigs[0].share_approved);
 
         let _ = fs::remove_dir_all(&dir_a);
         let _ = fs::remove_dir_all(&dir_b);

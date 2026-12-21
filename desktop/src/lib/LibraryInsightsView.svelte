@@ -8,11 +8,21 @@
    * 3-vote level signals, cross-course lesson matches, prerequisite chains,
    * workbook page guides, and manage `org.anamnesis.runtime.onnx`.
    */
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import {
+    addCustomConceptEdge,
     fetchOnnxRuntimeCore,
+    getLibraryAnalysis,
+    getLlmBridgeStatus,
+    getLlmDownloadProgress,
     getOnnxRuntimeStatus,
-    searchTeacherClips
+    installAndRunTier2Embeddings,
+    installLocalLlmPreset,
+    reviewLibraryConceptEdge,
+    runTier3LibraryPass,
+    saveLlmBridgeSettings,
+    searchTeacherClips,
+    stopLocalLlmSidecar
   } from './api.js';
 
   let {
@@ -20,6 +30,7 @@
     refreshing = false,
     error = '',
     onRefreshAnalysis = () => {},
+    onAnalysisUpdated = (_updated) => {},
     onOpenLesson = (_courseId, _moduleId, _lessonId, _jumpToSec = null) => {}
   } = $props();
 
@@ -28,12 +39,208 @@
   let clipHits = $state([]);
   let searchingClips = $state(false);
   let onnxStatus = $state(null);
+  let llmStatus = $state(null);
+  let llmPreset = $state('auto');
+  let llmProviderMode = $state('auto');
+  let llmAllowComputeBorrow = $state(true);
+  let installingLlm = $state(false);
+  let runningTier3 = $state(false);
+  let tier3Notice = $state('');
+  let llmProgress = $state(null);
+  let llmErr = $state('');
+  let llmPollTimer = null;
   let fetchingOnnx = $state(false);
+  let runningTier2 = $state(false);
+  let tier2Notice = $state('');
   let onnxErr = $state('');
+  let edgeBusyKey = $state('');
+  let edgeErr = $state('');
+  let newEdgeFrom = $state('');
+  let newEdgeTo = $state('');
+  let newEdgeNote = $state('');
+  let addingEdge = $state(false);
+
+  const hasTier2Active = $derived(
+    Boolean(
+      (onnxStatus && onnxStatus.cachedEmbeddingsCount > 0) ||
+        (analysis && (analysis.lessonOverlaps || []).some((o) => o.origin === 'tier2'))
+    )
+  );
+
+  const hasTier3Active = $derived(
+    Boolean(
+      analysis &&
+        ((analysis.courses || []).some((c) => c.origin === 'tier3' || c.origin === 'user') ||
+          (analysis.lessonOverlaps || []).some((o) => o.origin === 'tier3' || o.origin === 'user') ||
+          (analysis.conceptEdges || []).some((e) => e.origin === 'tier3' || e.origin === 'user'))
+    )
+  );
+
+  const canRunTier3 = $derived(
+    Boolean(
+      llmStatus &&
+        ((llmStatus.sidecarInstalled && (llmStatus.installedGgufs || []).length > 0) ||
+          llmStatus.reachable)
+    )
+  );
 
   onMount(async () => {
-    onnxStatus = await getOnnxRuntimeStatus().catch(() => null);
+    const [o, l] = await Promise.all([
+      getOnnxRuntimeStatus().catch(() => null),
+      getLlmBridgeStatus().catch(() => null)
+    ]);
+    onnxStatus = o;
+    if (l) {
+      llmStatus = l;
+      llmPreset = l.config?.selectedPreset || 'auto';
+      llmProviderMode = l.config?.providerMode || 'auto';
+      llmAllowComputeBorrow = l.config?.allowPairedComputeBorrow ?? true;
+      if (l.downloadProgress?.active) {
+        llmProgress = l.downloadProgress;
+        startLlmPoll();
+      }
+    }
   });
+
+  onDestroy(() => {
+    if (llmPollTimer) clearInterval(llmPollTimer);
+  });
+
+  function startLlmPoll() {
+    if (llmPollTimer) return;
+    llmPollTimer = setInterval(async () => {
+      const p = await getLlmDownloadProgress().catch(() => null);
+      llmProgress = p;
+      if (!p || !p.active) {
+        clearInterval(llmPollTimer);
+        llmPollTimer = null;
+        llmStatus = await getLlmBridgeStatus().catch(() => llmStatus);
+      }
+    }, 500);
+  }
+
+  async function handleInstallLlm() {
+    installingLlm = true;
+    llmErr = '';
+    startLlmPoll();
+    try {
+      llmStatus = await installLocalLlmPreset(llmPreset || 'auto');
+    } catch (err) {
+      llmErr = String(err || 'Could not install local Tier 3 sidecar.');
+    } finally {
+      installingLlm = false;
+      if (llmPollTimer) {
+        clearInterval(llmPollTimer);
+        llmPollTimer = null;
+      }
+      llmProgress = null;
+    }
+  }
+
+  async function handleSleepLlm() {
+    llmStatus = (await stopLocalLlmSidecar().catch(() => null)) || llmStatus;
+  }
+
+  async function handleToggleLlmEnabled() {
+    if (!llmStatus?.config) return;
+    llmErr = '';
+    try {
+      llmStatus = await saveLlmBridgeSettings({
+        enabled: !llmStatus.config.enabled,
+        endpointUrl: llmStatus.config.endpointUrl,
+        model: llmStatus.config.model,
+        providerMode: llmStatus.config.providerMode,
+        selectedPreset: llmStatus.config.selectedPreset,
+        idleUnloadSecs: llmStatus.config.idleUnloadSecs
+      });
+    } catch (err) {
+      llmErr = String(err || 'Could not update local assistant settings.');
+    }
+  }
+
+  async function handleRunTier3Pass() {
+    runningTier3 = true;
+    llmErr = '';
+    tier3Notice = '';
+    try {
+      const rep = await runTier3LibraryPass();
+      llmStatus = await getLlmBridgeStatus().catch(() => llmStatus);
+      const refreshed = await getLibraryAnalysis().catch(() => null);
+      if (refreshed) {
+        onAnalysisUpdated(refreshed);
+      }
+      if (rep) {
+        tier3Notice = `Reviewed ${rep.pairsReviewed} lesson pair(s) · Upgraded ${rep.overlapsUpgraded} connection(s) · Filtered ${rep.noisyOverlapsSuppressed} noisy match(es) · Proposed ${rep.proposedEdgesAdded} prerequisite link(s) · Refined ${rep.coursesLeveled} course level(s).`;
+      }
+    } catch (err) {
+      llmErr = String(err || 'Could not run Tier 3 structure pass.');
+    } finally {
+      runningTier3 = false;
+    }
+  }
+
+  async function handleReviewEdge(edge, action, forceOverrideNative = false) {
+    const key = `${edge.from}=>${edge.to}`;
+    edgeBusyKey = key;
+    edgeErr = '';
+    try {
+      const updated = await reviewLibraryConceptEdge({
+        from: edge.from,
+        to: edge.to,
+        action,
+        forceOverrideNative
+      });
+      if (updated) onAnalysisUpdated(updated);
+    } catch (err) {
+      const msg = String(err || '');
+      if (msg.includes('NATIVE_WARNING:') && !forceOverrideNative) {
+        const cleanMsg = msg.replace(/^.*NATIVE_WARNING:\s*/, '');
+        if (window.confirm(cleanMsg)) {
+          await handleReviewEdge(edge, action, true);
+          return;
+        }
+      } else {
+        edgeErr = msg || 'Could not update concept edge.';
+      }
+    } finally {
+      edgeBusyKey = '';
+    }
+  }
+
+  async function handleAddEdge(event, forceOverrideNative = false) {
+    if (event) event.preventDefault();
+    const from = newEdgeFrom.trim();
+    const to = newEdgeTo.trim();
+    if (!from || !to) return;
+    addingEdge = true;
+    edgeErr = '';
+    try {
+      const updated = await addCustomConceptEdge({
+        from,
+        to,
+        kind: 'prerequisite',
+        evidence: newEdgeNote.trim(),
+        forceOverrideNative
+      });
+      if (updated) onAnalysisUpdated(updated);
+      newEdgeFrom = '';
+      newEdgeTo = '';
+      newEdgeNote = '';
+    } catch (err) {
+      const msg = String(err || '');
+      if (msg.includes('NATIVE_WARNING:') && !forceOverrideNative) {
+        const cleanMsg = msg.replace(/^.*NATIVE_WARNING:\s*/, '');
+        if (window.confirm(cleanMsg)) {
+          await handleAddEdge(null, true);
+          return;
+        }
+      } else {
+        edgeErr = msg || 'Could not add prerequisite link.';
+      }
+    } finally {
+      addingEdge = false;
+    }
+  }
 
   async function handleSearchClips(event) {
     if (event) event.preventDefault();
@@ -61,6 +268,29 @@
       onnxErr = String(err || 'Could not download ONNX Runtime.');
     } finally {
       fetchingOnnx = false;
+    }
+  }
+
+  async function handleRunTier2Embeddings() {
+    runningTier2 = true;
+    onnxErr = '';
+    tier2Notice = '';
+    try {
+      const rep = await installAndRunTier2Embeddings();
+      onnxStatus = await getOnnxRuntimeStatus().catch(() => onnxStatus);
+      if (rep) {
+        tier2Notice = `Embedded ${rep.newlyEmbedded} new item(s) · ${rep.totalCachedVectors} cached vectors · ${rep.upgradedLessonOverlaps} cross-course lesson matches upgraded.`;
+      }
+      const updated = await getLibraryAnalysis().catch(() => null);
+      if (updated) {
+        onAnalysisUpdated(updated);
+      } else {
+        await onRefreshAnalysis();
+      }
+    } catch (err) {
+      onnxErr = String(err || 'Could not run Tier 2 semantic embeddings.');
+    } finally {
+      runningTier2 = false;
     }
   }
 
@@ -107,7 +337,13 @@
 <div class="insights-wrap">
   <div class="card insights-topbar">
     <div>
-      <h3>Library Insights (Offline Tier 1)</h3>
+      <h3>
+        {hasTier3Active
+          ? 'Library Insights (Offline Tier 1 + 2 + 3 Structure)'
+          : hasTier2Active
+            ? 'Library Insights (Offline Tier 1 + Tier 2 Semantic)'
+            : 'Library Insights (Offline Tier 1)'}
+      </h3>
       <p class="muted small-text">
         {#if analysis}
           Schema v{analysis.schemaVersion} · Generated {new Date(analysis.generatedAt).toLocaleString()} ·
@@ -161,11 +397,11 @@
           >
             <div class="clip-hit-top">
               <strong>
-                {hit.kind === 'video_clip' ? '🎬' : hit.kind === 'workbook_page' ? '📖' : '📝'}
+                {hit.kind === 'video_clip' ? '🎬' : hit.kind === 'audio_clip' ? '🎧' : hit.kind === 'workbook_page' ? '📖' : '📝'}
                 {hit.courseTitle}: {hit.lessonTitle}
               </strong>
               <span class="badge ok">
-                {#if hit.kind === 'video_clip' && hit.startSec !== null && hit.startSec !== undefined}
+                {#if (hit.kind === 'video_clip' || hit.kind === 'audio_clip') && hit.startSec !== null && hit.startSec !== undefined}
                   {formatSec(hit.startSec)}
                 {:else if hit.kind === 'workbook_page' && hit.page}
                   p. {hit.page}
@@ -195,17 +431,136 @@
           <strong>{onnxStatus.pendingPdfOcrCount}</strong> scanned PDF(s) queued for OCR ·
           <strong>{onnxStatus.pendingVideoSttCount}</strong> uncaptioned video(s) queued for transcripts
         </p>
+        {#if tier2Notice}
+          <p class="muted small-text" style="margin:0.35rem 0 0 0;color:var(--cyan);">{tier2Notice}</p>
+        {/if}
         {#if onnxErr}
           <p class="error-strip" style="margin:0.35rem 0 0 0;">{onnxErr}</p>
         {/if}
       </div>
-      {#if !onnxStatus.onnxLibraryReady}
-        <button type="button" class="small secondary" disabled={fetchingOnnx} onclick={handleFetchOnnx}>
-          {fetchingOnnx ? 'Downloading…' : 'Download ONNX Runtime'}
+      <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+        {#if !onnxStatus.onnxLibraryReady}
+          <button type="button" class="small secondary" disabled={fetchingOnnx || runningTier2} onclick={handleFetchOnnx}>
+            {fetchingOnnx ? 'Downloading…' : 'Download ONNX Runtime'}
+          </button>
+        {/if}
+        <button type="button" class="small" disabled={runningTier2} onclick={handleRunTier2Embeddings}>
+          {#if runningTier2}
+            {onnxStatus.embeddingModelReady ? 'Running Semantic Pass…' : 'Enabling & Indexing…'}
+          {:else if onnxStatus.embeddingModelReady}
+            ↻ Run Tier 2 Semantic Pass
+          {:else}
+            ⚡ Enable &amp; Run Tier 2 Semantic Embeddings
+          {/if}
         </button>
-      {:else}
-        <span class="badge ok">✓ Ready</span>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Optional Tier 3 Local Sidecar Status -->
+  {#if llmStatus}
+    <div class="card insights-topbar">
+      <div style="flex:1 1 320px;">
+        <h4>Optional Tier 3 Local Assistant (llama.cpp)</h4>
+        <p class="muted small-text" style="margin:0.2rem 0 0 0;">
+          {llmStatus.message}
+        </p>
+        {#if llmStatus.hardwareSummary}
+          <p class="muted tiny" style="margin:0.2rem 0 0 0;">{llmStatus.hardwareSummary}</p>
+        {/if}
+        {#if llmProgress?.active}
+          <p class="muted tiny" style="margin:0.35rem 0 0 0;color:var(--cyan);">
+            {llmProgress.stage} · {llmProgress.percent ?? 0}%
+            {#if llmProgress.totalMb}
+              ({llmProgress.downloadedMb.toFixed(0)} / {llmProgress.totalMb.toFixed(0)} MB)
+            {/if}
+          </p>
+        {/if}
+        {#if tier3Notice}
+          <p class="muted small-text" style="margin:0.35rem 0 0 0;color:var(--cyan);">{tier3Notice}</p>
+        {/if}
+        {#if llmErr}
+          <p class="error-strip" style="margin:0.35rem 0 0 0;">{llmErr}</p>
+        {/if}
+      </div>
+      <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+        <select
+          class="small"
+          aria-label="Tier 3 provider mode"
+          bind:value={llmProviderMode}
+          disabled={installingLlm || runningTier3}
+          onchange={async () => {
+            if (!llmStatus?.config) return;
+            llmStatus = await saveLlmBridgeSettings({
+              enabled: llmStatus.config.enabled,
+              endpointUrl: llmStatus.config.endpointUrl,
+              model: llmStatus.config.model,
+              providerMode: llmProviderMode,
+              selectedPreset: llmPreset,
+              allowPairedComputeBorrow: llmAllowComputeBorrow
+            }).catch(() => llmStatus);
+          }}
+        >
+          <option value="auto">Auto (Local → P2P → External)</option>
+          <option value="managed">Managed Local</option>
+          <option value="paired_p2p">Paired Device / Homelab (iroh P2P)</option>
+          <option value="external">External</option>
+        </select>
+        <select
+          class="small"
+          aria-label="Tier 3 preset"
+          bind:value={llmPreset}
+          disabled={installingLlm || runningTier3}
+        >
+          <option value="auto">✨ Auto ({llmStatus.recommendedPreset || 'tiny'})</option>
+          {#each llmStatus.presets || [] as preset (preset.id)}
+            <option value={preset.id}>
+              {preset.installed ? '✓ ' : ''}{preset.label}
+            </option>
+          {/each}
+        </select>
+        <button type="button" class="small secondary" disabled={installingLlm || runningTier3} onclick={handleInstallLlm}>
+          {installingLlm ? 'Installing…' : llmStatus.sidecarInstalled && llmStatus.installedGgufs?.length ? 'Switch / Install' : '⬇ Install Sidecar'}
+        </button>
+        {#if llmStatus.reachable}
+          <button type="button" class="small secondary" disabled={runningTier3} onclick={handleToggleLlmEnabled}>
+            {llmStatus.config?.enabled ? 'Disable' : 'Enable'}
+          </button>
+        {/if}
+        {#if canRunTier3}
+          <button type="button" class="small" disabled={installingLlm || runningTier3} onclick={handleRunTier3Pass}>
+            {runningTier3 ? 'Reviewing Pairs & Prerequisites…' : '🧠 Run Tier 3 Structure Pass'}
+          </button>
+        {/if}
+        {#if llmStatus.sidecarRunning}
+          <button type="button" class="small secondary" onclick={handleSleepLlm}>
+            💤 Free RAM
+          </button>
+        {/if}
+      </div>
+      {#if llmStatus.pairedComputeHosts?.length}
+        <div class="muted small-text" style="margin-top:0.25rem; color:var(--cyan);">
+          Online paired compute host(s): {llmStatus.pairedComputeHosts.join(' · ')}
+        </div>
       {/if}
+      <label class="muted small-text" style="display:inline-flex; gap:0.35rem; align-items:center; margin-top:0.25rem;">
+        <input
+          type="checkbox"
+          bind:checked={llmAllowComputeBorrow}
+          onchange={async () => {
+            if (!llmStatus?.config) return;
+            llmStatus = await saveLlmBridgeSettings({
+              enabled: llmStatus.config.enabled,
+              endpointUrl: llmStatus.config.endpointUrl,
+              model: llmStatus.config.model,
+              providerMode: llmProviderMode,
+              selectedPreset: llmPreset,
+              allowPairedComputeBorrow: llmAllowComputeBorrow
+            }).catch(() => llmStatus);
+          }}
+        />
+        Let paired devices borrow this machine's local assistant over encrypted P2P
+      </label>
     </div>
   {/if}
 
@@ -264,11 +619,17 @@
               {#if c.cefrLevel}
                 <span class="badge ok">{c.cefrLevel}</span>
               {:else if c.inferredLevel}
-                <span class="badge warn" title="Estimated by 3-vote ensemble">
+                <span class="badge warn" title="Estimated by 3-vote ensemble or Tier 3 quote review">
                   ~{c.inferredLevel} ({c.inferredLevelScore}%)
                 </span>
+                {#if c.origin === 'tier3' || c.origin === 'user'}
+                  <span class="origin-tag" class:tier3={c.origin === 'tier3'}>{c.origin}</span>
+                {/if}
               {/if}
             </div>
+            {#if c.levelSignals?.tier3Evidence}
+              <div class="muted tiny quote-line">“{c.levelSignals.tier3Evidence}”</div>
+            {/if}
             {#if c.udcAssignment}
               <div class="muted tiny">
                 UDC {c.udcAssignment.code} · {c.udcAssignment.label}
@@ -352,9 +713,12 @@
                     <span class="jump-course">{o.courseBTitle}:</span> {o.lessonBTitle}
                   </button>
                 </div>
-                {#if (o.reasons || []).length > 0}
+                {#if (o.reasons || []).length > 0 || (o.origin && o.origin !== 'tier1')}
                   <div class="reason-row">
-                    {#each o.reasons.slice(0, 6) as r}
+                    {#if o.origin && o.origin !== 'tier1'}
+                      <span class="origin-tag" class:tier3={o.origin === 'tier3'}>{o.origin}</span>
+                    {/if}
+                    {#each (o.reasons || []).slice(0, 6) as r}
                       <span class="reason-chip" class:concept={r.kind === 'sharedConcept'}>
                         {r.detail}
                       </span>
@@ -368,28 +732,92 @@
       {/if}
     </div>
 
-    <!-- Concept Prerequisite Graph -->
-    {#if (analysis.conceptEdges || []).length > 0}
-      <div class="card">
-        <div class="section-head">
+    <!-- Concept Prerequisite Graph (Human-Owned DIY-MKG Review) -->
+    <div class="card">
+      <div class="section-head wrap">
+        <div>
           <h4>Concept Prerequisite Graph</h4>
           <span class="muted small-text">
-            {(analysis.conceptEdges || []).length} transitively reduced edges seeded from syllabus order
+            {(analysis.conceptEdges || []).length} link(s) — models suggest structure, humans own the graph. Confirm useful links or reject noisy ones so they never return.
           </span>
         </div>
-        <div class="edges-list">
-          {#each analysis.conceptEdges as edge}
-            <div class="edge-row">
-              <div class="edge-pair">
-                <code>{edge.from}</code>
-                <span class="arrow">→</span>
-                <code>{edge.to}</code>
+      </div>
+
+      {#if edgeErr}
+        <p class="error-strip" style="margin:0 0 0.65rem 0;">{edgeErr}</p>
+      {/if}
+
+      <form class="add-edge-form" onsubmit={handleAddEdge}>
+        <input
+          type="text"
+          class="edge-input"
+          bind:value={newEdgeFrom}
+          placeholder="Prerequisite concept (e.g. noun-gender)"
+        />
+        <span class="arrow">→</span>
+        <input
+          type="text"
+          class="edge-input"
+          bind:value={newEdgeTo}
+          placeholder="Unlocks concept (e.g. accusative)"
+        />
+        <input
+          type="text"
+          class="edge-input note"
+          bind:value={newEdgeNote}
+          placeholder="Why / note (optional)"
+        />
+        <button type="submit" class="small" disabled={addingEdge || !newEdgeFrom.trim() || !newEdgeTo.trim()}>
+          {addingEdge ? 'Saving…' : '+ Add Link'}
+        </button>
+      </form>
+
+      {#if (analysis.conceptEdges || []).length === 0}
+        <p class="muted small-text" style="margin-top:0.65rem;">
+          No prerequisite links yet — add one above or run a Tier 3 structure pass to propose links from your courses.
+        </p>
+      {:else}
+        <div class="edges-list" style="margin-top:0.7rem;">
+          {#each analysis.conceptEdges as edge (`${edge.from}=>${edge.to}`)}
+            {@const confirmed = edge.origin === 'user' || edge.origin === 'native'}
+            {@const busy = edgeBusyKey === `${edge.from}=>${edge.to}`}
+            <div class="edge-row" class:confirmed={confirmed}>
+              <div class="edge-top-row">
+                <div class="edge-pair">
+                  <code>{edge.from}</code>
+                  <span class="arrow">→</span>
+                  <code>{edge.to}</code>
+                </div>
+                <div class="edge-actions">
+                  {#if confirmed}
+                    <span class="badge ok">✓ Confirmed · {edge.origin}</span>
+                  {:else}
+                    <span class="origin-tag" class:tier3={edge.origin === 'tier3'}>
+                      Proposed · {edge.origin}
+                    </span>
+                    <button
+                      type="button"
+                      class="small"
+                      disabled={busy}
+                      onclick={() => handleReviewEdge(edge, 'confirm')}
+                    >
+                      ✓ Confirm
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="small secondary"
+                    disabled={busy}
+                    onclick={() => handleReviewEdge(edge, 'reject')}
+                  >
+                    ✕ Reject
+                  </button>
+                </div>
               </div>
               <div class="edge-meta">
                 {#each edge.supportingCourses || [] as cid}
                   <span class="sig-chip">{cid}</span>
                 {/each}
-                <span class="origin-tag">{edge.origin}</span>
               </div>
               {#if edge.evidence}
                 <div class="muted tiny">{edge.evidence}</div>
@@ -397,8 +825,8 @@
             </div>
           {/each}
         </div>
-      </div>
-    {/if}
+      {/if}
+    </div>
 
     <!-- Workbook Page Guides -->
     {#if (analysis.bookMappings || []).length > 0}
@@ -750,5 +1178,55 @@
     font-size: 0.72rem;
     color: var(--cyan);
     font-weight: 700;
+  }
+
+  .origin-tag.tier3 {
+    color: var(--cyan);
+    border-color: rgba(23, 232, 226, 0.45);
+  }
+
+  .quote-line {
+    font-style: italic;
+    opacity: 0.9;
+  }
+
+  .add-edge-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: center;
+  }
+
+  .edge-input {
+    flex: 1 1 160px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.38rem 0.65rem;
+    font-size: 0.84rem;
+  }
+
+  .edge-input.note {
+    flex: 1.2 1 180px;
+  }
+
+  .edge-row.confirmed {
+    border-color: rgba(23, 232, 226, 0.42);
+  }
+
+  .edge-top-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .edge-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    align-items: center;
   }
 </style>

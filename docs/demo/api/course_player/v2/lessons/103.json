@@ -1,0 +1,9 @@
+{
+  "lesson": {
+    "id": 103,
+    "name": "DRM Compliance Boundary Example",
+    "drm_enabled": true,
+    "stream_url": "https://demo.invalid/protected/manifest.mpd",
+    "html_text": "<h2>DRM Non-Bypass Guarantee</h2><p>This sample lesson intentionally declares <code>\"drm_enabled\": true</code> so reviewers can confirm that Anamnesis never bypasses DRM.</p><p>The extension marks the video asset as <code>drm-protected</code> while still saving these study notes cleanly.</p>"
+  }
+}

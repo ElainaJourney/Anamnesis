@@ -257,6 +257,71 @@ func set_expression(expr_name: String, value: float) -> void:
 	_apply_expressions_now()
 
 
+## Drive lip-sync mouth shapes from VRM 1.0 viseme cues (`"sil" | "aa" | "ih" | "ou" | "ee" | "oh"`).
+func apply_viseme(viseme: String, weight: float) -> void:
+	var w: float = clampf(weight, 0.0, 1.0)
+	var v: String = viseme.to_lower()
+	var jaw: float = 0.0
+	var width_mul: float = 1.0
+	var height_mul: float = 0.8
+	var funnel: float = 0.0
+	var pucker: float = 0.0
+	match v:
+		"aa":
+			jaw = 0.92 * w
+			width_mul = 1.08
+			height_mul = lerpf(0.85, 3.8, w)
+		"oh":
+			jaw = 0.65 * w
+			width_mul = lerpf(1.0, 0.68, w)
+			height_mul = lerpf(0.85, 3.0, w)
+			funnel = 0.8 * w
+		"ou":
+			jaw = 0.36 * w
+			width_mul = lerpf(1.0, 0.56, w)
+			height_mul = lerpf(0.85, 2.2, w)
+			pucker = 0.92 * w
+		"ee":
+			jaw = 0.32 * w
+			width_mul = lerpf(1.0, 1.48, w)
+			height_mul = lerpf(0.85, 1.9, w)
+		"ih":
+			jaw = 0.24 * w
+			width_mul = lerpf(1.0, 1.24, w)
+			height_mul = lerpf(0.85, 1.45, w)
+		_:
+			jaw = 0.0
+			width_mul = 1.0
+			height_mul = 0.8
+
+	expressions["jawOpen"] = jaw
+	if _mouth_mesh:
+		_mouth_mesh.scale.x = width_mul
+		_mouth_mesh.scale.y = height_mul
+	if _jaw_pivot:
+		_jaw_pivot.rotation_degrees.x = jaw * 8.0
+
+	if _imported_blendshape_meshes.is_empty():
+		return
+	var vis_weights: Dictionary = {
+		"aa": w if v == "aa" else 0.0,
+		"ih": w if v == "ih" else 0.0,
+		"ou": w if v == "ou" else 0.0,
+		"ee": w if v == "ee" else 0.0,
+		"oh": w if v == "oh" else 0.0,
+		"jawOpen": jaw,
+		"mouthFunnel": funnel,
+		"mouthPucker": pucker,
+	}
+	for mi in _imported_blendshape_meshes:
+		if not is_instance_valid(mi):
+			continue
+		for bs_name in vis_weights.keys():
+			var idx: int = mi.find_blend_shape_by_name(bs_name)
+			if idx != -1:
+				mi.set_blend_shape_value(idx, float(vis_weights[bs_name]))
+
+
 func set_first_person_hidden(hide_head: bool) -> void:
 	first_person_hide_head = hide_head
 	for n in _head_visuals:

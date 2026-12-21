@@ -1,0 +1,15 @@
+{
+  "lesson": {
+    "id": 101,
+    "name": "Video, Captions, PDF & Study Notes",
+    "html_text": "<h2>Personal Learning Archives</h2><p>Anamnesis stores every archived lesson as plain, human-readable files: <code>lesson.md</code>, <code>video.mp4</code>, <code>video.vtt</code>, and attached PDFs.</p><ul><li>Course folders stay read-only under <code>courses/</code>.</li><li>Progress and spaced-repetition reviews live separately in <code>state/events.jsonl</code>.</li><li>Everything remains readable even without the desktop app.</li></ul>",
+    "video_url": "../../../../../media/sample-lesson.mp4",
+    "download_files": [
+      {
+        "name": "field-reference.pdf",
+        "label": "Field Reference Sheet (PDF)",
+        "download_url": "../../../../../media/field-reference.pdf"
+      }
+    ]
+  }
+}

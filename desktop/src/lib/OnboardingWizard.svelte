@@ -13,6 +13,7 @@
    *      strictly guaranteeing Anamnesis never downloads unfamiliar content for seeding.
    */
   import { completeOnboardingSetup, pickAndSetArchiveRoot } from './api.js';
+  import { detectBrowserLanguageIso, VOICE_LANGUAGES } from './languages.js';
 
   let {
     config = null,
@@ -22,10 +23,21 @@
   } = $props();
 
   let selectedBundle = $state('full'); // 'full' | 'essential' | 'barebones'
+  let nativeLanguage = $state('en');
+  let nativeLangInitialized = $state(false);
   let seedBudgetMb = $state(1024); // 1 GB default
   let monthlyDataCap = $state('unlimited'); // 'unlimited' | numeric MB string
   let busy = $state(false);
   let errorMsg = $state('');
+
+  $effect(() => {
+    if (!nativeLangInitialized) {
+      nativeLanguage = (config && config.nativeLanguage) || detectBrowserLanguageIso('en');
+      if (config && config.nativeLanguage) {
+        nativeLangInitialized = true;
+      }
+    }
+  });
 
   const STORAGE_OPTIONS = [
     { mb: 0, label: '0 MB (No watched-cache donation)' },
@@ -63,7 +75,8 @@
       const updated = await completeOnboardingSetup({
         bundle: selectedBundle,
         seedBudgetMb: Number(seedBudgetMb),
-        monthlyDataCapMb: capMb
+        monthlyDataCapMb: capMb,
+        nativeLanguage
       });
       if (updated) onConfigUpdated(updated);
       onCompleted();
@@ -89,15 +102,23 @@
     {/if}
   </div>
 
-  <!-- Step 1: Library Folder -->
+  <!-- Step 1: Library Folder & Native Language -->
   <section class="wizard-step">
-    <div class="step-label">1. Library Folder</div>
+    <div class="step-label">1. Library &amp; Language</div>
     <div class="folder-row">
       <code class="folder-path">{(config && config.archiveRoot) || '~/Downloads/Anamnesis'}</code>
       <button type="button" class="secondary small" onclick={handleChooseFolder} disabled={busy}>
         Choose Different Folder…
       </button>
     </div>
+    <label class="field-col" style="margin-top:0.35rem;">
+      <span class="field-title">Native Language</span>
+      <select class="wizard-select" bind:value={nativeLanguage} disabled={busy}>
+        {#each VOICE_LANGUAGES as lang}
+          <option value={lang.iso}>{lang.label}</option>
+        {/each}
+      </select>
+    </label>
   </section>
 
   <!-- Step 2: Optional Base Bundles -->
@@ -118,6 +139,9 @@
             Includes smart search &amp; PDF/video OCR, <strong>Speech-to-Text (STT) &amp; Text-to-Speech (TTS)</strong>,
             pronunciation feedback, Freenet community backbone, <strong>plus</strong> live dialogue bridging &amp; diagnostic feedback (Tier 3).
           </p>
+          <p class="muted tiny" style="margin-top:0.2rem; opacity:0.85;">
+            Downloads quietly in the background after setup so you can start exploring right away.
+          </p>
         </div>
       </label>
 
@@ -131,6 +155,9 @@
           <p class="muted tiny">
             Includes smart search &amp; PDF/video OCR, <strong>Speech-to-Text (STT) &amp; Text-to-Speech (TTS)</strong>,
             pronunciation feedback, and Freenet community backbone — without the larger Tier 3 dialogue model.
+          </p>
+          <p class="muted tiny" style="margin-top:0.2rem; opacity:0.85;">
+            Downloads quietly in the background after setup so you can start exploring right away.
           </p>
         </div>
       </label>
@@ -157,7 +184,7 @@
       Massive centralized data centers can be <strong>environmentally destructive</strong> — consuming enormous electricity, cooling water, and hardware just to re-stream the same files.
       Anamnesis replaces them with local processing and <strong>your valuable donation of storage space and bandwidth</strong>.
       Because watching a video downloads it once anyway, your Seed Bank simply decides which <strong>already-watched</strong> content to keep on disk to seed (and <strong>never</strong> downloads unfamiliar content onto your device — unless re-seeding something from your own watch history).
-      Active plugins and shelved courses you use also help seed without dipping into your watched-content space donation, while <strong>your monthly bandwidth donation limit always overrides everything</strong> so metered plans are never exceeded.
+      Active voice models, packs, installed plugins, shelved courses, and pinned videos never count toward your watched-content storage cap, and <strong>your monthly bandwidth donation limit applies only to outbound seeding donations</strong> so metered plans are never exceeded.
     </p>
     <div class="seed-fields">
       <label class="field-col">

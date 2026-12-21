@@ -33,6 +33,8 @@
     drag_and_drop: 'drag.place', dropzone: 'drag.place',
     hottext: 'mark.words', mark_the_words: 'mark.words', highlight: 'mark.words',
     speak: 'speak.repeat', pronunciation: 'speak.repeat',
+    intonation: 'speak.prosody', prosody: 'speak.prosody', melody: 'speak.prosody',
+    pitch_curve: 'speak.prosody', 'pitch-curve': 'speak.prosody',
     flashcard: 'card.flashcard',
     sliderinteraction: 'slider',
     drawinginteraction: 'construct',

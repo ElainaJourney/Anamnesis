@@ -13,8 +13,8 @@ native = user  >  tier3 (local LLM)  >  tier2 (embeddings)  >  tier1 (determinis
 | Tier | Producer | Needs a model? | Status today |
 | :--- | :--- | :--- | :--- |
 | `tier1` | deterministic: shared UDC branch, concept tags, term overlap, series tokens, book page text | no | **implemented** (`core/src/analysis.rs`) |
-| `tier2` | embeddings: chunk → vector → nearest neighbours | small multilingual embedding model | proposed |
-| `tier3` | local LLM: read top candidates, propose prerequisites/levels with quotes | local instruct model, opt-in | proposed |
+| `tier2` | embeddings: chunk → vector → nearest neighbours | small multilingual embedding model | **implemented** (`core/src/analysis.rs` + `desktop/src-tauri/src/onnx_embed.rs`) |
+| `tier3` | local LLM: read top candidates, propose prerequisites/levels with quotes | local instruct model, opt-in | **implemented** (`core/src/analysis.rs` + `desktop/src-tauri/src/llm_bridge.rs`) |
 | `user` | a hand edit by the learner | — | always allowed |
 | `native` | the course's own hand-authored value, shipped with an Anamnesis-native course (`sourcePlatform: "anamnesis"` or `"native"`) | — | same top band as `user`; mechanism ready, no native course in the PortableSSD archive |
 
@@ -42,7 +42,7 @@ table) and **`merge_series`** (applies it to `series[]`). Do not re-implement th
 
 Every generated record has an `origin` field:
 
-- `series[]` and `conceptEdges[]` — record types with an `origin_rank`-gated merge step
+- `series[]`, `conceptEdges[]`, `lessonSituations[]`, and `lessonConceptLabels[]` — record types with an `origin_rank`-gated merge step
 - `courses[]`, `courseOverlaps[]`, `lessonOverlaps[]`, `bookMappings[]`
 - `lessonKeywords[]`, `lessonBookPages[]`, `topicIndex[]`, `candidatePairs[]`, `termDf`
 
@@ -89,6 +89,12 @@ is hand-authored course content). `user_edit_needs_warning("native")` is the che
 `candidatePairs[]` (top-5 lexical neighbour shortlist) in `state/library-analysis.json`.
 Details in [`docs/LOCAL_ANALYSIS.md`](./LOCAL_ANALYSIS.md) §"Tier 2 handoff".
 
+- `state/rejected-concept-edges.json` — normalized `(from, to)` pairs rejected by the learner; machine tiers (`tier1`–`tier3`) skip these during merge so noisy proposals never return.
+- `state/tier3-suppressed-overlaps.json` — lesson pairs marked `"unrelated"` by Tier 3 (or higher) with quoted evidence; prevents lower-rank Tier 1 / Tier 2 refreshes from resurrecting suppressed noise.
+- `tier3_structuring_applies_edges_overlaps_levels_and_suppressions_without_overwriting_user_or_native`
+- `diy_mkg_confirm_reject_and_add_concept_edge_persists_and_guards_native`
+- `lesson_concept_labels_honor_origin_precedence_and_warn_on_native`
+- `tier2_and_tier3_polish_concept_territory_labels_without_hallucinating_containers`
 - `docs/LOCAL_ANALYSIS.md` — design note: what each tier does and the Tier 1 outputs.
 - `core/src/analysis.rs` — implementation; its module header repeats this warning.
 - `CURRENT_ARCHITECTURE.md` — component map / shared data artifacts.

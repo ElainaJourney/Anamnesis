@@ -1,143 +1,319 @@
 <script>
   /**
-   * PracticeView.svelte — Character-Led FSRS Spaced-Repetition Flashcards.
+   * PracticeView.svelte — Calm Expedition Hub, Branch Explorer & Anki Deck Studio.
    *
-   * Phase 1 UX features:
-   *   - Unified deck pool: pulls from BOTH archived course quizzes AND custom/
-   *     Anki-imported `.deck.json` files (`<archiveRoot>/decks/`)
-   *   - Course/Deck filter dropdown, "Due Only" toggle, and Due / New / Mastered stats
-   *   - Fast keyboard review shortcuts (Space/Enter = Reveal, 1–4 = Again/Hard/Good/Easy)
-   *   - One-click GUI Anki CSV/TXT deck importer + inline "+ Add Card" creator
-   *   - Human-authored *Loci* companion selector & live reactions
+   * Consolidates practice around 3 clear modes:
+   *   1. `Expedition` (default): Duolingo-style 10-step sessions driven by Anki `.apkg`/`.csv`
+   *      decks (anchored by your active course lessons) + base course gap fills, with a
+   *      Branch Explorer grid to pick what excites you.
+   *   2. `Conversations`: Character-led dialogue beats & Pronunciation Trainer (under Languages).
+   *   3. `Decks & Coach`: Native `.apkg`/`.csv` importer, Downloads auto-discovery, Open Catalog
+   *      suggestions + opt-in auto-import toggle, "+ New Card", and Smart Coach.
    */
   import { onMount } from 'svelte';
   import {
     addCustomFlashcard,
-    listPracticeCards,
+    buildPracticeExpedition,
+    getCartographyAtlasBranches,
+    getDeckDiscoverySnapshot,
+    getSmartCoachSnapshot,
+    importLocalDeckPath,
+    installOpenCatalogDeck,
+    installOpenCommonsDeck,
     pickAndImportDeckFile,
-    recordEvent
+    searchOpenAnkiCommons,
+    updateUserPreferences
   } from './api.js';
+  import ArcadeMinigames from './ArcadeMinigames.svelte';
   import DialogueBeatSandbox from './DialogueBeatSandbox.svelte';
+  import ExpeditionPlayer from './ExpeditionPlayer.svelte';
+  import ProsodyLabView from './ProsodyLabView.svelte';
+  import SmartCoachView from './SmartCoachView.svelte';
 
-  let { lociWorld = { characters: [], storyBeats: [] }, onStreakUpdated = () => {} } = $props();
+  let {
+    lociWorld = { characters: [], storyBeats: [] },
+    nativeLanguage = 'en',
+    practiceVoiceStyle = '',
+    practiceVoiceSource = '',
+    practiceOverrideInstructor = false,
+    autoImportOpenDecks = false,
+    pendingExpedition = null,
+    onClearPendingExpedition = () => {},
+    pendingArcade = null,
+    onClearPendingArcade = () => {},
+    pendingConversation = null,
+    onClearPendingConversation = () => {},
+    onAddSubject = null,
+    onConfigUpdated = () => {},
+    onStreakUpdated = () => {},
+    onJumpToLesson = null
+  } = $props();
 
-  let practiceMode = $state('flashcards'); // 'flashcards' | 'beats'
-  let allCards = $state([]);
-  let selectedDeckFilter = $state('all');
-  let dueOnly = $state(false);
-  let selectedCharIdx = $state(0);
-  let currentIndex = $state(0);
-  let revealed = $state(false);
-  let lastReaction = $state('');
+  let practiceMode = $state('expedition'); // 'expedition' | 'arcade' | 'beats' | 'melody' | 'decks'
+  let subjectWing = $state(''); // '' = All Charted, or UDC wing digit
+  let activeSession = $state(null);
+  let arcadeScope = $state(null);
+  let initialScenarioId = $state('');
+  let launching = $state(false);
   let statusNotice = $state('');
+  let selectedCharIdx = $state(0);
 
-  // Inline "+ Add Card" form state
+  let atlasData = $state({ branches: [], totalChartedNodes: 0, recommendedDecks: [] });
+  let discovery = $state({
+    installedDecks: [],
+    recommendedCatalog: [],
+    relevantCatalog: [],
+    extendedSubjectCatalog: [],
+    activeSubjects: [],
+    exploreSuggestions: [],
+    allCatalog: [],
+    localDownloadsApkg: []
+  });
+  let coachSnapshot = $state(null);
+  let busyDeckId = $state('');
+
+  // "See More for Your Subject" inline explorer state
+  let showMoreForSubject = $state(false);
+  let selectedSubjectUdc = $state('');
+  let moreTab = $state('extended'); // 'extended' | 'commons'
+  let moreQuery = $state('');
+  let moreCommonsHits = $state([]);
+  let moreCommonsLoading = $state(false);
+  let moreCommonsError = $state('');
+  let moreCommonsSeq = 0;
+
+  const activeSubjectsList = $derived(discovery.activeSubjects || []);
+  const activeExplorerSubject = $derived(
+    activeSubjectsList.find((s) => s.udcCode === selectedSubjectUdc) || activeSubjectsList[0] || null
+  );
+  const filteredExtendedCatalog = $derived.by(() => {
+    const ext = discovery.extendedSubjectCatalog || [];
+    if (!activeExplorerSubject) return ext;
+    const targetPrefix = activeExplorerSubject.udcCode.startsWith('811.')
+      ? activeExplorerSubject.udcCode
+      : activeExplorerSubject.udcCode.split('.')[0];
+    return ext.filter((d) => {
+      const code = String(d.udcCode || '');
+      if (activeExplorerSubject.udcCode.startsWith('811.')) {
+        return code.startsWith(targetPrefix) || targetPrefix.startsWith(code);
+      }
+      return code.startsWith(targetPrefix);
+    });
+  });
+
+  // Inline "+ New Card" form
   let showAddForm = $state(false);
   let newDeckTitle = $state('My Study Deck');
   let newFront = $state('');
   let newBack = $state('');
   let newNotes = $state('');
 
+  const SUBJECT_PILLS = [
+    { id: '', label: '🧭 All Charted' },
+    { id: '8', label: '🗣️ Languages' },
+    { id: '0', label: '🧊 Computing & 3D' },
+    { id: '7', label: '🎬 Arts & Film' },
+    { id: '5', label: '🔬 Science' },
+    { id: '6', label: '🛠️ Tech & Health' },
+    { id: '9', label: '🏛️ History & Geo' },
+    { id: '2', label: '🪷 Religions' }
+  ];
+
   const characters = $derived(
     lociWorld.characters && lociWorld.characters.length > 0
       ? lociWorld.characters
-      : [
-          {
-            name: 'Marta',
-            role: 'Bakery Owner',
-            greeting: 'Morgen! Ready to practice a few questions?'
-          }
-        ]
+      : [{ name: 'Marta', role: 'Bakery Owner', greeting: 'Ready to explore a trail?' }]
   );
   const companion = $derived(characters[selectedCharIdx] || characters[0]);
 
-  // Distinct courses/decks available in the filter dropdown
-  const deckOptions = $derived.by(() => {
-    const map = new Map();
-    for (const c of allCards) {
-      if (!map.has(c.courseId)) {
-        map.set(c.courseId, {
-          id: c.courseId,
-          title: c.courseTitle,
-          sourceType: c.sourceType
-        });
-      }
-    }
-    return Array.from(map.values());
-  });
+  const wingForBeats = $derived(
+    subjectWing === '8' ? 'languages' : subjectWing === '0' ? 'computing' : subjectWing === '7' ? 'arts' : 'all'
+  );
 
-  // Active filtered card list
-  const cards = $derived.by(() => {
-    return allCards.filter((c) => {
-      if (selectedDeckFilter !== 'all' && c.courseId !== selectedDeckFilter) return false;
-      if (dueOnly && !c.isDue) return false;
-      return true;
-    });
-  });
+  const visibleBranches = $derived((atlasData.branches || []).slice(0, 9));
 
-  // Reset cursor safely when filter changes
-  $effect(() => {
-    selectedDeckFilter;
-    dueOnly;
-    if (currentIndex >= cards.length) {
-      currentIndex = 0;
-      revealed = false;
-    }
-  });
+  let branchFetchSeq = 0;
 
-  const activeCard = $derived(cards[currentIndex] || null);
-  const dueCount = $derived(allCards.filter((c) => c.isDue).length);
-  const newCount = $derived(allCards.filter((c) => (c.reps || 0) === 0).length);
-  const masteredCount = $derived(allCards.filter((c) => (c.stabilityDays || 0) >= 14).length);
-
-  async function loadCards() {
-    allCards = (await listPracticeCards()) || [];
-    currentIndex = 0;
-    revealed = false;
+  async function refreshBranches() {
+    const seq = ++branchFetchSeq;
+    const br = await getCartographyAtlasBranches(subjectWing || null).catch(() => null);
+    if (br && seq === branchFetchSeq) atlasData = br;
   }
 
-  async function submitRating(rating, label) {
-    if (!activeCard) return;
-    const outcome = rating >= 3 ? 'pass' : 'fail';
-    const updatedStreak = await recordEvent({
-      id: '',
-      timestamp: '',
-      client: 'anamnesis-desktop',
-      verb: 'reviewed',
-      modality: 'reading',
-      target: {
-        courseId: activeCard.courseId,
-        lessonId: activeCard.lessonId,
-        itemId: activeCard.cardKey,
-        platform: 'anamnesis-fsrs',
-        title: activeCard.question
-      },
-      evaluations: [
-        {
-          concept: activeCard.cardKey,
-          outcome,
-          fsrsRating: rating
-        }
-      ],
-      result: {
-        score: outcome === 'pass' ? 1.0 : 0.0,
-        durationSec: 15,
-        graded: true
-      }
-    });
+  async function refreshDiscovery() {
+    const disc = await getDeckDiscoverySnapshot().catch(() => null);
+    if (disc) discovery = disc;
+  }
 
-    if (updatedStreak) onStreakUpdated(updatedStreak);
-    lastReaction =
-      outcome === 'pass'
-        ? `${companion.name}: "Stark! Marked '${label}' — scheduled your next review."`
-        : `${companion.name}: "Kein Problem! We'll bring that one back soon."`;
+  async function refreshHub() {
+    await Promise.all([refreshBranches(), refreshDiscovery()]);
+  }
 
-    revealed = false;
-    if (currentIndex < cards.length - 1) {
-      currentIndex++;
-    } else {
-      await loadCards();
+  $effect(() => {
+    subjectWing;
+    refreshBranches();
+  });
+
+  // Launch an Expedition immediately if requested from the 2D Cartography Atlas!
+  $effect(() => {
+    if (pendingExpedition) {
+      const opts = pendingExpedition;
+      onClearPendingExpedition();
+      launchExpedition(opts);
     }
+  });
+
+  // Launch an Arcade minigame immediately if requested from Concept Map or Onboarding!
+  $effect(() => {
+    if (pendingArcade) {
+      const opts = pendingArcade;
+      onClearPendingArcade();
+      activeSession = null;
+      arcadeScope = opts;
+      practiceMode = 'arcade';
+    }
+  });
+
+  // Open Conversations pre-selected to a lesson scenario when launched from a lesson header.
+  $effect(() => {
+    if (pendingConversation) {
+      const opts = pendingConversation;
+      onClearPendingConversation();
+      activeSession = null;
+      initialScenarioId = opts.scenarioId || '';
+      if (opts.udcWing === '8' || opts.subjectWing === 'languages') {
+        subjectWing = '8';
+      }
+      practiceMode = 'beats';
+    }
+  });
+
+  async function launchExpedition(opts = {}) {
+    launching = true;
+    statusNotice = '';
+    try {
+      const session = await buildPracticeExpedition({
+        udcWing: opts.udcWing ?? (subjectWing || null),
+        courseId: opts.courseId || null,
+        branchId: opts.branchId || null,
+        deckId: opts.deckId || null,
+        maxSteps: 10
+      });
+      if (!session || !session.steps || session.steps.length === 0) {
+        statusNotice = 'No cards or quizzes ready on this branch yet — import an Anki .apkg deck below or archive a lesson!';
+      } else {
+        practiceMode = 'expedition';
+        activeSession = session;
+      }
+    } catch (err) {
+      statusNotice = `Could not start expedition: ${err}`;
+    } finally {
+      launching = false;
+    }
+  }
+
+  async function handleImportDialog() {
+    statusNotice = '';
+    try {
+      const res = await pickAndImportDeckFile();
+      if (!res) return;
+      statusNotice = `Imported ${res.importedCount} card(s) into "${res.deckTitle}" (${res.totalCardsInDeck} total)!`;
+      await refreshHub();
+    } catch (err) {
+      statusNotice = `Import failed: ${err}`;
+    }
+  }
+
+  async function handleImportLocal(path) {
+    busyDeckId = path;
+    statusNotice = '';
+    try {
+      const res = await importLocalDeckPath(path);
+      if (res) statusNotice = `Imported ${res.importedCount} card(s) into "${res.deckTitle}"!`;
+      await refreshHub();
+    } catch (err) {
+      statusNotice = `Import failed: ${err}`;
+    } finally {
+      busyDeckId = '';
+    }
+  }
+
+  async function handleInstallCatalog(deckId) {
+    busyDeckId = deckId;
+    statusNotice = '';
+    try {
+      const res = await installOpenCatalogDeck(deckId);
+      if (res) statusNotice = `Added ${res.importedCount} card(s) from "${res.deckTitle}"!`;
+      await refreshHub();
+    } catch (err) {
+      statusNotice = String(err);
+    } finally {
+      busyDeckId = '';
+    }
+  }
+
+  async function runSubjectCommonsSearch(explicitQuery = null, subj = null) {
+    const target = subj || activeExplorerSubject;
+    if (!target) return;
+    const seq = ++moreCommonsSeq;
+    moreCommonsLoading = true;
+    moreCommonsError = '';
+    try {
+      const q = explicitQuery !== null ? explicitQuery : moreQuery;
+      const hits = await searchOpenAnkiCommons({
+        query: q.trim(),
+        udcCode: target.udcCode,
+        udcLabel: target.label
+      });
+      if (seq !== moreCommonsSeq) return;
+      moreCommonsHits = Array.isArray(hits) ? hits : [];
+    } catch (err) {
+      if (seq !== moreCommonsSeq) return;
+      moreCommonsHits = [];
+      moreCommonsError = String(err || 'Open Anki Commons search is unavailable offline right now.');
+    } finally {
+      if (seq === moreCommonsSeq) moreCommonsLoading = false;
+    }
+  }
+
+  function openMoreForSubject(subjUdc = null) {
+    if (subjUdc) selectedSubjectUdc = subjUdc;
+    else if (!selectedSubjectUdc && activeSubjectsList[0]) selectedSubjectUdc = activeSubjectsList[0].udcCode;
+    showMoreForSubject = true;
+    moreTab = filteredExtendedCatalog.length > 0 ? 'extended' : 'commons';
+    if (moreCommonsHits.length === 0) {
+      runSubjectCommonsSearch('', activeExplorerSubject);
+    }
+  }
+
+  async function handleInstallCommonsHit(hit) {
+    busyDeckId = hit.id;
+    statusNotice = '';
+    try {
+      const targetUdc = activeExplorerSubject ? activeExplorerSubject.udcCode : (hit.udcCode || null);
+      const res = await installOpenCommonsDeck({
+        repoFullName: hit.repoFullName,
+        title: hit.title,
+        udcCode: targetUdc,
+        license: hit.license
+      });
+      if (res) {
+        statusNotice = `Added ${res.importedCount} card(s) from "${res.deckTitle}"!`;
+        moreCommonsHits = moreCommonsHits.map((h) =>
+          h.id === hit.id ? { ...h, installed: true, cachedInP2p: true } : h
+        );
+        await refreshHub();
+      }
+    } catch (err) {
+      statusNotice = String(err);
+    } finally {
+      busyDeckId = '';
+    }
+  }
+
+  async function handleToggleAutoDecks(e) {
+    const updated = await updateUserPreferences({ autoImportOpenDecks: e.currentTarget.checked }).catch(() => null);
+    if (updated) onConfigUpdated(updated);
   }
 
   async function handleAddCard(event) {
@@ -150,467 +326,566 @@
         newBack.trim(),
         newNotes.trim()
       );
-      statusNotice = `Added card to "${newDeckTitle.trim() || 'My Study Deck'}" (${count} total cards).`;
+      statusNotice = `Saved card to "${newDeckTitle.trim() || 'My Study Deck'}" (${count} total).`;
       newFront = '';
       newBack = '';
       newNotes = '';
       showAddForm = false;
-      await loadCards();
+      await refreshHub();
     } catch (err) {
       statusNotice = `Could not save card: ${err}`;
     }
   }
 
-  async function handleImportDeck() {
-    statusNotice = '';
-    try {
-      const res = await pickAndImportDeckFile();
-      if (!res) return;
-      statusNotice = `Imported ${res.importedCount} new card(s) into "${res.deckTitle}" (${res.totalCardsInDeck} total)!`;
-      await loadCards();
-      selectedDeckFilter = `deck:${res.deckId}`;
-    } catch (err) {
-      statusNotice = `Import failed: ${err}`;
-    }
-  }
-
-  /** Keyboard shortcuts: Space/Enter reveals; 1-4 rates card when revealed. */
-  function handleKeydown(event) {
-    if (practiceMode !== 'flashcards' || showAddForm || !activeCard) return;
-    const tag = (event.target && event.target.tagName) || '';
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-
-    if (!revealed && (event.code === 'Space' || event.code === 'Enter')) {
-      event.preventDefault();
-      revealed = true;
-    } else if (revealed) {
-      if (event.key === '1') submitRating(1, 'Again');
-      else if (event.key === '2') submitRating(2, 'Hard');
-      else if (event.key === '3') submitRating(3, 'Good');
-      else if (event.key === '4') submitRating(4, 'Easy');
-    }
-  }
-
-  onMount(loadCards);
+  onMount(() => {
+    refreshDiscovery();
+    getSmartCoachSnapshot(false)
+      .then((snap) => { if (snap) coachSnapshot = snap; })
+      .catch(() => {});
+  });
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<div class="practice-wrap" class:wide={practiceMode === 'arcade'}>
+  {#if activeSession}
+    <ExpeditionPlayer
+      session={activeSession}
+      {companion}
+      {practiceVoiceStyle}
+      onExit={() => {
+        activeSession = null;
+        refreshHub();
+      }}
+      onStartAnother={() => launchExpedition({ udcWing: activeSession?.udcWing || null })}
+      {onStreakUpdated}
+    />
+  {:else}
+    <!-- Calm 3-Mode Studio Bar -->
+    <div class="practice-unified-bar">
+      <div class="practice-mode-bar">
+        <button
+          type="button"
+          class={practiceMode === 'expedition' ? 'small' : 'secondary small'}
+          onclick={() => (practiceMode = 'expedition')}
+        >
+          ⚡ Expedition
+        </button>
+        <button
+          type="button"
+          class={practiceMode === 'arcade' ? 'small' : 'secondary small'}
+          onclick={() => {
+            arcadeScope = { udcWing: subjectWing || null };
+            practiceMode = 'arcade';
+          }}
+        >
+          🕹️ Arcade
+        </button>
+        <button
+          type="button"
+          class={practiceMode === 'beats' ? 'small' : 'secondary small'}
+          onclick={() => (practiceMode = 'beats')}
+        >
+          💬 Conversations
+        </button>
+        <button
+          type="button"
+          class={practiceMode === 'decks' ? 'small' : 'secondary small'}
+          onclick={() => (practiceMode = 'decks')}
+        >
+          🗂 Decks &amp; Coach
+        </button>
+      </div>
 
-<div class="practice-wrap">
-  <!-- Loci Companion Header -->
-  <div class="card character-banner">
-    <div class="avatar">{companion.name.slice(0, 1)}</div>
-    <div class="char-copy">
-      <div class="char-name">
-        <strong>{companion.name}</strong>
-        <span class="badge">{companion.role || 'Loci Companion'}</span>
-        {#if companion.cefrLevel}
-          <span class="badge ok">{companion.cefrLevel}</span>
+      <div class="companion-pill">
+        <div class="avatar-sm">{companion.name.slice(0, 1)}</div>
+        {#if characters.length > 1}
+          <select class="char-select" aria-label="Choose Loci Companion" bind:value={selectedCharIdx}>
+            {#each characters as ch, i}
+              <option value={i}>{ch.name}</option>
+            {/each}
+          </select>
+        {:else}
+          <strong style="font-size:0.84rem;">{companion.name}</strong>
         {/if}
       </div>
-      <div class="muted">
-        "{lastReaction || companion.greeting || 'Let us review your cards together.'}"
-      </div>
     </div>
-    {#if characters.length > 1}
-      <select
-        class="char-select"
-        aria-label="Choose Loci Companion"
-        bind:value={selectedCharIdx}
-      >
-        {#each characters as ch, i}
-          <option value={i}>{ch.name}</option>
+
+    <!-- Subject Filter Pills (Pronunciation nested strictly under Languages) -->
+    <div class="subject-row">
+      <div class="wing-pills">
+        {#each SUBJECT_PILLS as pill (pill.id)}
+          <button
+            type="button"
+            class={subjectWing === pill.id ? 'wing-pill active' : 'wing-pill'}
+            onclick={() => {
+              subjectWing = pill.id;
+              if (pill.id !== '8' && practiceMode === 'melody') practiceMode = 'expedition';
+            }}
+          >
+            {pill.label}
+          </button>
         {/each}
-      </select>
+      </div>
+      {#if subjectWing === '8'}
+        <button
+          type="button"
+          class={practiceMode === 'melody' ? 'small' : 'secondary small'}
+          onclick={() => (practiceMode = practiceMode === 'melody' ? 'expedition' : 'melody')}
+        >
+          🎙 Pronunciation Trainer
+        </button>
+      {/if}
+      {#if onAddSubject}
+        <button type="button" class="small" onclick={onAddSubject}>
+          + Add Subject
+        </button>
+      {/if}
+    </div>
+
+    {#if statusNotice}
+      <div class="card notice-banner">{statusNotice}</div>
     {/if}
-  </div>
 
-  <!-- Mode Toggle (Flashcards default | Dialogue Beats sandbox) -->
-  <div class="practice-mode-bar">
-    <button
-      type="button"
-      class={practiceMode === 'flashcards' ? 'small' : 'secondary small'}
-      onclick={() => (practiceMode = 'flashcards')}
-    >
-      🗂 Flashcards
-    </button>
-    <button
-      type="button"
-      class={practiceMode === 'beats' ? 'small' : 'secondary small'}
-      onclick={() => (practiceMode = 'beats')}
-    >
-      💬 Dialogue Beats
-    </button>
-  </div>
-
-  {#if practiceMode === 'beats'}
-    <DialogueBeatSandbox {lociWorld} {onStreakUpdated} />
-  {:else}
-  <!-- FSRS Summary Stats + Deck Controls -->
-  <div class="card controls-bar">
-    <div class="fsrs-pills">
-      <span class="pill due"><strong>{dueCount}</strong> Due</span>
-      <span class="pill"><strong>{newCount}</strong> New</span>
-      <span class="pill ok"><strong>{masteredCount}</strong> Mastered</span>
-      <span class="pill"><strong>{allCards.length}</strong> Total</span>
-    </div>
-
-    <div class="deck-actions">
-      <select class="deck-select" aria-label="Filter by course or deck" bind:value={selectedDeckFilter}>
-        <option value="all">All Courses &amp; Decks ({allCards.length})</option>
-        {#each deckOptions as d}
-          <option value={d.id}>
-            {d.sourceType === 'deck' ? '🗂 ' : '📚 '}{d.title}
-          </option>
-        {/each}
-      </select>
-
-      <label class="due-toggle">
-        <input type="checkbox" bind:checked={dueOnly} />
-        <span>Due only</span>
-      </label>
-
-      <button type="button" class="secondary small" onclick={() => (showAddForm = !showAddForm)}>
-        {showAddForm ? 'Close' : '+ New Card'}
-      </button>
-      <button type="button" class="secondary small" onclick={handleImportDeck}>
-        Import Anki CSV/TXT…
-      </button>
-    </div>
-  </div>
-
-  {#if statusNotice}
-    <div class="card notice-ok">{statusNotice}</div>
-  {/if}
-
-  <!-- Inline "+ New Card" Form -->
-  {#if showAddForm}
-    <form class="card add-form" onsubmit={handleAddCard}>
-      <h3>Create Flashcard</h3>
-      <label>
-        <span class="field-label">Deck Name</span>
-        <input type="text" bind:value={newDeckTitle} placeholder="e.g. German Vocabulary" required />
-      </label>
-      <label>
-        <span class="field-label">Front (Prompt / Question)</span>
-        <textarea rows="2" bind:value={newFront} placeholder="e.g. das Brot" required></textarea>
-      </label>
-      <label>
-        <span class="field-label">Back (Answer)</span>
-        <textarea rows="2" bind:value={newBack} placeholder="e.g. the bread (neuter)" required></textarea>
-      </label>
-      <label>
-        <span class="field-label">Notes (Optional)</span>
-        <input type="text" bind:value={newNotes} placeholder="e.g. Marta sells fresh Brötchen!" />
-      </label>
-      <div class="form-btns">
-        <button type="submit">Save Flashcard</button>
-        <button type="button" class="secondary" onclick={() => (showAddForm = false)}>Cancel</button>
-      </div>
-    </form>
-  {/if}
-
-  <!-- Active Flashcard Stage -->
-  {#if !activeCard}
-    <div class="card">
-      {#if dueOnly && allCards.length > 0}
-        <h3>All caught up for now! 🎉</h3>
-        <p class="muted">
-          You have no due cards in this filter. Uncheck <strong>Due only</strong> to practice ahead,
-          or import another Anki deck.
-        </p>
-        <button class="secondary small" onclick={() => (dueOnly = false)}>Show All Cards</button>
-      {:else}
-        <h3>No flashcards ready yet</h3>
-        <p class="muted">
-          Archive a graded course quiz with the Firefox extension, click <strong>+ New Card</strong>,
-          or use <strong>Import Anki CSV/TXT…</strong> to load your existing decks!
-        </p>
-        <button class="secondary small" onclick={loadCards}>Scan Archive for Cards</button>
-      {/if}
-    </div>
-  {:else}
-    <div class="card flashcard">
-      <div class="card-meta-row">
-        <span class="badge">
-          {activeCard.sourceType === 'deck' ? '🗂 ' : '📚 '}{activeCard.courseTitle}
-        </span>
-        <span class="muted">
-          Card {currentIndex + 1} of {cards.length}
-          {#if activeCard.stabilityDays > 0}
-            · Stability {activeCard.stabilityDays.toFixed(1)}d
-          {:else}
-            · New
-          {/if}
-        </span>
-      </div>
-
-      <h2 class="prompt">{activeCard.question}</h2>
-
-      {#if !revealed}
-        <div class="reveal-row">
-          <button data-gp-reveal="true" onclick={() => (revealed = true)}>Reveal Answer</button>
-          <span class="muted shortcut-hint">Press Space</span>
+    {#if practiceMode === 'arcade'}
+      <ArcadeMinigames
+        initialScope={arcadeScope}
+        {practiceVoiceStyle}
+        {onStreakUpdated}
+        onExit={() => (practiceMode = 'expedition')}
+      />
+    {:else if practiceMode === 'beats'}
+      <DialogueBeatSandbox
+        {lociWorld}
+        {nativeLanguage}
+        {onStreakUpdated}
+        {onJumpToLesson}
+        {initialScenarioId}
+        subjectFilter={wingForBeats}
+      />
+    {:else if practiceMode === 'melody' && subjectWing === '8'}
+      <ProsodyLabView
+        characters={lociWorld?.characters || []}
+        {nativeLanguage}
+        {practiceVoiceStyle}
+        {practiceVoiceSource}
+        {practiceOverrideInstructor}
+        {onConfigUpdated}
+        {onStreakUpdated}
+        {onJumpToLesson}
+      />
+    {:else if practiceMode === 'decks'}
+      <!-- Full Anki .apkg / .csv Importer, Auto-Fetch Toggle & Open Catalog -->
+      <section class="card deck-mgr">
+        <div class="mgr-head">
+          <div>
+            <h3>Anki Decks &amp; Smart Discovery</h3>
+            <p class="muted" style="margin:0.2rem 0 0;">
+              Drop in native <code>.apkg</code> / <code>.colpkg</code> packages (with audio, images, clozes &amp; subdecks) or <code>.csv</code>/<code>.txt</code> exports.
+            </p>
+          </div>
+          <div class="mgr-actions">
+            {#if onAddSubject}
+              <button type="button" class="small" onclick={onAddSubject}>+ Add Subject</button>
+            {/if}
+            <button type="button" class="secondary small" onclick={handleImportDialog}>Import .apkg / deck.json…</button>
+            <button type="button" class="secondary small" onclick={() => (showAddForm = !showAddForm)}>
+              {showAddForm ? 'Close' : '+ New Card'}
+            </button>
+          </div>
         </div>
-      {:else}
-        <div class="answer-box">
-          <div class="answer-label">Answer</div>
-          <div class="answer-value">{activeCard.answer}</div>
-          {#if activeCard.feedback}
-            <div class="muted feedback-note">
-              <strong>Notes:</strong> {activeCard.feedback}
+
+        <label class="auto-deck-toggle">
+          <input type="checkbox" checked={autoImportOpenDecks} onchange={handleToggleAutoDecks} />
+          <span>Automatically suggest &amp; fetch open-licensed decks for new courses</span>
+        </label>
+
+        {#if showAddForm}
+          <form class="add-form" onsubmit={handleAddCard}>
+            <input type="text" bind:value={newDeckTitle} placeholder="Deck name" required />
+            <textarea rows="2" bind:value={newFront} placeholder="Front (prompt)" required></textarea>
+            <textarea rows="2" bind:value={newBack} placeholder="Back (answer)" required></textarea>
+            <input type="text" bind:value={newNotes} placeholder="Notes (optional)" />
+            <div style="display:flex;gap:0.5rem;">
+              <button type="submit" class="small">Save Card</button>
+              <button type="button" class="secondary small" onclick={() => (showAddForm = false)}>Cancel</button>
             </div>
-          {/if}
-        </div>
+          </form>
+        {/if}
 
-        <div class="rating-row">
-          <button class="secondary rate-again" data-gp-rate="1" onclick={() => submitRating(1, 'Again')}>1 · Again</button>
-          <button class="secondary rate-hard" data-gp-rate="2" onclick={() => submitRating(2, 'Hard')}>2 · Hard</button>
-          <button class="rate-good" data-gp-rate="3" onclick={() => submitRating(3, 'Good')}>3 · Good</button>
-          <button class="secondary rate-easy" data-gp-rate="4" onclick={() => submitRating(4, 'Easy')}>4 · Easy</button>
+        {#if discovery.localDownloadsApkg && discovery.localDownloadsApkg.some((d) => !d.alreadyImported)}
+          <div class="sub-section">
+            <div class="sub-title">Found in Downloads (1-Click Import)</div>
+            <div class="deck-grid">
+              {#each discovery.localDownloadsApkg.filter((d) => !d.alreadyImported) as local (local.filePath)}
+                <div class="deck-card">
+                  <strong>{local.suggestedTitle}</strong>
+                  <div class="muted tiny">{local.fileName} · {(local.sizeBytes / (1024 * 1024)).toFixed(1)} MB</div>
+                  <button
+                    type="button"
+                    class="small"
+                    disabled={busyDeckId === local.filePath}
+                    onclick={() => handleImportLocal(local.filePath)}
+                  >
+                    {busyDeckId === local.filePath ? 'Importing…' : 'Import Now'}
+                  </button>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        {#if discovery.installedDecks && discovery.installedDecks.length > 0}
+          <div class="sub-section">
+            <div class="sub-title">Installed Decks ({discovery.installedDecks.length})</div>
+            <div class="deck-grid">
+              {#each discovery.installedDecks as d (d.id)}
+                <div class="deck-card">
+                  <strong>{d.title}</strong>
+                  <div class="muted tiny">
+                    {d.cardCount} cards · UDC {d.udcCode}
+                    {#if d.audioCards > 0} · 🔊 {d.audioCards}{/if}
+                    {#if d.imageCards > 0} · 🖼 {d.imageCards}{/if}
+                  </div>
+                  <button
+                    type="button"
+                    class="secondary small"
+                    onclick={() => launchExpedition({ deckId: d.id, udcWing: String(d.udcCode || '').slice(0, 1) })}
+                  >
+                    ⚡ Practice Deck
+                  </button>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        {#if (discovery.relevantCatalog && discovery.relevantCatalog.length > 0) || activeSubjectsList.length > 0}
+          <div class="sub-section">
+            <div class="sub-title">Relevant Decks for Your Current Subjects</div>
+            <div class="deck-grid">
+              {#each discovery.relevantCatalog || [] as cat (cat.id)}
+                <div class="deck-card">
+                  <strong>{cat.title}</strong>
+                  <div class="muted tiny">
+                    {cat.estimatedCards} cards · {cat.license} · UDC {cat.udcCode}
+                    {#if cat.level} · {cat.level}{/if}
+                  </div>
+                  {#if cat.relevanceReason}
+                    <div class="badge ok" style="align-self:flex-start;">{cat.relevanceReason}</div>
+                  {:else if cat.matchedCourseTitles && cat.matchedCourseTitles.length > 0}
+                    <div class="badge ok" style="align-self:flex-start;">Matches {cat.matchedCourseTitles[0]}</div>
+                  {/if}
+                  <button
+                    type="button"
+                    class={cat.installed ? 'secondary small' : 'small'}
+                    disabled={cat.installed || busyDeckId === cat.id}
+                    onclick={() => handleInstallCatalog(cat.id)}
+                  >
+                    {cat.installed ? 'Installed' : busyDeckId === cat.id ? 'Fetching…' : 'Add Deck'}
+                  </button>
+                </div>
+              {/each}
+
+              {#if activeSubjectsList.length > 0}
+                <button
+                  type="button"
+                  class="deck-card see-more-card"
+                  onclick={() => {
+                    if (showMoreForSubject) showMoreForSubject = false;
+                    else openMoreForSubject();
+                  }}
+                >
+                  <strong>{showMoreForSubject ? 'Hide Extra Subject Decks' : 'See Others for Your Subject →'}</strong>
+                  <div class="muted tiny">
+                    {activeExplorerSubject ? `More ${activeExplorerSubject.label} decks` : 'Next levels & deeper topics'}
+                    {#if (discovery.extendedSubjectCatalog || []).length > 0}
+                      · {(discovery.extendedSubjectCatalog || []).length} more ready
+                    {/if}
+                  </div>
+                  <span class="badge" style="align-self:flex-start;">Next levels &amp; Open Commons</span>
+                </button>
+              {/if}
+            </div>
+
+            {#if showMoreForSubject && activeExplorerSubject}
+              <div class="more-subject-panel">
+                <div class="more-head">
+                  <div style="display:flex;flex-wrap:wrap;gap:0.35rem;align-items:center;">
+                    {#each activeSubjectsList as subj (subj.udcCode)}
+                      <button
+                        type="button"
+                        class={activeExplorerSubject.udcCode === subj.udcCode ? 'wing-pill active' : 'wing-pill'}
+                        onclick={() => {
+                          selectedSubjectUdc = subj.udcCode;
+                          runSubjectCommonsSearch(moreQuery, subj);
+                        }}
+                      >
+                        {subj.label}
+                      </button>
+                    {/each}
+                  </div>
+                  <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                    <button type="button" class={moreTab === 'extended' ? 'small' : 'secondary small'} onclick={() => (moreTab = 'extended')}>
+                      Next Level &amp; Extended ({filteredExtendedCatalog.length})
+                    </button>
+                    <button
+                      type="button"
+                      class={moreTab === 'commons' ? 'small' : 'secondary small'}
+                      onclick={() => {
+                        moreTab = 'commons';
+                        if (moreCommonsHits.length === 0) runSubjectCommonsSearch(moreQuery, activeExplorerSubject);
+                      }}
+                    >
+                      Community Commons
+                    </button>
+                    {#if onAddSubject}
+                      <button type="button" class="secondary small" onclick={onAddSubject}>Browse All Subjects</button>
+                    {/if}
+                  </div>
+                </div>
+
+                {#if moreTab === 'extended'}
+                  {#if filteredExtendedCatalog.length > 0}
+                    <div class="deck-grid">
+                      {#each filteredExtendedCatalog as cat (cat.id)}
+                        <div class="deck-card">
+                          <strong>{cat.title}</strong>
+                          <div class="muted tiny">
+                            {cat.estimatedCards} cards · {cat.license} · UDC {cat.udcCode}
+                            {#if cat.level} · {cat.level}{/if}
+                          </div>
+                          {#if cat.relevanceReason}
+                            <div class="badge" style="align-self:flex-start;">{cat.relevanceReason}</div>
+                          {/if}
+                          <button
+                            type="button"
+                            class={cat.installed ? 'secondary small' : 'small'}
+                            disabled={cat.installed || busyDeckId === cat.id}
+                            onclick={() => handleInstallCatalog(cat.id)}
+                          >
+                            {cat.installed ? 'Installed' : busyDeckId === cat.id ? 'Fetching…' : 'Add Deck'}
+                          </button>
+                        </div>
+                      {/each}
+                    </div>
+                  {:else}
+                    <div class="muted tiny">
+                      All curated decks for <strong>{activeExplorerSubject.label}</strong> are already shown or installed. Try <strong>Community Commons</strong> to search further!
+                    </div>
+                  {/if}
+                {:else}
+                  <form
+                    class="more-search-row"
+                    onsubmit={(e) => {
+                      e.preventDefault();
+                      runSubjectCommonsSearch(moreQuery, activeExplorerSubject);
+                    }}
+                  >
+                    <input
+                      type="text"
+                      bind:value={moreQuery}
+                      placeholder={`Search more ${activeExplorerSubject.label} decks (GitHub & Codeberg)…`}
+                    />
+                    <button type="submit" class="small" disabled={moreCommonsLoading}>
+                      {moreCommonsLoading ? 'Searching…' : 'Search'}
+                    </button>
+                  </form>
+                  {#if moreCommonsError}
+                    <div class="muted tiny">{moreCommonsError}</div>
+                  {:else if moreCommonsLoading}
+                    <div class="muted tiny">Searching Open Anki Commons for {activeExplorerSubject.label}…</div>
+                  {:else if moreCommonsHits.length > 0}
+                    <div class="deck-grid">
+                      {#each moreCommonsHits as hit (hit.id)}
+                        <div class="deck-card">
+                          <strong>{hit.title}</strong>
+                          <div class="muted tiny">{hit.license} · {hit.stars ?? 0} ★</div>
+                          {#if hit.description}
+                            <div class="muted tiny">{hit.description}</div>
+                          {/if}
+                          <button
+                            type="button"
+                            class={hit.installed ? 'secondary small' : 'small'}
+                            disabled={hit.installed || busyDeckId === hit.id}
+                            onclick={() => handleInstallCommonsHit(hit)}
+                          >
+                            {hit.installed ? 'Installed' : busyDeckId === hit.id ? 'Fetching…' : 'Add Deck'}
+                          </button>
+                        </div>
+                      {/each}
+                    </div>
+                  {:else}
+                    <div class="muted tiny">No extra open decks matched that search yet. Try a broader term or paste a GitHub/Codeberg repo name.</div>
+                  {/if}
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {:else if onAddSubject}
+          <div class="sub-section">
+            <div class="muted tiny">
+              No additional matching decks for your current subjects right now. Explore new subjects or search Open Anki Commons anytime with <strong>+ Add Subject</strong> above.
+            </div>
+          </div>
+        {/if}
+      </section>
+
+      <SmartCoachView
+        {onJumpToLesson}
+        initialSnapshot={coachSnapshot}
+        onSnapshotUpdated={(snap) => (coachSnapshot = snap)}
+      />
+    {:else}
+      <!-- DEFAULT EXPEDITION LOBBY -->
+      <section class="card hero-exp">
+        <div>
+          <div class="hero-kicker">Interactive Mixed Session</div>
+          <h2>Start a 10-Step Expedition</h2>
+          <p class="muted" style="margin:0.25rem 0 0;">
+            Blends matching pairs, word banks, bucket sorting, audio dictation, and speaking drills — led by your Anki decks and filled seamlessly from your courses.
+          </p>
         </div>
-        <div class="muted shortcut-hint" style="margin-top:0.5rem;">
-          Tip: Press keys 1–4 to rate rapidly
+        <button type="button" disabled={launching} onclick={() => launchExpedition({})}>
+          {launching ? 'Charting Trail…' : 'Start Expedition ⚡'}
+        </button>
+      </section>
+
+      <!-- Suggested Local / Open Decks Banner (non-intrusive) -->
+      {#if (discovery.localDownloadsApkg || []).some((d) => !d.alreadyImported) || (discovery.recommendedCatalog || []).length > 0}
+        <section class="card suggest-strip">
+          <div class="suggest-head">
+            <strong>Suggested Decks for What You’re Learning</strong>
+            <button type="button" class="secondary small" onclick={handleImportDialog}>Import .apkg / .csv…</button>
+          </div>
+          <div class="suggest-chips">
+            {#each (discovery.localDownloadsApkg || []).filter((d) => !d.alreadyImported).slice(0, 2) as local (local.filePath)}
+              <button
+                type="button"
+                class="secondary small"
+                disabled={busyDeckId === local.filePath}
+                onclick={() => handleImportLocal(local.filePath)}
+              >
+                📥 Import "{local.suggestedTitle}"
+              </button>
+            {/each}
+            {#each (discovery.recommendedCatalog || []).slice(0, 2) as cat (cat.id)}
+              <button
+                type="button"
+                class="secondary small"
+                disabled={busyDeckId === cat.id}
+                onclick={() => handleInstallCatalog(cat.id)}
+              >
+                + {cat.title}
+              </button>
+            {/each}
+            {#if activeSubjectsList.length > 0}
+              <button
+                type="button"
+                class="secondary small"
+                onclick={() => {
+                  practiceMode = 'decks';
+                  openMoreForSubject();
+                }}
+              >
+                See more for your subject →
+              </button>
+            {/if}
+          </div>
+        </section>
+      {/if}
+
+      <!-- Branch Explorer Grid -->
+      <div class="branch-grid-head">
+        <h3>Choose a Branch to Explore</h3>
+        <button type="button" class="secondary small" onclick={() => (practiceMode = 'decks')}>
+          Manage Decks ({(discovery.installedDecks || []).length})
+        </button>
+      </div>
+
+      {#if visibleBranches.length === 0}
+        <div class="card">
+          <h4>Ready to map your first branch</h4>
+          <p class="muted">
+            Import any Anki <code>.apkg</code> / <code>.csv</code> deck or archive a course lesson, then launch an interactive Expedition!
+          </p>
+          <button type="button" onclick={handleImportDialog}>Import Anki .apkg / .csv…</button>
+        </div>
+      {:else}
+        <div class="branch-grid">
+          {#each visibleBranches as br (br.id)}
+            <button
+              type="button"
+              class="card branch-card"
+              onclick={() => launchExpedition({
+                udcWing: String(br.udcCode || '').slice(0, 1),
+                courseId: br.parentCourseId || null,
+                branchId: br.id,
+                deckId: br.kind === 'deck' ? br.id.replace(/^deck:/, '').split(':')[0] : null
+              })}
+            >
+              <div class="bc-top">
+                <span class="bc-icon">{br.icon}</span>
+                <span class="badge">{br.masteryPct}%</span>
+              </div>
+              <strong class="bc-title">{br.title}</strong>
+              <span class="muted tiny">{br.subtitle}</span>
+              <div class="bc-bar"><div class="bc-fill" style={`width:${br.masteryPct}%`}></div></div>
+            </button>
+          {/each}
         </div>
       {/if}
-    </div>
-  {/if}
+    {/if}
   {/if}
 </div>
 
 <style>
-  .practice-mode-bar {
-    display: flex;
-    gap: 0.45rem;
-    margin-bottom: 0.85rem;
-  }
+  .practice-wrap { max-width: 900px; margin: 0 auto; }
+  .practice-wrap.wide { max-width: 1320px; }
+  .practice-unified-bar { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.65rem; }
+  .practice-mode-bar { display: inline-flex; flex-wrap: wrap; gap: 0.3rem; padding: 0.22rem; border-radius: 10px; border: 1px solid var(--border); background: var(--card); }
+  .companion-pill { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.24rem 0.55rem; border-radius: 999px; border: 1px solid var(--border); background: var(--card); }
+  .avatar-sm { width: 24px; height: 24px; border-radius: 50%; background: var(--accent-strong); color: #fff; font-size: 0.76rem; font-weight: 800; display: grid; place-items: center; }
+  .char-select { background: transparent; color: var(--text); border: none; font-size: 0.84rem; }
+  .subject-row { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.9rem; }
+  .wing-pills { display: flex; flex-wrap: wrap; gap: 0.32rem; }
+  .wing-pill { background: var(--card); color: var(--muted); border: 1px solid var(--border); box-shadow: none; border-radius: 999px; padding: 0.24rem 0.65rem; font-size: 0.78rem; font-weight: 600; }
+  .wing-pill.active { color: var(--text); border-color: var(--cyan); background: rgba(23, 232, 226, 0.12); }
+  .notice-banner { border-left: 4px solid var(--cyan); padding: 0.75rem 1rem; font-size: 0.88rem; }
 
-  .practice-wrap {
-    max-width: 780px;
-    margin: 0 auto;
-  }
+  .hero-exp { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; border-color: var(--border-glow); background: linear-gradient(135deg, rgba(23, 232, 226, 0.1), rgba(204, 0, 255, 0.08)); }
+  .hero-kicker { font-size: 0.74rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--cyan); margin-bottom: 0.25rem; }
+  .hero-exp h2 { margin: 0; font-size: 1.38rem; }
 
-  .character-banner {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    border-left: 4px solid var(--accent);
-  }
+  .suggest-strip { display: flex; flex-direction: column; gap: 0.55rem; padding: 0.9rem 1.1rem; }
+  .suggest-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.9rem; }
+  .suggest-chips { display: flex; flex-wrap: wrap; gap: 0.45rem; }
 
-  .char-copy {
-    flex: 1;
-  }
+  .branch-grid-head { display: flex; justify-content: space-between; align-items: center; margin: 1.1rem 0 0.6rem; }
+  .branch-grid-head h3 { margin: 0; font-size: 1.05rem; }
+  .branch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 0.75rem; }
+  .branch-card { display: flex; flex-direction: column; align-items: stretch; gap: 0.35rem; text-align: left; color: var(--text); margin-bottom: 0; padding: 1rem; box-shadow: none; }
+  .branch-card:hover { border-color: var(--cyan); }
+  .bc-top { display: flex; justify-content: space-between; align-items: center; }
+  .bc-icon { font-size: 1.25rem; }
+  .bc-title { font-size: 0.98rem; }
+  .bc-bar { height: 5px; border-radius: 999px; background: rgba(154, 134, 224, 0.2); overflow: hidden; margin-top: 0.35rem; }
+  .bc-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #17e8e2, #f42eb1); }
 
-  .char-select,
-  .deck-select {
-    background: var(--bg);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 0.35rem 0.55rem;
-    font-size: 0.85rem;
-  }
-
-  .avatar {
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    background: var(--accent-strong);
-    color: #fff;
-    font-size: 1.35rem;
-    font-weight: 800;
-    display: grid;
-    place-items: center;
-    flex-shrink: 0;
-  }
-
-  .char-name {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    margin-bottom: 0.2rem;
-  }
-
-  .controls-bar {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-
-  .fsrs-pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-
-  .pill {
-    font-size: 0.82rem;
-    padding: 0.22rem 0.6rem;
-    border-radius: 999px;
-    background: var(--hover);
-    border: 1px solid var(--border);
-  }
-
-  .pill.due {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-
-  .pill.ok {
-    border-color: var(--ok);
-    color: var(--ok);
-  }
-
-  .deck-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  .due-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    font-size: 0.85rem;
-    cursor: pointer;
-    padding: 0 0.25rem;
-  }
-
-  .notice-ok {
-    border-color: var(--ok);
-    color: var(--ok);
-  }
-
-  .add-form {
-    display: flex;
-    flex-direction: column;
-    gap: 0.7rem;
-  }
-
-  .add-form h3 {
-    margin: 0;
-  }
-
-  .add-form label {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  .field-label {
-    font-size: 0.82rem;
-    color: var(--muted);
-    font-weight: 600;
-  }
-
-  .add-form input,
-  .add-form textarea {
-    width: 100%;
-    padding: 0.5rem 0.65rem;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    font-family: inherit;
-    font-size: 0.92rem;
-  }
-
-  .form-btns {
-    display: flex;
-    gap: 0.5rem;
-  }
-
-  .flashcard {
-    position: relative;
-    overflow: hidden;
-    padding: 1.75rem;
-    border-color: var(--border-glow);
-  }
-
-  .flashcard::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 3px;
-    background: var(--grad-bar);
-  }
-
-  .card-meta-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    margin-bottom: 1.15rem;
-  }
-
-  .prompt {
-    margin: 0 0 1.4rem;
-    font-size: 1.38rem;
-    line-height: 1.42;
-    white-space: pre-wrap;
-  }
-
-  .reveal-row {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-  }
-
-  .shortcut-hint {
-    font-size: 0.8rem;
-  }
-
-  .answer-box {
-    background: rgba(23, 232, 226, 0.08);
-    border: 1px solid rgba(23, 232, 226, 0.28);
-    border-left: 4px solid var(--cyan);
-    border-radius: 10px;
-    padding: 1rem 1.15rem;
-    margin-bottom: 1.15rem;
-  }
-
-  .answer-label {
-    font-size: 0.74rem;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--cyan);
-    font-weight: 800;
-  }
-
-  .answer-value {
-    font-size: 1.2rem;
-    font-weight: 750;
-    margin-top: 0.25rem;
-    white-space: pre-wrap;
-  }
-
-  .feedback-note {
-    margin-top: 0.6rem;
-    white-space: pre-wrap;
-  }
-
-  .rating-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.55rem;
-  }
-
-  .rate-again {
-    border-color: rgba(255, 107, 157, 0.45);
-    color: var(--err);
-  }
-
-  .rate-hard {
-    border-color: rgba(255, 209, 102, 0.45);
-    color: var(--warn);
-  }
-
-  .rate-easy {
-    border-color: rgba(204, 0, 255, 0.45);
-    color: var(--purple);
-  }
+  .deck-mgr { display: flex; flex-direction: column; gap: 0.95rem; }
+  .mgr-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+  .mgr-head h3 { margin: 0; }
+  .mgr-actions { display: flex; gap: 0.45rem; flex-wrap: wrap; }
+  .auto-deck-toggle { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.86rem; cursor: pointer; }
+  .add-form { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.85rem; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); }
+  .add-form input, .add-form textarea { width: 100%; padding: 0.5rem 0.65rem; border-radius: 7px; border: 1px solid var(--border); background: var(--card-solid); color: var(--text); font-family: inherit; }
+  .sub-section { display: flex; flex-direction: column; gap: 0.45rem; }
+  .sub-title { font-size: 0.74rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .deck-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0.6rem; }
+  .deck-card { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.8rem; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); }
+  .see-more-card { text-align: left; justify-content: center; border-style: dashed; border-color: rgba(23, 232, 226, 0.45); background: rgba(23, 232, 226, 0.05); color: var(--text); cursor: pointer; box-shadow: none; }
+  .see-more-card:hover { border-color: var(--cyan); background: rgba(23, 232, 226, 0.11); }
+  .more-subject-panel { display: flex; flex-direction: column; gap: 0.7rem; padding: 0.9rem; border-radius: 11px; border: 1px solid rgba(23, 232, 226, 0.28); background: rgba(14, 10, 28, 0.55); margin-top: 0.35rem; }
+  .more-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+  .more-search-row { display: flex; gap: 0.45rem; flex-wrap: wrap; }
+  .more-search-row input { flex: 1; min-width: 220px; padding: 0.45rem 0.65rem; border-radius: 8px; border: 1px solid var(--border); background: var(--card-solid); color: var(--text); font-family: inherit; }
+  .tiny { font-size: 0.78rem; }
 </style>

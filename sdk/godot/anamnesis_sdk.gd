@@ -71,8 +71,35 @@ signal social_post_created(post: Dictionary)
 ## and due FSRS flashcards/quiz items for 3D Course Screens & Hex Totems.
 signal study_data_loaded(courses: Array, cards: Array)
 
+## Emitted after `fetch_arcade_data()` loads the Starlight Arcade catalog & card pool.
+signal arcade_loaded(catalog: Dictionary, cards: Array)
+
+## Emitted after `fetch_cartography()` loads the unified 2D/3D Hex Honeycomb map.
+signal cartography_loaded(cartography: Dictionary)
+
 ## Emitted after `fetch_plugins()` returns installed & available on-demand tool plugins.
 signal plugins_loaded(installed_plugins: Array, catalog: Array)
+
+## Emitted after `fetch_dialogue_scenarios()` returns unified Vault & Course practice scenarios.
+signal dialogue_scenarios_loaded(scenarios: Array, llm_enabled: bool)
+
+## Emitted after `send_dialogue_turn()` returns the NPC's reply + optional base64 WAV speech + visemes.
+signal dialogue_turn_completed(turn: Dictionary, tts_audio_base64: String, visemes: Array)
+
+## Emitted after `fetch_dialogue_debrief()` returns session coaching & cited teacher clips.
+signal dialogue_debrief_loaded(debrief: Dictionary)
+
+## Emitted after `synthesize_speech()` returns synthesized WAV base64 audio + visemes.
+signal speech_tts_ready(audio_base64: String, engine: String, visemes: Array)
+
+## Emitted after `transcribe_speech()` returns transcribed learner speech.
+signal speech_stt_ready(transcript: String, engine: String)
+
+## Emitted after `poll_bridge_mic_status()` checks Desktop's native microphone VAD.
+signal mic_status_updated(status: Dictionary)
+
+## Emitted after `stop_and_transcribe_bridge_mic()` returns transcript + language + addressee.
+signal mic_utterance_transcribed(result: Dictionary)
 
 ## Emitted after `record_learning_event()` is persisted to `state/events.jsonl`.
 signal event_recorded(accepted_ids: Array)
@@ -142,6 +169,29 @@ func fetch_study_data() -> void:
 	)
 
 
+## Fetch the cross-ecosystem Starlight Arcade catalog & live flashcard pool.
+func fetch_arcade_data(udc_wing: String = "", limit: int = 36) -> void:
+	var params: PackedStringArray = PackedStringArray()
+	if not udc_wing.strip_edges().is_empty():
+		params.append("wing=" + udc_wing.strip_edges().uri_encode())
+	params.append("limit=" + str(clampi(limit, 4, 60)))
+	var endpoint: String = "/api/v1/arcade?" + "&".join(params)
+	_send_json_request(endpoint, HTTPClient.METHOD_GET, {}, func(data: Dictionary) -> void:
+		var catalog: Dictionary = data.get("catalog", {})
+		var cards: Array = data.get("cards", [])
+		arcade_loaded.emit(catalog, cards)
+	)
+
+
+## Fetch the canonical unified 2D/3D Hex Honeycomb Concept Cartography map so Godot
+## renders the exact same `(hexQ, hexR)` tiles & `lessonsAway` materialization as Desktop!
+func fetch_cartography() -> void:
+	_send_json_request("/api/v1/cartography", HTTPClient.METHOD_GET, {}, func(data: Dictionary) -> void:
+		var cart: Dictionary = data.get("cartography", {})
+		cartography_loaded.emit(cart)
+	)
+
+
 ## Send a 1-click accountability cheer to a paired friend (delivered over iroh P2P
 ## automatically if their Desktop App is online!).
 func send_cheer(to_peer_id: String, emoji: String = "🔥", message: String = "Met your echo in Loci — keep going!") -> void:
@@ -190,6 +240,96 @@ func fetch_plugins() -> void:
 		var catalog_list: Array = reg.get("catalog", [])
 		plugins_loaded.emit(installed_list, catalog_list)
 	)
+
+
+## Fetch Vault & active course-anchored conversation practice scenarios.
+func fetch_dialogue_scenarios() -> void:
+	_send_json_request("/api/v1/dialogue/scenarios", HTTPClient.METHOD_GET, {}, func(data: Dictionary) -> void:
+		var list: Array = data.get("scenarios", [])
+		var llm_on: bool = bool(data.get("llmEnabled", false))
+		dialogue_scenarios_loaded.emit(list, llm_on)
+	, 20.0)
+
+
+## Send one free-typed or spoken learner turn to a 3D Loci companion.
+func send_dialogue_turn(payload: Dictionary) -> void:
+	_send_json_request("/api/v1/dialogue/turn", HTTPClient.METHOD_POST, payload, func(data: Dictionary) -> void:
+		var turn: Dictionary = data.get("turn", {})
+		var tts_b64: String = str(data.get("ttsAudioBase64", ""))
+		var visemes: Array = data.get("visemes", [])
+		if data.has("addressedCharacterId"):
+			turn["addressedCharacterId"] = str(data.get("addressedCharacterId", ""))
+		if data.has("detectedLanguage"):
+			turn["detectedLanguage"] = str(data.get("detectedLanguage", ""))
+		dialogue_turn_completed.emit(turn, tts_b64, visemes)
+	, 45.0)
+
+
+## Request a post-session coaching debrief + cited teacher clips.
+func fetch_dialogue_debrief(payload: Dictionary) -> void:
+	_send_json_request("/api/v1/dialogue/debrief", HTTPClient.METHOD_POST, payload, func(data: Dictionary) -> void:
+		var debrief: Dictionary = data.get("debrief", {})
+		dialogue_debrief_loaded.emit(debrief)
+	, 45.0)
+
+
+## Synthesize spoken dialogue audio (local neural TTS -> OS voice fallback) as base64 WAV + visemes.
+func synthesize_speech(text: String, language: String = "auto", voice_style: String = "fem", character_id: String = "") -> void:
+	var body: Dictionary = {
+		"text": text,
+		"language": language,
+		"voiceStyle": voice_style,
+		"characterId": character_id,
+	}
+	_send_json_request("/api/v1/speech/tts", HTTPClient.METHOD_POST, body, func(data: Dictionary) -> void:
+		var b64: String = str(data.get("audioBase64", ""))
+		var eng: String = str(data.get("engine", ""))
+		var visemes: Array = data.get("visemes", [])
+		speech_tts_ready.emit(b64, eng, visemes)
+	, 30.0)
+
+
+## Start Desktop's proven cross-OS native microphone capture for hands-free walk-up talk.
+func start_bridge_mic(include_preroll: bool = true) -> void:
+	_send_json_request("/api/v1/speech/mic/start", HTTPClient.METHOD_POST, {"includePreroll": include_preroll}, func(_data: Dictionary) -> void:
+		pass
+	, 8.0)
+
+
+## Poll Desktop's live microphone VAD / level status.
+func poll_bridge_mic_status() -> void:
+	_send_json_request("/api/v1/speech/mic/status", HTTPClient.METHOD_GET, {}, func(data: Dictionary) -> void:
+		var st: Dictionary = data.get("status", {})
+		mic_status_updated.emit(st)
+	, 6.0)
+
+
+## Stop Desktop's native microphone recording, transcribe via local Whisper, and detect language/addressee.
+func stop_and_transcribe_bridge_mic(payload: Dictionary = {}) -> void:
+	_send_json_request("/api/v1/speech/mic/stop", HTTPClient.METHOD_POST, payload, func(data: Dictionary) -> void:
+		mic_utterance_transcribed.emit(data)
+	, 45.0)
+
+
+## Quietly stop Desktop's native microphone recording without running Whisper transcription.
+func cancel_bridge_mic() -> void:
+	_send_json_request("/api/v1/speech/mic/stop", HTTPClient.METHOD_POST, {"transcribe": false}, func(_data: Dictionary) -> void:
+		pass
+	, 8.0)
+
+
+## Transcribe a recorded 16-bit PCM WAV clip (base64) using local offline Whisper.
+func transcribe_speech(wav_base64: String, language: String = "en", expected_phrases: Array = []) -> void:
+	var body: Dictionary = {
+		"wavBase64": wav_base64,
+		"language": language,
+		"expectedPhrases": expected_phrases,
+	}
+	_send_json_request("/api/v1/speech/stt", HTTPClient.METHOD_POST, body, func(data: Dictionary) -> void:
+		var tx: String = str(data.get("transcript", ""))
+		var eng: String = str(data.get("engine", ""))
+		speech_stt_ready.emit(tx, eng)
+	, 45.0)
 
 
 ## Convenience helper for in-world FSRS flashcards (e.g. talking to Marta at
@@ -312,10 +452,11 @@ func _send_json_request(
 	endpoint: String,
 	method: int,
 	body_dict: Dictionary,
-	on_success: Callable
+	on_success: Callable,
+	timeout_sec: float = 12.0
 ) -> void:
 	var req := HTTPRequest.new()
-	req.timeout = 12.0
+	req.timeout = timeout_sec
 	add_child(req)
 
 	var url: String = bridge_url.trim_suffix("/") + endpoint

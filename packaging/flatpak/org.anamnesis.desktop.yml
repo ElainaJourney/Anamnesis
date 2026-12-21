@@ -36,6 +36,7 @@ finish-args:
   - --filesystem=xdg-download
   - --filesystem=xdg-documents
   - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.kde.StatusNotifierWatcher
 
 add-extensions:
   org.freedesktop.Platform.ffmpeg-full:

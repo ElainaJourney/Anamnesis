@@ -308,11 +308,24 @@
       const prevRank = STATUS_RANK[prev.status] || 0;
       const incRank = STATUS_RANK[inc.status] || 0;
       const merged = Object.assign({}, prev, inc);
-      if (prevRank > incRank) merged.status = prev.status;
+      // Never lock a stale false-positive `drm-protected` status over a clean re-scan!
+      if (prev.status === 'drm-protected' && inc.status && inc.status !== 'drm-protected') {
+        merged.status = inc.status;
+      } else if (prevRank > incRank) {
+        merged.status = prev.status;
+      }
       byKey.set(k, merged);
     });
 
-    return Array.from(byKey.values());
+    const mergedList = Array.from(byKey.values());
+    const hasRealAudio = mergedList.some((a) => a && a.type === 'audio' && (a.externalUrl || a.status === 'archived') && !/^assets\/audio_01\.mp3$/i.test(a.file || ''));
+    const hasRealPdf = mergedList.some((a) => a && a.type === 'pdf' && (a.externalUrl || a.status === 'archived') && !/^assets\/(?:document|presentation)\.pdf$/i.test(a.file || ''));
+    return mergedList.filter((a) => {
+      if (!a || a.status !== 'pending' || a.externalUrl) return true;
+      if (hasRealAudio && a.type === 'audio' && /^assets\/audio_01\.mp3$/i.test(a.file || '')) return false;
+      if (hasRealPdf && a.type === 'pdf' && /^assets\/(?:document|presentation)\.pdf$/i.test(a.file || '')) return false;
+      return true;
+    });
   }
 
   /** Merge an incoming course manifest into an existing archived course record. */
@@ -356,9 +369,14 @@
         if (!prevLesson) {
           mergedLessons.push(incLesson);
         } else {
+          // Drop stale phantom `drm-protected` video entries when a fresh scan sees this lesson has no video
+          const incHasVideo = Array.isArray(incLesson.assets) && incLesson.assets.some((a) => a && a.type === 'video');
+          const cleanedPrevAssets = (Array.isArray(incLesson.assets) && incLesson.assets.length > 0 && !incHasVideo)
+            ? (prevLesson.assets || []).filter((a) => !(a && a.type === 'video' && a.status === 'drm-protected'))
+            : prevLesson.assets;
           mergedLessons.push(
             Object.assign({}, prevLesson, incLesson, {
-              assets: mergeAssetLists(prevLesson.assets, incLesson.assets)
+              assets: mergeAssetLists(cleanedPrevAssets, incLesson.assets)
             })
           );
         }
@@ -916,7 +934,7 @@
     // (keeping the graded/archived copy and pruning older ungraded duplicates like stale quiz_03)
     const bestByLessonUrl = new Map();
     for (const [fid, entry] of Object.entries(registry)) {
-      if (!entry || entry.courseId !== cleanCourseId || !entry.externalUrl) continue;
+      if (!entry || entry.courseId !== courseId || !entry.externalUrl) continue;
       const urlKey = entry.moduleId + '/' + entry.lessonId + '::' + entry.externalUrl.trim().toLowerCase();
       const prev = bestByLessonUrl.get(urlKey);
       if (!prev) {
@@ -976,7 +994,7 @@
     const seen = new Set();
     const lines = mdText.split(/\r?\n/);
     for (const line of lines) {
-      const m = line.match(/^\s*-\s*(WISTIA|MP4|HLS)\s*:\s*(https?:\/\/\S+)/i);
+      const m = line.match(/^\s*-\s*(WISTIA|MP4|HLS|AUDIO)\s*:\s*(https?:\/\/\S+)/i);
       if (!m) continue;
       const kindRaw = m[1].toLowerCase();
       const url = m[2].replace(/[)>.,;]+$/, '');
@@ -1716,6 +1734,7 @@
     }
 
     // Write every file directly into the unified SPEC v1.1 folder on disk
+    const isCheckpoint = Boolean(msg.checkpointOnly);
     const diskRoot = Spec.buildArchiveDiskPath(archiveFolder, courseId, '');
     if (msg.writeToDisk !== false) {
       // 1. Master course manifest (`course.json`) + lightweight offline navigator (`index.html`)
@@ -1727,26 +1746,47 @@
           JSON.stringify(mergedManifest, null, 2),
           'application/json;charset=utf-8'
         );
-        await new Promise((r) => setTimeout(r, 80));
-        const indexHtml = await buildCourseIndexHtml(courseId, mergedManifest);
-        await writeFileToArchiveDisk(archiveFolder, courseId, 'index.html', indexHtml, 'text/html;charset=utf-8');
+        if (!isCheckpoint) {
+          await new Promise((r) => setTimeout(r, 80));
+          const indexHtml = await buildCourseIndexHtml(courseId, mergedManifest);
+          await writeFileToArchiveDisk(archiveFolder, courseId, 'index.html', indexHtml, 'text/html;charset=utf-8');
+        }
       } catch (_) {}
 
-      // 2. Lesson notes (lesson.md), images, PDFs, captions (video.vtt), native quizzes (quiz.json + quiz.html)
-      for (const rec of fileRecords) {
-        try {
-          await writeFileToArchiveDisk(archiveFolder, courseId, rec.path, rec.content, rec.mime);
-          if (settings.includeHtmlQuizzesInZip && /(?:^|\/)quiz\.json$|\.quiz\.json$/i.test(rec.path) && typeof rec.content === 'string') {
+      // 2. Lesson notes (lesson.md), images, PDFs, audio, captions (video.vtt), native quizzes (quiz.json + quiz.html)
+      //    Stagger writes gently so Firefox never drops queued downloads on 150+ lesson courses.
+      for (let rIdx = 0; rIdx < fileRecords.length; rIdx++) {
+        const rec = fileRecords[rIdx];
+        const writeWithRetry = async (rel, body, mime) => {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              await writeFileToArchiveDisk(archiveFolder, courseId, rel, body, mime);
+              return true;
+            } catch (_) {
+              if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
+            }
+          }
+          return false;
+        };
+        await writeWithRetry(rec.path, rec.content, rec.mime);
+        if (settings.includeHtmlQuizzesInZip !== false && /(?:^|\/)quiz\.json$|\.quiz\.json$/i.test(rec.path) && typeof rec.content === 'string') {
+          try {
             const parsedQuiz = JSON.parse(rec.content);
             const html = Exporter.buildStandaloneQuizHTML(parsedQuiz);
             const htmlPath = rec.path.replace(/\.json$/i, '.html');
-            await writeFileToArchiveDisk(archiveFolder, courseId, htmlPath, html, 'text/html;charset=utf-8');
-          }
-        } catch (_) {}
+            await new Promise((r) => setTimeout(r, 30));
+            await writeWithRetry(htmlPath, html, 'text/html;charset=utf-8');
+          } catch (_) {}
+        }
+        if ((rIdx + 1) % 20 === 0) {
+          await new Promise((r) => setTimeout(r, 120));
+        } else {
+          await new Promise((r) => setTimeout(r, 30));
+        }
       }
 
       // 3. Direct URL downloads:
-      //    - Images & PDFs download immediately (lightweight).
+      //    - Images, audio & PDFs download immediately (lightweight).
       //    - Videos (`kind === 'video'`) go through our bounded-concurrency Video Download Queue
       //      (max 2 concurrent, .part/stub cleanup, and automatic Wistia re-resolve retries!).
       const directList = Array.isArray(msg.directDownloads) ? msg.directDownloads : [];
@@ -1778,12 +1818,28 @@
       for (const item of nonVideoDownloads) {
         // Skip re-downloading course-level assets (logo, cover, banner) once already archived
         if (isAlreadySavedCourseAsset(item.path, item.url, item.courseLevel)) continue;
-        // Skip re-downloading PDFs/images already present on disk from a previous run
+        // Skip re-downloading PDFs/images/audio already present on disk from a previous run
         if (!msg.singleLesson && preflight.verifyDisk && preflight.diskPaths.has(item.path)) continue;
-        try {
-          await downloadDirectUrlToArchiveDisk(archiveFolder, courseId, item.path, item.url);
-          await new Promise((r) => setTimeout(r, 80));
-        } catch (_) {}
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const downloadId = await downloadDirectUrlToArchiveDisk(archiveFolder, courseId, item.path, item.url);
+            if (downloadId != null) {
+              activeAssetDownloads.set(downloadId, {
+                archiveFolder: archiveFolder,
+                courseId: courseId,
+                path: item.path,
+                url: item.url,
+                kind: item.kind || 'asset',
+                attempt: 0
+              });
+            }
+            scheduleDesktopInboxRelay();
+            break;
+          } catch (_) {
+            if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
+          }
+        }
+        await new Promise((r) => setTimeout(r, 80));
       }
 
       if (videoQueueItems.length > 0) {
@@ -1791,7 +1847,7 @@
       }
     }
 
-    // 4. Linked Google Forms capture & re-export:
+    // 4. Linked Google Forms capture & re-export (deferred until final save when checkpointOnly === true):
     //    - First check IndexedDB for each linked quiz slot:
     //      * If a quiz is already saved in IndexedDB (e.g., user deleted the folder on disk
     //        and clicked Download Lesson / Full Course again), re-write its `quiz.json` and
@@ -1801,7 +1857,7 @@
     //    - `msg.autoSubmitForms` is honored directly (authorized by the user's click before
     //      the popup auto-resets the checkbox back to OFF for safety).
     let quizFetch = null;
-    if (resolvedLinkEntries.length > 0 && msg.writeToDisk !== false) {
+    if (!isCheckpoint && resolvedLinkEntries.length > 0 && msg.writeToDisk !== false) {
       const useAutoSubmit = Boolean(msg.autoSubmitForms);
       const entriesToCapture = [];
       let reexportedCount = 0;
@@ -2077,7 +2133,7 @@
     // (keeping the graded/archived copy and pruning older ungraded duplicates like stale quiz_03)
     const bestByLessonUrl = new Map();
     for (const [fid, entry] of Object.entries(registry)) {
-      if (!entry || entry.courseId !== cleanCourseId || !entry.externalUrl) continue;
+      if (!entry || entry.courseId !== courseId || !entry.externalUrl) continue;
       const urlKey = entry.moduleId + '/' + entry.lessonId + '::' + entry.externalUrl.trim().toLowerCase();
       const prev = bestByLessonUrl.get(urlKey);
       if (!prev) {
@@ -2749,7 +2805,7 @@
           for (const lesson of (mod.lessons || [])) {
             const normLesson = String(lesson.sourceUrl || '').split('?')[0].replace(/\/+$/, '');
             const exactMatch = normLesson && normLesson === normRef;
-            const idMatch = refLessonIdMatch && normLesson.includes('/lessons/' + refLessonIdMatch[1]);
+            const idMatch = refLessonIdMatch && normLesson.match(/\/(?:lessons|quizzes|pdfs|downloads|audios|videos|presentations|surveys|multimedia|assignments|texts|html_items|discussions|exams)\/(\d+)/i)?.[1] === refLessonIdMatch[1];
             if (exactMatch || idMatch) {
               return bindToLessonContext(
                 {
@@ -2837,6 +2893,17 @@
     });
   }
 
+  const pendingBlobObjectUrls = new Map(); // downloadId -> blob object URL
+
+  function revokePendingBlobUrl(downloadId) {
+    const objUrl = pendingBlobObjectUrls.get(downloadId);
+    if (!objUrl) return;
+    pendingBlobObjectUrls.delete(downloadId);
+    try {
+      URL.revokeObjectURL(objUrl);
+    } catch (_) {}
+  }
+
   async function triggerBrowserDownload(blob, filename) {
     const ext = Spec.extApi;
     if (!ext || !ext.downloads || !ext.downloads.download) {
@@ -2852,7 +2919,9 @@
           conflictAction: 'overwrite',
           saveAs: false
         });
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        pendingBlobObjectUrls.set(downloadId, url);
+        // 10-minute safety fallback in case Firefox never fires onChanged for a completed blob write
+        setTimeout(() => revokePendingBlobUrl(downloadId), 10 * 60 * 1000);
         return downloadId;
       } catch (err) {
         URL.revokeObjectURL(url);
@@ -2870,11 +2939,11 @@
   }
 
   /**
-   * Resolve a Wistia video ID (e.g. "1l9ggtdkvc") via Wistia's public embed JSON
-   * into the best playable non-DRM MP4 URL and WebVTT caption tracks.
+   * Resolve a Wistia video or audio ID (e.g. "1l9ggtdkvc") via Wistia's public embed JSON
+   * into the best playable non-DRM MP4 or audio URL and WebVTT caption tracks.
    *
-   * Note: Wistia serves MP4 streams with `.bin` URLs — saving them with a `.mp4`
-   * filename produces a standard playable MP4 video file.
+   * Note: Wistia serves media streams with `.bin` URLs — saving them with a `.mp4` / `.mp3`
+   * filename produces a standard playable file.
    */
   async function resolveWistiaMedia(wistiaId) {
     if (!wistiaId || !/^[a-zA-Z0-9]{6,20}$/.test(wistiaId)) {
@@ -2885,33 +2954,80 @@
       if (!resp.ok) return { ok: false, error: 'Wistia metadata HTTP ' + resp.status };
       const data = await resp.json();
       const media = (data && data.media) || {};
+      const mediaIsAudio = String(media.type || '').toLowerCase() === 'audio';
       const assets = Array.isArray(media.assets) ? media.assets : [];
 
-      const mp4Candidates = assets.filter((a) => {
-        if (!a || !a.url) return false;
+      const audioExts = new Set(['mp3', 'm4a', 'wav', 'ogg', 'oga', 'flac', 'aac', 'opus', 'weba']);
+      const isThumbOrHls = (a) => {
+        const type = String(a.type || '').toLowerCase();
+        return (
+          type.includes('m3u8') ||
+          String(a.url || '').includes('.m3u8') ||
+          type.includes('still') ||
+          type.includes('storyboard') ||
+          type.includes('thumb')
+        );
+      };
+
+      const audioCandidates = assets.filter((a) => {
+        if (!a || !a.url || isThumbOrHls(a)) return false;
         const type = String(a.type || '').toLowerCase();
         const ext = String(a.ext || '').toLowerCase();
-        const container = String(a.container || '').toLowerCase();
-        const isVideo =
-          type.includes('mp4') ||
-          type === 'original' ||
-          ext === 'mp4' ||
-          ext === 'm4v' ||
-          container === 'mp4';
-        const isNotHls = !type.includes('m3u8') && !String(a.url).includes('.m3u8');
-        const isNotThumb = !type.includes('still') && !type.includes('storyboard') && !type.includes('thumb');
-        return isVideo && isNotHls && isNotThumb;
+        const cType = String(a.contentType || a.content_type || '').toLowerCase();
+        return (
+          type.includes('audio') ||
+          audioExts.has(ext) ||
+          cType.startsWith('audio/') ||
+          (type === 'original' && (mediaIsAudio || !(Number(a.height || 0) > 0)))
+        );
       });
 
+      const videoCandidates = mediaIsAudio
+        ? []
+        : assets.filter((a) => {
+            if (!a || !a.url || isThumbOrHls(a)) return false;
+            const type = String(a.type || '').toLowerCase();
+            const ext = String(a.ext || '').toLowerCase();
+            const container = String(a.container || '').toLowerCase();
+            if (type.includes('audio') || audioExts.has(ext)) return false;
+            return (
+              type.includes('mp4') ||
+              ext === 'mp4' ||
+              ext === 'm4v' ||
+              container === 'mp4' ||
+              (type === 'original' && Number(a.height || 0) > 0)
+            );
+          });
+
       // Prefer explicit MP4 encodings first, then highest vertical resolution
-      mp4Candidates.sort((a, b) => {
+      videoCandidates.sort((a, b) => {
         const aIsMp4 = String(a.type || '').includes('mp4') ? 1 : 0;
         const bIsMp4 = String(b.type || '').includes('mp4') ? 1 : 0;
         if (aIsMp4 !== bIsMp4) return bIsMp4 - aIsMp4;
         return (b.height || 0) - (a.height || 0);
       });
 
-      const best = mp4Candidates[0] || null;
+      // Prefer explicit MP3/M4A audio encodings first, then highest bitrate/size
+      audioCandidates.sort((a, b) => {
+        const aPref = ['mp3', 'm4a'].includes(String(a.ext || '').toLowerCase()) ? 1 : 0;
+        const bPref = ['mp3', 'm4a'].includes(String(b.ext || '').toLowerCase()) ? 1 : 0;
+        if (aPref !== bPref) return bPref - aPref;
+        return (b.size || 0) - (a.size || 0);
+      });
+
+      const best = videoCandidates[0] || null;
+      const bestAudio = (videoCandidates.length === 0 || mediaIsAudio) ? (audioCandidates[0] || null) : null;
+      const inferWistiaAudioExt = (a) => {
+        if (!a) return 'mp3';
+        const ext = String(a.ext || '').toLowerCase();
+        if (audioExts.has(ext)) return ext;
+        const cType = String(a.contentType || a.content_type || '').toLowerCase();
+        if (cType.includes('mp4') || cType.includes('m4a') || cType.includes('aac')) return 'm4a';
+        if (cType.includes('ogg')) return 'ogg';
+        if (cType.includes('wav')) return 'wav';
+        if (cType.includes('flac')) return 'flac';
+        return 'mp3';
+      };
       const captions = [];
 
       const rawCaptions = Array.isArray(media.captions) ? media.captions : [];
@@ -2928,7 +3044,13 @@
             encodeURIComponent(lang);
           const capResp = await fetch(capUrl);
           if (capResp.ok) {
-            const vtt = await capResp.text();
+            const capBuf = await capResp.arrayBuffer();
+            let vtt = '';
+            try {
+              vtt = new TextDecoder('utf-8', { fatal: true }).decode(capBuf);
+            } catch (_) {
+              vtt = new TextDecoder('windows-1252').decode(capBuf);
+            }
             if (vtt && vtt.trim().startsWith('WEBVTT')) {
               captions.push({ lang: lang, url: capUrl, vtt: vtt });
             }
@@ -2938,10 +3060,26 @@
         }
       }
 
+      if (bestAudio) {
+        return {
+          ok: true,
+          wistiaId: wistiaId,
+          name: media.name || '',
+          isAudio: true,
+          audioUrl: bestAudio.url,
+          audioExt: inferWistiaAudioExt(bestAudio),
+          mp4Url: null,
+          size: bestAudio.size || null,
+          label: media.name || 'Wistia Audio',
+          captions: captions
+        };
+      }
+
       return {
         ok: true,
         wistiaId: wistiaId,
         name: media.name || '',
+        isAudio: false,
         mp4Url: best ? best.url : null,
         width: best ? best.width : null,
         height: best ? best.height : null,
@@ -2974,6 +3112,7 @@
   /** Queue non-DRM MP4 downloads via our bounded-concurrency queue + broken-file cleanup. */
   const videoDownloadQueue = [];
   const activeVideoDownloads = new Map(); // downloadId -> queueItem
+  const activeAssetDownloads = new Map(); // downloadId -> { archiveFolder, courseId, path, url, kind, attempt }
   let videoQueueCancelled = false;
   let videoQueuePumping = false;
   let videoQueueStats = { total: 0, completed: 0, failed: 0 };
@@ -3115,9 +3254,151 @@
     videoQueueStats = { total: 0, completed: 0, failed: 0 };
   }
 
+  function audioExtFromMime(rawMime) {
+    const m = String(rawMime || '').toLowerCase();
+    if (m.includes('audio/mpeg') || m.includes('audio/mp3')) return 'mp3';
+    if (m.includes('audio/mp4') || m.includes('audio/x-m4a') || m.includes('audio/m4a') || m.includes('audio/aac')) return 'm4a';
+    if (m.includes('audio/wav') || m.includes('audio/x-wav') || m.includes('audio/wave')) return 'wav';
+    if (m.includes('audio/opus')) return 'opus';
+    if (m.includes('audio/ogg') || m.includes('audio/vorbis')) return 'ogg';
+    if (m.includes('audio/flac') || m.includes('audio/x-flac')) return 'flac';
+    if (m.includes('audio/webm')) return 'weba';
+    return '';
+  }
+
+  async function healMisnamedPdfAudioOnDisk(item, info, oldDownloadId) {
+    const newExt = audioExtFromMime(info && info.mime);
+    if (!newExt || !item || !item.path || !item.url) return;
+    const newPath = item.path.replace(/\.pdf$/i, '.' + newExt);
+    if (newPath === item.path) return;
+    try {
+      const replacementId = await downloadDirectUrlToArchiveDisk(item.archiveFolder, item.courseId, newPath, item.url);
+      if (replacementId != null) {
+        activeAssetDownloads.set(replacementId, Object.assign({}, item, { path: newPath, kind: 'audio', attempt: 1 }));
+      }
+      await cleanupDownloadIds([oldDownloadId]);
+      // Update STORE_COURSES + course.json so Desktop & future scans know this is audio!
+      const record = await idbGet(STORE_COURSES, item.courseId);
+      if (record && record.manifest && Array.isArray(record.manifest.modules)) {
+        const parts = newPath.split('/');
+        if (parts.length >= 3) {
+          const modId = parts[0];
+          const lessonId = parts[1];
+          const oldFileRel = item.path.slice(modId.length + lessonId.length + 2);
+          const newFileRel = parts.slice(2).join('/');
+          const mod = record.manifest.modules.find((m) => m.id === modId);
+          const lesson = mod ? (mod.lessons || []).find((l) => l.id === lessonId) : null;
+          if (lesson && Array.isArray(lesson.assets)) {
+            let changed = false;
+            for (const a of lesson.assets) {
+              if (a && a.file === oldFileRel) {
+                a.type = 'audio';
+                a.file = newFileRel;
+                a.status = 'archived';
+                changed = true;
+              }
+            }
+            if (changed) {
+              await idbPut(STORE_COURSES, record);
+              await writeFileToArchiveDisk(
+                item.archiveFolder,
+                item.courseId,
+                'course.json',
+                JSON.stringify(record.manifest, null, 2),
+                'application/json;charset=utf-8'
+              ).catch(() => {});
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  async function markVideoDrmOnlyIfEncryptedStreams(courseId, relVideoPath) {
+    try {
+      const record = await idbGet(STORE_COURSES, courseId);
+      if (!record || !record.manifest) return;
+      const parts = String(relVideoPath || '').split('/');
+      if (parts.length < 3) return;
+      const modId = parts[0];
+      const lessonId = parts[1];
+      const key = modId + '/' + lessonId;
+      const streams = (record.streamsByLesson && record.streamsByLesson[key]) || [];
+      const hasOnlyEncryptedStreams =
+        streams.length > 0 &&
+        !streams.some((s) => s && s.kind === 'mp4') &&
+        streams.some(
+          (s) =>
+            s &&
+            (s.drmProtected ||
+              /\.mpd(\?|$|#)/i.test(String(s.url || '')) ||
+              /(?:\bwidevine\b|\bfairplay\b|\bplayready\b|\bvdocipher\b|\binkrypt\b|[/_.-](?:drm|cenc)(?:[/_.-]|$))/i.test(
+                String(s.url || '').split('?')[0]
+              ))
+        );
+      if (!hasOnlyEncryptedStreams) return;
+      const mod = (record.manifest.modules || []).find((m) => m.id === modId);
+      const lesson = mod ? (mod.lessons || []).find((l) => l.id === lessonId) : null;
+      const videoAsset = lesson ? (lesson.assets || []).find((a) => a && a.type === 'video') : null;
+      if (videoAsset) {
+        videoAsset.status = 'drm-protected';
+        await idbPut(STORE_COURSES, record);
+      }
+    } catch (_) {}
+  }
+
   if (Spec && Spec.extApi && Spec.extApi.downloads && Spec.extApi.downloads.onChanged) {
     Spec.extApi.downloads.onChanged.addListener((delta) => {
-      if (!delta || delta.id == null || !activeVideoDownloads.has(delta.id)) return;
+      if (!delta || delta.id == null) return;
+      if (delta.state && (delta.state.current === 'complete' || delta.state.current === 'interrupted')) {
+        revokePendingBlobUrl(delta.id);
+      }
+      if (activeAssetDownloads.has(delta.id)) {
+        const assetItem = activeAssetDownloads.get(delta.id);
+        const nextState = delta.state && delta.state.current;
+        if (nextState === 'complete') {
+          activeAssetDownloads.delete(delta.id);
+          (async () => {
+            try {
+              const found = await Spec.extApi.downloads.search({ id: delta.id });
+              const info = found && found[0];
+              if (
+                assetItem.kind === 'pdf' &&
+                /\.pdf$/i.test(assetItem.path || '') &&
+                info &&
+                /^audio\//i.test(info.mime || '')
+              ) {
+                await healMisnamedPdfAudioOnDisk(assetItem, info, delta.id);
+                return;
+              }
+            } catch (_) {}
+            scheduleDesktopInboxRelay();
+          })().catch(() => {});
+        } else if (nextState === 'interrupted') {
+          activeAssetDownloads.delete(delta.id);
+          (async () => {
+            await cleanupDownloadIds([delta.id]);
+            if (assetItem.attempt < 1 && assetItem.url) {
+              setTimeout(() => {
+                downloadDirectUrlToArchiveDisk(
+                  assetItem.archiveFolder,
+                  assetItem.courseId,
+                  assetItem.path,
+                  assetItem.url
+                )
+                  .then((retryId) => {
+                    if (retryId != null) {
+                      activeAssetDownloads.set(retryId, Object.assign({}, assetItem, { attempt: assetItem.attempt + 1 }));
+                    }
+                  })
+                  .catch(() => {});
+              }, 1000);
+            }
+          })().catch(() => {});
+        }
+        return;
+      }
+      if (!activeVideoDownloads.has(delta.id)) return;
       const item = activeVideoDownloads.get(delta.id);
       if (!delta.state || !delta.state.current) return;
       const nextState = delta.state.current;
@@ -3154,6 +3435,7 @@
             }, 1500 * item.attempt);
           } else {
             videoQueueStats.failed++;
+            await markVideoDrmOnlyIfEncryptedStreams(item.courseId, item.path);
             syncVideoQueueJobUi();
             pumpVideoDownloadQueue().catch(() => {});
           }
@@ -3173,6 +3455,7 @@
             }, 1500 * item.attempt);
           } else {
             videoQueueStats.failed++;
+            await markVideoDrmOnlyIfEncryptedStreams(item.courseId, item.path);
             syncVideoQueueJobUi();
             pumpVideoDownloadQueue().catch(() => {});
           }
@@ -3201,17 +3484,63 @@
     let skippedValid = 0;
     const itemsToQueue = [];
 
+    let pdfsRepaired = 0;
     for (const mod of (record.manifest.modules || [])) {
       for (const lesson of (mod.lessons || [])) {
         const key = mod.id + '/' + lesson.id;
-        const relVideoPath = key + '/video.mp4';
-        const streams = (record.streamsByLesson && record.streamsByLesson[key]) || [];
-        const videoAsset = (lesson.assets || []).find((a) => a.type === 'video');
-
-        if ((videoAsset && videoAsset.status === 'drm-protected') || streams.some((s) => s.drmProtected)) {
-          skippedDrm++;
-          continue;
+        // Backfill any missing archived PDF or audio assets that carry an `externalUrl`
+        for (const a of (lesson.assets || [])) {
+          if (!a || (a.type !== 'pdf' && a.type !== 'audio') || !a.file || !a.externalUrl) continue;
+          const relAssetPath = key + '/' + String(a.file).replace(/^\.\//, '');
+          if (preflight.verifyDisk && preflight.diskPaths.has(relAssetPath)) continue;
+          try {
+            const downloadId = await downloadDirectUrlToArchiveDisk(archiveFolder, record.manifest.id, relAssetPath, a.externalUrl);
+            if (downloadId != null) {
+              activeAssetDownloads.set(downloadId, {
+                archiveFolder: archiveFolder,
+                courseId: record.manifest.id,
+                path: relAssetPath,
+                url: a.externalUrl,
+                kind: a.type,
+                attempt: 0
+              });
+            }
+            pdfsRepaired++;
+            await new Promise((r) => setTimeout(r, 80));
+          } catch (_) {}
         }
+        const streams = (record.streamsByLesson && record.streamsByLesson[key]) || [];
+        // Also repair missing audio streams recorded in `streamsByLesson` when no on-disk audio exists yet
+        const hasAudioOnDisk = preflight.verifyDisk && Array.from(preflight.diskPaths).some(
+          (p) => p.startsWith(key + '/') && /\.(mp3|m4a|wav|ogg|oga|flac|opus|aac|weba)$/i.test(p)
+        );
+        if (!hasAudioOnDisk) {
+          let repairAudioIdx = 0;
+          for (const st of streams) {
+            if (!st || st.kind !== 'audio' || st.drmProtected || !st.url) continue;
+            repairAudioIdx++;
+            const extMatch = (st.ext && String(st.ext).toLowerCase()) || ((String(st.url).match(/\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)(\?|$|#)/i) || [])[1] || 'mp3').toLowerCase();
+            const relAudioPath = key + '/assets/' + Spec.safeFileSegment(String(st.label || '').replace(/\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|weba)$/i, ''), 'audio_' + Spec.padIndex(repairAudioIdx, 2)) + '.' + extMatch;
+            if (preflight.verifyDisk && preflight.diskPaths.has(relAudioPath)) continue;
+            try {
+              const downloadId = await downloadDirectUrlToArchiveDisk(archiveFolder, record.manifest.id, relAudioPath, st.url);
+              if (downloadId != null) {
+                activeAssetDownloads.set(downloadId, {
+                  archiveFolder: archiveFolder,
+                  courseId: record.manifest.id,
+                  path: relAudioPath,
+                  url: st.url,
+                  kind: 'audio',
+                  attempt: 0
+                });
+              }
+              pdfsRepaired++;
+              await new Promise((r) => setTimeout(r, 80));
+            } catch (_) {}
+          }
+        }
+        const relVideoPath = key + '/video.mp4';
+        const videoAsset = (lesson.assets || []).find((a) => a.type === 'video');
 
         // Skip only if a VALID (>= 100 KB) video file already exists on disk!
         if (preflight.verifyDisk && preflight.diskPaths.has(relVideoPath)) {
@@ -3219,12 +3548,13 @@
           continue;
         }
 
+        // Always try resolving a playable MP4 FIRST before checking DRM status!
         const wistiaStream =
           streams.find((s) => s.wistiaId) ||
           ((videoAsset && Array.isArray(videoAsset.streams)) ? videoAsset.streams.find((s) => s.wistiaId) : null);
         const mp4Stream =
-          streams.find((s) => s.kind === 'mp4' && !s.drmProtected) ||
-          ((videoAsset && Array.isArray(videoAsset.streams)) ? videoAsset.streams.find((s) => s.kind === 'mp4' && !s.drmProtected) : null);
+          streams.find((s) => s.kind === 'mp4') ||
+          ((videoAsset && Array.isArray(videoAsset.streams)) ? videoAsset.streams.find((s) => s.kind === 'mp4') : null);
 
         let freshUrl = mp4Stream ? mp4Stream.url : '';
         if (wistiaStream && wistiaStream.wistiaId) {
@@ -3234,8 +3564,21 @@
           }
         }
 
+        if (freshUrl && videoAsset && videoAsset.status === 'drm-protected') {
+          videoAsset.status = 'expected';
+          if (Array.isArray(videoAsset.streams)) {
+            videoAsset.streams.forEach((s) => {
+              if (s) s.drmProtected = false;
+            });
+          }
+        }
+
         if (!freshUrl && !(wistiaStream && wistiaStream.wistiaId)) {
-          if (videoAsset) skippedNoMp4++;
+          if ((videoAsset && videoAsset.status === 'drm-protected') || streams.some((s) => s.drmProtected)) {
+            skippedDrm++;
+          } else if (videoAsset) {
+            skippedNoMp4++;
+          }
           continue;
         }
 
@@ -3271,7 +3614,8 @@
       skippedValid: skippedValid,
       cleanedBroken: cleanedBroken,
       skippedDrm: skippedDrm,
-      skippedNoMp4: skippedNoMp4
+      skippedNoMp4: skippedNoMp4,
+      pdfsRepaired: pdfsRepaired
     };
   }
 
@@ -3349,13 +3693,34 @@
     return { ok: true, filename: record.manifest.id + '_course.json' };
   }
 
-  /** Build lightweight summary cards for the popup's "Courses" tab. */
+  /** Build lightweight summary cards for the popup's "Courses" tab (auto-healing phantom DRM entries). */
   async function listCoursesSummary() {
     const all = await idbGetAll(STORE_COURSES);
+    const settings = await Spec.getSettings().catch(() => ({}));
+    const archiveFolder = Spec.sanitizeArchiveFolder(settings.archiveFolder);
     const summaries = [];
     for (const rec of all) {
       const files = await idbGetFilesByCourse(rec.id);
-      const manifest = rec.manifest || {};
+      let manifest = rec.manifest || {};
+      if (manifest && Array.isArray(manifest.modules)) {
+        const recCheck = Spec.reconcileCourseManifest(manifest, { verifyDisk: false });
+        if (
+          recCheck &&
+          recCheck.stats &&
+          (recCheck.stats.removedLegacyAssets > 0 || recCheck.stats.repairedMissingOnDisk > 0)
+        ) {
+          manifest = recCheck.manifest;
+          rec.manifest = manifest;
+          await idbPut(STORE_COURSES, rec).catch(() => {});
+          writeFileToArchiveDisk(
+            archiveFolder,
+            rec.id,
+            'course.json',
+            JSON.stringify(manifest, null, 2),
+            'application/json;charset=utf-8'
+          ).catch(() => {});
+        }
+      }
       let totalLessons = 0;
       let archivedAssets = 0;
       let pendingQuizzes = 0;

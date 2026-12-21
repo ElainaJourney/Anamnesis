@@ -99,7 +99,7 @@ Canonical `kind` names (leaf = one response shape; composite = contains other no
 | Ordering | `order.items`, `order.tokens`, `order.graphic` |
 | Matching | `match.pairs`, `categorize` |
 | Placement | `drag.place`, `mark.words` |
-| Speech | `speak.repeat`, `speak.free` |
+| Speech | `speak.repeat`, `speak.free`, `speak.prosody` |
 | Media | `media.listen`, `media.watch` |
 | Cards | `card.flashcard`, `card.cloze`, `card.occlusion` |
 | Interactive | `slider`, `graph.plot`, `simulation`, `construct` |
@@ -116,6 +116,7 @@ Canonical `kind` names (leaf = one response shape; composite = contains other no
 | `activity.quest` | goal-driven scene graph (fetch quest / adventure) |
 | `activity.roleplay` | open-ended spoken/typed conversation (`assistant`-graded) |
 | `activity.lab` | interactive sandbox / Loci lab |
+| `activity.prosody` | visual melody, pitch-contour, rhythm & intonation lab |
 
 ### Aliases
 
@@ -124,7 +125,8 @@ the model: `radio`→`choice.single`, `checkbox`→`choice.multiple`, `true_fals
 `textEntry`→`text.short`, `extendedText`→`text.long`, `gapMatch`→`cloze`, `orderInteraction`→`order.items`,
 `matchInteraction`→`match.pairs`, `hottext`/`mark_the_words`→`mark.words`, `fill_in_the_blanks`/`drag_the_words`→`cloze`,
 `match_media`→`match.pairs`, `input_table`→`table.input`, `word_enter`→`text.short`,
-`word_options`→`choice.single`, `highlight`→`mark.words`, `reorder`→`order.tokens`, `drag_and_drop`→`drag.place`, etc.
+`word_options`→`choice.single`, `highlight`→`mark.words`, `reorder`→`order.tokens`,
+`drag_and_drop`→`drag.place`, `intonation`/`prosody`/`melody`/`pitch_curve`→`speak.prosody`, etc.
 
 An **unknown kind is not an error** — clients show a "not supported in this client" fallback and
 preserve the payload untouched, so older clients never corrupt newer content.
@@ -170,6 +172,35 @@ For real-life typing/speaking instead of forced button picking, an activity scen
   ]
 }
 ```
+
+### Visual Melody & Intonation Curves (`speak.prosody` & `activity.prosody`)
+
+For zero-LLM visual pitch, tone, vowel-length, rhythm, public-speaking, and music ear-training labs, native courses can embed `speak.prosody` leaves (individually or inside an `activity.prosody` composite lab). Pitch and energy contours are compared locally using classical `YIN` pitch extraction and Dynamic Time Warping (`DTW`) alignment — zero neural models required:
+
+```json
+{
+  "id": "de:prosody:stadt-vs-staat",
+  "kind": "speak.prosody",
+  "version": 1,
+  "stimulus": { "audio": { "asset": "audio/staat.opus", "start": 0.0, "end": 1.4, "text": "Staat" } },
+  "prompt": "Match the long vowel and falling sentence melody.",
+  "payload": {
+    "targetText": "Staat",
+    "language": "de",
+    "focus": "vowel_length",
+    "referenceCurve": {
+      "hopMs": 10,
+      "f0Hz": [210.0, 204.0, 188.0],
+      "energy": [0.4, 0.9, 0.3]
+    }
+  },
+  "grading": "key",
+  "grader": { "source": "key", "version": "yin-dtw-1" }
+}
+```
+
+- `focus`: `"intonation" | "tone" | "vowel_length" | "stress" | "melody"`.
+- `referenceCurve` is optional: when omitted, clients extract the reference contour directly from `stimulus.audio` (or the linked teacher `.vtt` clip) with `YIN` DSP at playback time.
 
 Because a quest has **state** (current scene, flags, inventory, branch history), it needs a
 **session** separate from the content:

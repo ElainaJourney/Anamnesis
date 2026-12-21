@@ -1,6 +1,6 @@
 # Background Indexing, Spoken/Typed Practice & Dialogue Bridging
 
-**Status:** Design & Slice 1 core contracts implemented (`core/src/practice.rs`, `core/src/content.rs::Scene::Beat`, `core/src/loci.rs::parse_markdown_beats`, plugin catalog entries in `core/src/plugins.rs`) · Runtime execution adapters proposed
+**Status:** Full Tier 2 & Tier 3 pipeline **implemented** — Tier 2 ONNX embeddings, Tier 3 managed `llama.cpp` sidecar, Tier 3 library/concept-graph structuring (`origin: "tier3"` + DIY-MKG review), classical diagnostics/vocab guardrails, open-response diagnostic feedback (`grading: "assistant"`), Community Bridge Pack distillation, and messy PDF worksheet rescue (`state/worksheet-rescue/`) (`core/src/practice.rs`, `core/src/analysis.rs`, `core/src/worksheet.rs`, `desktop/src-tauri/src/onnx_embed.rs`, `desktop/src-tauri/src/llm_bridge.rs`) · Idle video slide OCR next in roadmap
 **Boundary:** `VISION.md` §2 (Strict Human-First Ethos, Zero-Bloat On-Demand Tool Plugins, Zero CLI for End Users) · Precedence rules: [`docs/ANALYSIS_TIERS.md`](./ANALYSIS_TIERS.md)
 
 ---
@@ -12,7 +12,7 @@
 3. **First-Run Setup Bundles (Suggested vs. Barebones):**
    - **Essential Local Bundle:** `org.anamnesis.runtime.onnx` — Tier 2 embeddings, idle PDF & video slide OCR, **STT**, **TTS**, and pronunciation feedback (**no** Tier 3 LLM).
    - **Full Suggested Bundle:** `org.anamnesis.runtime.onnx` + `org.anamnesis.runtime.llm` — everything in Essential (including **STT & TTS**) **plus** Tier 3 dialogue bridging, open practice, diagnostic feedback, and library structure suggestions.
-   - **Barebones:** None installed (`0 MB` extra; learners can install individual runtimes anytime).
+   - **Barebones:** Core player + **Freenet community backbone** + the full **Classical ML & DSP engine (`0 MB` of neural models)**; skips optional voice/OCR/embedding/dialogue model bundles until you want them.
 4. **Pure-Rust core (`anamnesis-core`):** `core/Cargo.toml` stays 100% pure Rust with no C++ or network crates. Runtimes plug in behind traits defined in `core/src/practice.rs`.
 5. **Content stays read-only; provenance is everywhere:** Courses (`courses/*`) and world vault notes (`world/loci/*`) are never modified by the app. All derived outputs (embeddings, OCR caches, generated `.vtt` transcripts, video slide indices, practice sessions, and creator signals) live under `<archiveRoot>/state/` or `<archiveRoot>/users/<id>/state/` and carry `origin` (`native` = `user` > `tier3` > `tier2` > `tier1`, ranked solely via `core::analysis::origin_rank`).
 6. **Subject-agnostic:** Everything here works across every UDC branch—languages (`811.*`), 3D/CAD, electronics, architecture, anatomy, history, and science—not only language courses.
@@ -150,3 +150,35 @@ Story-beat writers author branching scenes directly in `world/loci/story-beats/*
 - Both `->` and `→` are accepted inside `Anchor -> \`target-id\`:`.
 - If a beat has neither `Anchor` nor `Next`, it defaults to `next: "end"`, and an implicit `Scene::End { id: "end" }` node is appended whenever `"end"` is referenced.
 - If a character has a `voice_pack:` frontmatter field in `world/loci/characters/<id>.md`, dynamic off-script bridges use that consented voice pack while beat `Audio:` files always play first.
+
+---
+
+## 6. Classical ML & Signal-Processing Exoskeleton (Zero-LLM & LLM Force Multiplier)
+
+**Build order:** Ship the **Classical ML & DSP layer first** (before wiring the optional Tier 3 LLM sidecar). It delivers immediate magic to **100% of learners** — including older hardware, Barebones setups, and people who prefer zero LLMs on their device — while serving as a high-precision exoskeleton when an opt-in local LLM *is* enabled.
+
+### A. Universal Cross-Language & Cross-Subject Foundation
+1. **Unicode Normalization + Sliding Character `1–5`-Grams:** Works identically across every human script without heavy neural tokenizers — absorbing typos and missing diacritics on alphabetic/syllabic scripts (Latin, Cyrillic, Arabic, Devanagari, Greek, decomposed Hangul jamo) and matching compound words on spaceless scripts (Mandarin/Cantonese, Japanese Kanji/Kana, Thai).
+2. **Data-Driven `< 500 KB` Language & Subject Packs:** Rather than hardcoding rules in Rust, `lang-<iso>` packs supply frequency lists, grapheme-to-IPA tables, and common beginner error patterns; tool/subject packs supply hotkey synonym tables and structural checks (Blender, filmmaking, CAD, electronics, math).
+3. **Bayesian Knowledge Tracing (BKT) / Elo Skill-vs-Difficulty Tracking:** Subject-agnostic probability math over `events.jsonl` concept tags (`de:grammar:dative`, `3d:blender:bevel`, `film:lighting:three-point`, `elec:kicad:schematic`), distinguishing a one-off slip from a genuine conceptual gap.
+4. **Deterministic Misconception Inspectors:** Zero-hallucination checkers catching real beginner pitfalls before any model runs — grammar morphology (`die Tisch` → `der Tisch`), Blender unapplied scale / non-manifold edges, filmmaking 180° axis / shutter mismatches, or math/electronics unit errors (`kΩ` vs `Ω`).
+
+### B. The 5 Force-Multiplier Loops for Optional Local LLMs (`1B–4B`)
+1. **85–90% Compute Shield:** Classical n-grams, TF-IDF, and Community Bridge Packs resolve most quest turns and searches in `< 5 ms` with near-zero CPU/battery draw; the LLM only wakes up for genuinely novel detours or open-ended dialogue.
+2. **Surgical `~250`-Token Micro-Prompts:** BM25 + embeddings retrieve only the top 2 relevant lore lines and top 2 teacher `.vtt` quotes, letting a small local model run `10–15×` faster with far fewer hallucinations.
+3. **Pre-Computed Verified Diagnostics:** Deterministic morphology/unit/tool checks run *first* (`0.2 ms`) and pass verified facts + exact teacher clip citations *into* the LLM so debriefs explain real mistakes instead of inventing fake corrections.
+4. **Post-Generation Classical Guardrail:** A `0.1 ms` vocab/concept scorer checks LLM draft replies before display (e.g., catching `C1` vocabulary leaking into an `A1` scene) and requests simpler phrasing when needed.
+5. **The Distillation Flywheel:** Human-verified detours (`origin: "user"`) and approved `conceptEdges` condense back into `< 1 KB` **Community Bridge Packs** with n-gram/vector signatures — making **Zero-LLM Barebones** smarter over time for everyone.
+
+### C. The 7 Zero-LLM Magical Capabilities
+1. **Cross-Course "Aha! Micro-Refreshers":** Prerequisite-graph belief propagation walks backward along `conceptEdges` whenever a learner misses consecutive items or replays the same clip, surfacing the exact 30–45 second building-block clip from an *earlier* course.
+2. **Zero-Typing Auto-Mined Audio/Video Cloze Cards:** TF-IDF salience + morphological distractor mining turns real teacher `.vtt` `MediaClip`s into multimedia cloze flashcards with the real instructor's voice on the back — zero manual typing and zero AI-authored sentences.
+3. **"Leech Pair" Detection & Contrast Cards (+ *Loci* Separation):** Pairwise confusion-matrix tracking spots mixed-up pairs (`kennen` vs. `wissen`, `der` vs. `das`, `Bevel` vs. `Chamfer`, `Aperture` vs. `Shutter`), surfacing side-by-side 2D Contrast Cards and placing confused concepts on distinct spatial landmarks in *Loci*.
+4. **Unified Pronunciation & Intonation Trainer (`speak.prosody` / `activity.prosody`):** Combines pure DSP (`YIN` pitch extraction + Dynamic Time Warping `DTW` alignment — `0 MB` models) with local/browser speech-recognition word & phoneme alignment to score both *what* you said and *how* it sounded in one attempt, paired with a 4-rung mimicry reference chain: Human Teacher slice → Prosody-Shaped Piper TTS → OS TTS → Harmonic Curve Hum. First-class content kinds are registered in `core/src/content.rs` and `docs/CONTENT_MODEL.md`.
+5. **Smart Video Timeline (Auto-Chapters, Silence Trim & Whiteboard Cleanup):** Perceptual `64-bit dHash` frame change detection adds chapter ticks to unchaptered lectures; audio RMS/VAD glides over dead air during board erasures; Sauvola adaptive thresholding turns dim board frames into crisp study diagrams.
+6. **Personalized Memory Half-Life & Anti-Burnout "Peak Stop" Pacing:** Fits personal FSRS decay weights after ~150–200 reviews and uses CUSUM response-latency drift detection to gently suggest stopping when working memory saturates (anti-toxic, never farming empty streaks).
+7. **"Goldilocks (`95–98%` Known)" Story & Open-Video Matcher:** Intersects imported open readers (Bloom Library / Gutenberg) and Open Video transcripts against the learner's live FSRS concept graph to highlight comprehensible-input media right in the sweet spot.
+
+### D. Audio-File Parity & Adaptive *Loci* Journey Weaver
+- **Full Video + Audio Parity:** Every capability that reads audio from a video — `.vtt` clip extraction (`audio.mp3`, `audio.m4a`, `audio.ogg`, `audio.wav`, `audio.opus`, `podcast.mp3`, `lesson.mp3` + `<stem>.vtt` / `audio.vtt` / `transcript.vtt`), background STT job discovery, Teacher Clip Search (`audio_clip` & `video_clip`), Smart Coach refreshers & cloze drills, Visual Melody `YIN`/`DTW` prosody drills, clickable transcript seeking, playback speed (`0.75×–2×`), progress resume, and Seed Bank seeding — applies identically to standalone audio files.
+- **Human-Authored Story Arcs + ML Journey Weaver (`world/loci/_templates/story-arc.md` & `core/src/classical_ml.rs::weave_adaptive_learning_path`):** Humans author narrative arc frameworks in Obsidian (`world/loci/story-arcs/*.md` with `### Chapter: <id>` blueprints specifying `location`, `characters`, `udc_code`, `level`, `concepts`, `modalities`, and `unlock_beat`). The pure-Rust weaver dynamically slots every shelved course, video, audio lesson, mapped book page range, practice checkpoint, and `LociStoryBeat` quest into those chapters, collapses cross-course `lessonOverlaps` (`score ≥ 45`) into expandable **Alternate Teacher Angles**, injects prerequisite micro-refreshers ahead of weak BKT skills, respects UDC `2` religious neutrality, and automatically re-weaves whenever new content is added. Classic course-by-course study (`Shelf List` / `Atlas Map`) stays one click away.

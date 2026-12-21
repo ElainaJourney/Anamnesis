@@ -13,9 +13,12 @@
     downloadAppUpdate,
     getAppConfig,
     getArchiveHealth,
+    getLlmDownloadProgress,
     getLociWorld,
     getProfilesSnapshot,
+    getSpeechDownloadProgress,
     getStreakSummary,
+    installLocalLlmPreset,
     listCourses,
     runArchiveAutofix,
     switchLearnerProfile,
@@ -28,9 +31,15 @@
   import LociWorldView from './lib/LociWorldView.svelte';
   import SyncView from './lib/SyncView.svelte';
   import { startGamepadController } from './lib/gamepad.js';
+  import { VOICE_LANGUAGES } from './lib/languages.js';
 
   const TAB_ORDER = ['courses', 'practice', 'loci', 'sync'];
   let activeTab = $state('courses'); // 'courses' | 'practice' | 'loci' | 'sync'
+  let pendingLessonJump = $state(null);
+  let pendingExpedition = $state(null);
+  let pendingArcade = $state(null);
+  let pendingConversation = $state(null);
+  let pendingOpenSubjectExplorer = $state(false);
   let theme = $state('dark');
   let bigScreenMode = $state(false);
   let controllerName = $state('');
@@ -42,6 +51,8 @@
     users: []
   });
   let profileMenuOpen = $state(false);
+  let flameMenuOpen = $state(false);
+  let quickGuideOpen = $state(false);
   let newProfileName = $state('');
   let newProfileAvatar = $state('🧭');
   let creatingProfile = $state(false);
@@ -53,6 +64,51 @@
   let updateReport = $state(null);
   let downloadingUpdate = $state(false);
   let updateDownloadMsg = $state('');
+  let speechProgress = $state(null);
+  let speechPollTimer = null;
+  let llmProgress = $state(null);
+  let llmErrorDismissed = $state(false);
+  let llmPollTimer = null;
+
+  function ensureSpeechPoll() {
+    if (speechPollTimer) return;
+    speechPollTimer = setInterval(async () => {
+      const p = await getSpeechDownloadProgress().catch(() => null);
+      speechProgress = p;
+      if (!p || !p.active) {
+        clearInterval(speechPollTimer);
+        speechPollTimer = null;
+      }
+    }, 600);
+  }
+
+  async function checkSpeechProgressNow() {
+    const p = await getSpeechDownloadProgress().catch(() => null);
+    speechProgress = p;
+    if (p && p.active) ensureSpeechPoll();
+  }
+
+  function ensureLlmPoll() {
+    if (llmPollTimer) return;
+    llmPollTimer = setInterval(async () => {
+      const p = await getLlmDownloadProgress().catch(() => null);
+      llmProgress = p;
+      if (p && p.active) llmErrorDismissed = false;
+      if (!p || !p.active) {
+        clearInterval(llmPollTimer);
+        llmPollTimer = null;
+      }
+    }, 800);
+  }
+
+  async function checkLlmProgressNow() {
+    const p = await getLlmDownloadProgress().catch(() => null);
+    llmProgress = p;
+    if (p && p.active) {
+      llmErrorDismissed = false;
+      ensureLlmPoll();
+    }
+  }
   let courses = $state([]);
   let lociWorld = $state({ characters: [], locations: [], storyBeats: [], vaultPath: '' });
   let streak = $state({
@@ -63,7 +119,18 @@
     quizCount: 0,
     averageQuizScore: null,
     totalStudyMinutes: 0,
-    totalEvents: 0
+    totalEvents: 0,
+    flame: {
+      studyPct: 0,
+      craftPct: 0,
+      givePct: 0,
+      combinedPct: 0,
+      restBufferActive: false,
+      restBufferHoursLeft: 0,
+      rekindlingBoostActive: false,
+      emberFloorPct: 12,
+      statusLabel: 'Unlit hearth · Start a lesson or review to spark your Loci Flame'
+    }
   });
 
   function applyTheme(nextTheme) {
@@ -176,6 +243,8 @@
 
   onMount(() => {
     refreshAll();
+    checkSpeechProgressNow();
+    checkLlmProgressNow();
     checkForAppUpdate()
       .then((rep) => {
         if (rep && rep.available) updateReport = rep;
@@ -213,15 +282,29 @@
       isFullscreen = Boolean(document.fullscreenElement);
     };
     document.addEventListener('fullscreenchange', onFsChange);
-    // Periodically refresh streaks so live Firefox Extension & Godot events appear automatically
+    // Periodically refresh streaks, newly added courses & background voice download status
     const timer = setInterval(async () => {
-      const sum = await getStreakSummary().catch(() => null);
+      checkSpeechProgressNow();
+      checkLlmProgressNow();
+      const [sum, nextCourses] = await Promise.all([
+        getStreakSummary().catch(() => null),
+        listCourses().catch(() => null)
+      ]);
       if (sum) streak = sum;
-    }, 10000);
+      if (
+        nextCourses &&
+        (nextCourses.length !== courses.length ||
+          nextCourses.some((c, i) => c.id !== courses[i]?.id))
+      ) {
+        courses = nextCourses;
+      }
+    }, 6000);
     return () => {
       stopGamepad();
       document.removeEventListener('fullscreenchange', onFsChange);
       clearInterval(timer);
+      if (speechPollTimer) clearInterval(speechPollTimer);
+      if (llmPollTimer) clearInterval(llmPollTimer);
     };
   });
 </script>
@@ -230,37 +313,94 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark" aria-hidden="true">✦</div>
-      <div>
-        <h1>Anamnesis</h1>
-        <div class="brand-sub">The Library of Loci · Offline Courses · Spaced Repetition</div>
-      </div>
+      <h1>Anamnesis</h1>
     </div>
 
     <nav class="nav-tabs" aria-label="Main Navigation">
       <button class:active={activeTab === 'courses'} onclick={() => (activeTab = 'courses')}>
-        The Library of Loci ({courses.length})
+        🗺️ Atlas ({courses.length})
       </button>
       <button class:active={activeTab === 'practice'} onclick={() => (activeTab = 'practice')}>
-        Practice &amp; Flashcards
+        ⚡ Practice
       </button>
       <button class:active={activeTab === 'loci'} onclick={() => (activeTab = 'loci')}>
-        World of Loci
+        🏛️ World
       </button>
       <button class:active={activeTab === 'sync'} onclick={() => (activeTab = 'sync')}>
-        Friends &amp; Sync
+        🌐 Sync
       </button>
     </nav>
 
     <div class="topbar-right">
-      <span class="badge ok">
-        {streak.currentStreak > 0 ? '🔥 ' : ''}{streak.currentStreak}-day streak · {streak.completedLessonsCount} done
-      </span>
+      <div class="flame-menu-wrap">
+        <button
+          type="button"
+          class="flame-pill"
+          onclick={() => {
+            flameMenuOpen = !flameMenuOpen;
+            if (flameMenuOpen) {
+              profileMenuOpen = false;
+              quickGuideOpen = false;
+            }
+          }}
+          title="Open Loci Flame (Learn)"
+        >
+          <span aria-hidden="true">🔥</span>
+          <span class="mini-meter">
+            <span class="mini-meter-label">Learn</span>
+            <span class="mini-track"><span class="mini-fill study" style={`width:${(streak.flame && streak.flame.studyPct) || 0}%`}></span></span>
+          </span>
+        </button>
+        {#if flameMenuOpen}
+          {@const fl = streak.flame || { studyPct: 0, craftPct: 0, givePct: 0, emberFloorPct: 12, statusLabel: 'Unlit hearth' }}
+          <div class="profile-popover card flame-popover">
+            <div class="popover-head">
+              <strong>Loci Flame</strong>
+              <span class="badge ok">{fl.rekindlingBoostActive ? '2× Rekindle' : `${streak.completedLessonsCount || 0} done`}</span>
+            </div>
+            <div class="flame-detail-row">
+              <div class="flame-detail-label">
+                <span>Learn</span>
+                <strong>{fl.studyPct || 0}%</strong>
+              </div>
+              <div class="flame-track"><div class="mini-fill study" style={`width:${fl.studyPct || 0}%`}></div></div>
+            </div>
+            <div class="muted small-note" style="margin-top:0.45rem;">{fl.statusLabel}</div>
+            <div class="muted small-note" style="margin-top:0.35rem;line-height:1.35;">
+              72-hour rest buffer loses zero charge. Long breaks cool gently to a warm ember ({fl.emberFloorPct || 12}%), never to zero.
+            </div>
+          </div>
+        {/if}
+      </div>
+      <div class="profile-menu-wrap">
+        <button
+          class="secondary small"
+          type="button"
+          onclick={() => {
+            quickGuideOpen = !quickGuideOpen;
+            if (quickGuideOpen) {
+              profileMenuOpen = false;
+              flameMenuOpen = false;
+            }
+          }}
+          title="Quick guide to Anamnesis"
+          aria-label="Quick guide"
+        >
+          ?
+        </button>
+      </div>
       <div class="profile-menu-wrap">
         <button
           class="secondary small profile-pill"
           type="button"
-          onclick={() => (profileMenuOpen = !profileMenuOpen)}
-          title="Switch or add learner profiles sharing this course bank"
+          onclick={() => {
+            profileMenuOpen = !profileMenuOpen;
+            if (profileMenuOpen) {
+              flameMenuOpen = false;
+              quickGuideOpen = false;
+            }
+          }}
+          title="Learner profile & studio preferences"
         >
           <span>{(profiles.activeUser && profiles.activeUser.avatarEmoji) || '🧭'}</span>
           <span>{(profiles.activeUser && profiles.activeUser.displayName) || 'Learner'}</span>
@@ -316,20 +456,54 @@
                 <div class="small-err">{profileError}</div>
               {/if}
             </div>
+            <div class="studio-prefs">
+              <div class="muted small-note">Studio Preferences</div>
+              <div class="studio-pref-row">
+                <button type="button" class="secondary small" onclick={toggleTheme}>
+                  {theme === 'dark' ? '☀ Light' : '☾ Dark'}
+                </button>
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={() => setBigScreenMode(!bigScreenMode)}
+                >
+                  {bigScreenMode ? '🎮 Big Screen On' : '🎮 Big Screen'}
+                </button>
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={() => {
+                    profileMenuOpen = false;
+                    showOnboardingModal = true;
+                  }}
+                >
+                  ⚙ Setup
+                </button>
+              </div>
+              <label class="native-lang-pref">
+                <span class="muted small-note">Native Language</span>
+                <select
+                  class="native-lang-select"
+                  value={(config && config.nativeLanguage) || 'en'}
+                  onchange={async (e) => {
+                    const updated = await updateUserPreferences({
+                      nativeLanguage: e.currentTarget.value
+                    }).catch(() => null);
+                    if (updated) {
+                      config = updated;
+                      setTimeout(checkSpeechProgressNow, 350);
+                    }
+                  }}
+                >
+                  {#each VOICE_LANGUAGES as lang}
+                    <option value={lang.iso}>{lang.label}</option>
+                  {/each}
+                </select>
+              </label>
+            </div>
           </div>
         {/if}
       </div>
-      <button
-        class="secondary small"
-        type="button"
-        onclick={() => setBigScreenMode(!bigScreenMode)}
-        title="Toggle Big Screen / Steam Deck / Controller UI mode"
-      >
-        {bigScreenMode ? '🎮 Big Screen On' : '🎮 Big Screen'}
-      </button>
-      <button class="secondary small" onclick={toggleTheme}>
-        {theme === 'dark' ? 'Light' : 'Dark'}
-      </button>
     </div>
   </header>
 
@@ -368,6 +542,69 @@
       </div>
     {/if}
 
+    {#if speechProgress && speechProgress.active}
+      <div class="card speech-progress-banner">
+        <div class="sp-row">
+          <strong>⬇ Preparing Offline Voice &amp; Speech</strong>
+          <span class="muted" style="font-size:0.84rem;">
+            {speechProgress.stage}
+            {#if speechProgress.totalMb}
+              · {speechProgress.downloadedMb} / {speechProgress.totalMb} MB
+            {:else if speechProgress.downloadedMb > 0}
+              · {speechProgress.downloadedMb} MB
+            {/if}
+            {#if speechProgress.speedMbps > 0}
+              · {speechProgress.speedMbps} MB/s
+            {/if}
+          </span>
+          <strong style="margin-left:auto;color:var(--cyan);">{speechProgress.percent}%</strong>
+        </div>
+        <div class="sp-bar">
+          <div class="sp-fill" style={`width:${speechProgress.percent}%`}></div>
+        </div>
+      </div>
+    {/if}
+
+    {#if llmProgress && llmProgress.active}
+      <div class="card speech-progress-banner">
+        <div class="sp-row">
+          <strong>⬇ Preparing Optional Local Assistant</strong>
+          <span class="muted" style="font-size:0.84rem;">
+            {llmProgress.stage}
+            {#if llmProgress.totalMb}
+              · {Math.round(llmProgress.downloadedMb)} / {Math.round(llmProgress.totalMb)} MB
+            {:else if llmProgress.downloadedMb > 0}
+              · {Math.round(llmProgress.downloadedMb)} MB
+            {/if}
+            {#if llmProgress.speedMbps > 0}
+              · {llmProgress.speedMbps.toFixed(1)} MB/s
+            {/if}
+          </span>
+          <strong style="margin-left:auto;color:var(--cyan);">{llmProgress.percent}%</strong>
+        </div>
+        <div class="sp-bar">
+          <div class="sp-fill" style={`width:${llmProgress.percent}%`}></div>
+        </div>
+      </div>
+    {:else if llmProgress && !llmProgress.active && llmProgress.error && !llmErrorDismissed}
+      <ActionableError
+        title="Optional Local Assistant Download Needs Attention"
+        explanation={llmProgress.error}
+        severity="warning"
+        code="LLM_DOWNLOAD_PAUSED"
+        technicalDetail={llmProgress.error}
+        autoFixLabel="Retry Assistant Download"
+        appVersion={(config && config.appVersion) || ''}
+        onFix={async () => {
+          llmErrorDismissed = false;
+          installLocalLlmPreset('auto').catch(() => {});
+          setTimeout(checkLlmProgressNow, 250);
+          return 'Retrying download in background…';
+        }}
+        onDismiss={() => (llmErrorDismissed = true)}
+      />
+    {/if}
+
     <!-- Friendly Zero-CLI First-Launch Setup Wizard (Library + 2 Bundles/Barebones + Seeding/Data Limit) -->
     {#if (config && !config.setupComplete) || showOnboardingModal}
       <OnboardingWizard
@@ -376,9 +613,64 @@
         onCompleted={async () => {
           showOnboardingModal = false;
           await refreshAll();
+          setTimeout(checkSpeechProgressNow, 400);
+          setTimeout(checkLlmProgressNow, 500);
         }}
         onClose={config && config.setupComplete ? () => (showOnboardingModal = false) : null}
       />
+    {/if}
+
+    {#if quickGuideOpen}
+      <div class="card quick-guide-card">
+        <div class="qg-head">
+          <div>
+            <strong>How Anamnesis Works</strong>
+            <div class="muted small-note">Offline-first learning, zero lock-in, everything on your own disk.</div>
+          </div>
+          <button type="button" class="secondary small" onclick={() => (quickGuideOpen = false)}>Close</button>
+        </div>
+        <div class="qg-grid">
+          <div class="qg-item">
+            <strong>🗺️ Atlas &amp; Outlines</strong>
+            <p class="muted small-note">Explore concepts on the hex map, shelve 0 MB Khan Academy &amp; open outlines, or import local lecture folders and PDFs.</p>
+          </div>
+          <div class="qg-item">
+            <strong>⚡ Practice &amp; Arcade</strong>
+            <p class="muted small-note">Study spaced-repetition Expeditions, Anki decks, interactive pronunciation labs, and reward-free arcade games.</p>
+          </div>
+          <div class="qg-item">
+            <strong>🏛️ World of Loci</strong>
+            <p class="muted small-note">Anchor ideas to real-world places, browse human-crafted lore, and install open-source tool plugins strictly on demand.</p>
+          </div>
+          <div class="qg-item">
+            <strong>🌱 P2P &amp; Seed Bank</strong>
+            <p class="muted small-note">Sync with friends via Invite Codes and donate spare space/bandwidth to replace energy-heavy data centers.</p>
+          </div>
+        </div>
+        <div class="welcome-actions" style="margin-top:0.75rem;">
+          <button
+            type="button"
+            class="small"
+            onclick={() => {
+              quickGuideOpen = false;
+              pendingOpenSubjectExplorer = true;
+              activeTab = 'courses';
+            }}
+          >
+            + Add Subject / Outline
+          </button>
+          <button
+            type="button"
+            class="secondary small"
+            onclick={() => {
+              quickGuideOpen = false;
+              showOnboardingModal = true;
+            }}
+          >
+            ⚙ Re-run Setup Wizard
+          </button>
+        </div>
+      </div>
     {/if}
 
     {#key profiles.activeUserId || 'default'}
@@ -388,13 +680,61 @@
           {lociWorld}
           {config}
           {streak}
+          initialJump={pendingLessonJump}
+          onClearInitialJump={() => (pendingLessonJump = null)}
+          openSubjectExplorerRequested={pendingOpenSubjectExplorer}
+          onClearOpenSubjectExplorer={() => (pendingOpenSubjectExplorer = false)}
+          onStartExpedition={(opts) => {
+            pendingExpedition = opts || {};
+            activeTab = 'practice';
+          }}
+          onStartArcade={(opts) => {
+            pendingArcade = opts || {};
+            activeTab = 'practice';
+          }}
+          onStartConversation={(opts) => {
+            pendingConversation = opts || {};
+            activeTab = 'practice';
+          }}
           onRefresh={refreshAll}
           onConfigUpdated={(updated) => (config = updated)}
         />
       {:else if activeTab === 'practice'}
-        <PracticeView {lociWorld} onStreakUpdated={(s) => (streak = s)} />
+        <PracticeView
+          {lociWorld}
+          nativeLanguage={(config && config.nativeLanguage) || 'en'}
+          practiceVoiceStyle={(config && config.practiceVoiceStyle) || ''}
+          practiceVoiceSource={(config && config.practiceVoiceSource) || ''}
+          practiceOverrideInstructor={Boolean(config?.practiceOverrideInstructor)}
+          autoImportOpenDecks={Boolean(config?.autoImportOpenDecks)}
+          {pendingExpedition}
+          onClearPendingExpedition={() => (pendingExpedition = null)}
+          {pendingArcade}
+          onClearPendingArcade={() => (pendingArcade = null)}
+          {pendingConversation}
+          onClearPendingConversation={() => (pendingConversation = null)}
+          onAddSubject={() => {
+            pendingOpenSubjectExplorer = true;
+            activeTab = 'courses';
+          }}
+          onConfigUpdated={(updated) => (config = updated)}
+          onStreakUpdated={(s) => {
+            if (s) streak = s;
+          }}
+          onJumpToLesson={(target) => {
+            pendingLessonJump = target;
+            activeTab = 'courses';
+          }}
+        />
       {:else if activeTab === 'loci'}
-        <LociWorldView {lociWorld} {streak} />
+        <LociWorldView
+          {lociWorld}
+          {streak}
+          onJumpToLesson={(target) => {
+            pendingLessonJump = target;
+            activeTab = 'courses';
+          }}
+        />
       {:else}
         <SyncView {config} {streak} {courses} onConfigChanged={refreshAll} />
       {/if}
@@ -431,6 +771,36 @@
     min-height: 100vh;
     display: flex;
     flex-direction: column;
+  }
+
+  .speech-progress-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.7rem 0.95rem;
+    border-left: 4px solid var(--cyan);
+  }
+
+  .sp-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    font-size: 0.88rem;
+  }
+
+  .sp-bar {
+    height: 7px;
+    border-radius: 999px;
+    background: var(--border);
+    overflow: hidden;
+  }
+
+  .sp-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--cyan);
+    transition: width 0.25s ease;
   }
 
   .topbar {
@@ -486,11 +856,6 @@
     letter-spacing: 0.015em;
   }
 
-  .brand-sub {
-    font-size: 0.73rem;
-    color: var(--muted);
-  }
-
   .nav-tabs {
     display: flex;
     flex-wrap: wrap;
@@ -534,7 +899,7 @@
   .workspace {
     flex: 1;
     padding: 1.25rem 1.5rem 2.5rem;
-    max-width: 1180px;
+    max-width: 1360px;
     width: 100%;
     margin: 0 auto;
   }
@@ -607,6 +972,115 @@
     display: flex;
     flex-direction: column;
     gap: 0.45rem;
+  }
+
+  .studio-prefs {
+    border-top: 1px solid var(--border);
+    margin-top: 0.65rem;
+    padding-top: 0.6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .studio-pref-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .native-lang-pref {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-top: 0.2rem;
+  }
+
+  .native-lang-select {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 0.32rem 0.5rem;
+    font: inherit;
+    font-size: 0.82rem;
+  }
+
+  .flame-menu-wrap {
+    position: relative;
+  }
+
+  .flame-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.32rem 0.7rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--card-bg);
+    color: var(--text);
+    box-shadow: none;
+    cursor: pointer;
+    font-size: 0.78rem;
+  }
+
+  .flame-pill:hover {
+    border-color: var(--cyan);
+  }
+
+  .mini-meter {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+
+  .mini-meter-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--muted);
+  }
+
+  .mini-track {
+    width: 34px;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+    display: inline-block;
+  }
+
+  .flame-track {
+    width: 100%;
+    height: 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+  }
+
+  .mini-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+
+  .mini-fill.study {
+    background: #17e8e2;
+  }
+
+  .flame-popover {
+    width: 280px;
+  }
+
+  .flame-detail-row {
+    margin-top: 0.45rem;
+  }
+
+  .flame-detail-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.82rem;
+    margin-bottom: 0.22rem;
   }
 
   .avatar-row {
@@ -691,5 +1165,36 @@
   .controller-actions {
     display: flex;
     gap: 0.5rem;
+  }
+
+  .quick-guide-card {
+    border-color: var(--border-glow);
+    margin-bottom: 1rem;
+  }
+
+  .qg-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .qg-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 0.65rem;
+  }
+
+  .qg-item {
+    padding: 0.7rem 0.85rem;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .qg-item p {
+    margin: 0.3rem 0 0;
+    line-height: 1.4;
   }
 </style>

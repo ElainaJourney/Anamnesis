@@ -8,10 +8,17 @@
 //! Prototype scope: correctness depends on a regular PDF text layer. Layout, images and
 //! tables are not recovered, and no confidence threshold is enforced yet.
 
+use crate::analysis::origin_rank;
 use crate::content::{ContentSource, Exercise, Grader, Grading};
+use crate::social::sha256_hex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+
+pub const WORKSHEET_RESCUE_SCHEMA_VERSION: u32 = 1;
 
 static HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -566,6 +573,580 @@ pub fn worksheet_to_exercises(
     out
 }
 
+// ---------------------------------------------------------------------------
+// Tier 3 Messy PDF Worksheet Rescue (`state/worksheet-rescue/<sha256>.json`)
+// ---------------------------------------------------------------------------
+
+/// A skipped exercise block or headerless/table worksheet page queued for optional Tier 3 rescue.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnresolvedWorksheetCandidate {
+    pub candidate_id: String,
+    pub page: usize,
+    pub heading: String,
+    pub raw_text: String,
+    pub solution_context: String,
+}
+
+/// Structured draft returned by the opt-in Tier 3 local LLM for one recovered exercise item.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Tier3RescuedItemDraft {
+    pub kind: String,
+    #[serde(default)]
+    pub page: usize,
+    pub prompt: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub correct: Vec<String>,
+    #[serde(default)]
+    pub source_quote: String,
+}
+
+/// Persisted cache of Tier 3 rescued (and learner-verified) exercises for one PDF, stored under
+/// `<archive_root>/state/worksheet-rescue/<pdf_sha256>.json` (never modifying `courses/*`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RescuedWorksheetCache {
+    pub schema_version: u32,
+    pub course_id: String,
+    pub relative_pdf_path: String,
+    pub pdf_sha256: String,
+    pub generated_at: String,
+    pub model_id: String,
+    #[serde(default)]
+    pub rescued_pages: Vec<usize>,
+    #[serde(default)]
+    pub dismissed_ids: Vec<String>,
+    #[serde(default)]
+    pub exercises: Vec<Exercise>,
+}
+
+fn safe_rescue_key(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        "unknown".to_string()
+    } else {
+        clean
+    }
+}
+
+fn compact_ws_text(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", head.trim_end())
+    } else {
+        head
+    }
+}
+
+fn is_solved_by_tier1(ex: &WorksheetExercise) -> bool {
+    !ex.items.is_empty()
+        && ex.items.len() == ex.solution.len()
+        && ex
+            .items
+            .iter()
+            .zip(ex.solution.iter())
+            .all(|(it, sol)| it.number == sol.number && !sol.text.trim().is_empty())
+}
+
+fn has_solution_keyword(text: &str) -> bool {
+    let low = text.to_lowercase();
+    ["solution", "lösung", "answer key", "antwort", "keys:"]
+        .iter()
+        .any(|k| low.contains(k))
+}
+
+fn looks_like_table_or_multicolumn(page_text: &str) -> bool {
+    let mut row_hits = 0usize;
+    for line in page_text.lines() {
+        let t = line.trim();
+        if t.len() < 4 {
+            continue;
+        }
+        if t.contains('|') || t.contains('\t') || t.contains("   ") {
+            row_hits += 1;
+            if row_hits >= 3 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn looks_like_unparsed_worksheet_page(page_text: &str) -> bool {
+    let trimmed = page_text.trim();
+    if trimmed.chars().count() < 45 {
+        return false;
+    }
+    let low = trimmed.to_lowercase();
+    let blanks = count_blanks(trimmed);
+    let choice_cnt = choices_of(trimmed).len();
+    let num_cnt = NUMBER_RE.find_iter(trimmed).count();
+    let table_like = looks_like_table_or_multicolumn(trimmed);
+    let has_cue_kw = [
+        "übung",
+        "aufgabe",
+        "exercise",
+        "worksheet",
+        "fill in",
+        "ergänzen",
+        "translate",
+        "übersetzen",
+        "complete the",
+        "match the",
+        "choose the",
+    ]
+    .iter()
+    .any(|k| low.contains(k));
+
+    // Skip pure solution-key pages with no blanks/choices/task instructions.
+    if is_pure_solution_page(trimmed) {
+        return false;
+    }
+
+    blanks >= 1 || choice_cnt >= 2 || num_cnt >= 2 || table_like || has_cue_kw
+}
+
+fn is_pure_solution_page(page_text: &str) -> bool {
+    let trimmed = page_text.trim();
+    let first_line = trimmed.lines().next().unwrap_or("").to_lowercase();
+    let low = trimmed.to_lowercase();
+    has_solution_keyword(&first_line)
+        && count_blanks(trimmed) == 0
+        && choices_of(trimmed).len() < 2
+        && !low.contains("fill in")
+        && !low.contains("complete the")
+        && !low.contains("translate")
+}
+
+/// Find skipped `WorksheetExercise` blocks and headerless/table worksheet pages suitable
+/// for bounded Tier 3 extraction.
+pub fn find_unresolved_worksheet_candidates(
+    pages: &[String],
+    ws: &Worksheet,
+    max_candidates: usize,
+) -> Vec<UnresolvedWorksheetCandidate> {
+    if max_candidates == 0 || pages.is_empty() {
+        return Vec::new();
+    }
+
+    let global_solution_context: String = pages
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| has_solution_keyword(p))
+        .map(|(i, p)| format!("[p.{}] {}", i + 1, p.trim()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let global_sol_trimmed = compact_ws_text(&global_solution_context, 700);
+
+    let mut out: Vec<UnresolvedWorksheetCandidate> = Vec::new();
+    let mut pages_with_exercises: HashSet<usize> = HashSet::new();
+
+    // Pass A: Exercises discovered by heading regex that Tier 1 could not fully solve/align.
+    for ex in &ws.exercises {
+        pages_with_exercises.insert(ex.page);
+        if is_solved_by_tier1(ex) {
+            continue;
+        }
+        if let Some(p_txt) = pages.get(ex.page.saturating_sub(1)) {
+            if is_pure_solution_page(p_txt) {
+                continue;
+            }
+        }
+        if out.len() >= max_candidates {
+            break;
+        }
+        let mut raw_parts: Vec<String> = Vec::new();
+        if !ex.instruction.trim().is_empty() {
+            raw_parts.push(ex.instruction.trim().to_string());
+        }
+        for it in &ex.items {
+            raw_parts.push(format!("{}. {}", it.number, it.text.trim()));
+        }
+        let reconstructed = raw_parts.join("\n");
+        let raw_text = if reconstructed.chars().count() >= 20 {
+            compact_ws_text(&reconstructed, 1200)
+        } else {
+            let page_idx = ex.page.saturating_sub(1);
+            compact_ws_text(pages.get(page_idx).map(String::as_str).unwrap_or(""), 1200)
+        };
+        if raw_text.trim().chars().count() < 15 {
+            continue;
+        }
+        let sol_ctx = if !ex.solution.is_empty() {
+            let local = ex
+                .solution
+                .iter()
+                .map(|s| format!("{}. {}", s.number, s.text.trim()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            compact_ws_text(&local, 700)
+        } else {
+            global_sol_trimmed.clone()
+        };
+        out.push(UnresolvedWorksheetCandidate {
+            candidate_id: format!("cand_p{}_ex{}", ex.page, ex.number),
+            page: ex.page,
+            heading: format!("Exercise {}", ex.number),
+            raw_text,
+            solution_context: sol_ctx,
+        });
+    }
+
+    // Pass B: Headerless / table / multi-column pages skipped by `HEADER_RE`.
+    for (idx, page_text) in pages.iter().enumerate() {
+        if out.len() >= max_candidates {
+            break;
+        }
+        let page_no = idx + 1;
+        if pages_with_exercises.contains(&page_no) {
+            continue;
+        }
+        if !looks_like_unparsed_worksheet_page(page_text) {
+            continue;
+        }
+        let heading = page_text
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .map(|l| compact_ws_text(l.trim(), 72))
+            .unwrap_or_else(|| format!("Page {page_no}"));
+        out.push(UnresolvedWorksheetCandidate {
+            candidate_id: format!("cand_p{page_no}"),
+            page: page_no,
+            heading,
+            raw_text: compact_ws_text(page_text, 1200),
+            solution_context: global_sol_trimmed.clone(),
+        });
+    }
+
+    out
+}
+
+fn normalized_prompt_fp(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn content_words_of(s: &str, min_len: usize) -> HashSet<String> {
+    s.split(|c: char| !c.is_alphabetic())
+        .filter(|w| w.chars().count() >= min_len)
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+/// Strictly validate Tier 3 rescued worksheet drafts against the PDF's own text, reject
+/// ungrounded hallucinations, deduplicate against Tier 1 items, and convert to `Exercise`s.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_and_convert_rescued_items(
+    drafts: &[Tier3RescuedItemDraft],
+    pages: &[String],
+    existing_tier1: &[Exercise],
+    id_prefix: &str,
+    source: &ContentSource,
+    concepts: &[String],
+    level: Option<&str>,
+    model_id: &str,
+) -> Vec<Exercise> {
+    let joined_pages = pages.join("\n");
+    let pdf_words = content_words_of(&joined_pages, 4);
+    let mut seen_fps: HashSet<String> = existing_tier1
+        .iter()
+        .filter_map(|e| e.prompt.as_deref())
+        .map(normalized_prompt_fp)
+        .filter(|fp| !fp.is_empty())
+        .collect();
+    let tier1_prompts: Vec<String> = existing_tier1
+        .iter()
+        .filter_map(|e| e.prompt.clone())
+        .collect();
+
+    let prefix = id_prefix.trim().trim_end_matches(':');
+    let mut out: Vec<Exercise> = Vec::new();
+
+    for draft in drafts {
+        let prompt = draft
+            .prompt
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let p_len = prompt.chars().count();
+        if !(6..=420).contains(&p_len) {
+            continue;
+        }
+
+        // Strict grounding check: draft must share real words with the PDF's own text.
+        let quote = draft
+            .source_quote
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !quote.is_empty() {
+            let q_words = content_words_of(&quote, 5);
+            if !q_words.is_empty() {
+                let hits = q_words.iter().filter(|w| pdf_words.contains(*w)).count();
+                if hits * 2 < q_words.len() {
+                    continue;
+                }
+            } else {
+                let p_words = content_words_of(&prompt, 4);
+                if p_words.is_empty() || !p_words.iter().any(|w| pdf_words.contains(w)) {
+                    continue;
+                }
+            }
+        } else {
+            let p_words = content_words_of(&prompt, 4);
+            if p_words.is_empty() || !p_words.iter().any(|w| pdf_words.contains(w)) {
+                continue;
+            }
+        }
+
+        // Deduplicate against Tier 1 and earlier rescued items.
+        let fp = normalized_prompt_fp(&prompt);
+        if fp.is_empty() || seen_fps.contains(&fp) {
+            continue;
+        }
+        let near_dup_tier1 = tier1_prompts
+            .iter()
+            .any(|t1| crate::classical_ml::char_ngram_similarity(&prompt, t1) >= 88);
+        if near_dup_tier1 {
+            continue;
+        }
+        seen_fps.insert(fp);
+
+        let clean_options: Vec<String> = draft
+            .options
+            .iter()
+            .map(|o| o.trim().to_string())
+            .filter(|o| !o.is_empty())
+            .take(6)
+            .collect();
+        let clean_correct: Vec<String> = draft
+            .correct
+            .iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .take(4)
+            .collect();
+
+        let blanks = count_blanks(&prompt);
+        let kind = if clean_options.len() >= 2 {
+            "choice.single".to_string()
+        } else if blanks > 0 || prompt.contains("___") {
+            "cloze".to_string()
+        } else {
+            "text.short".to_string()
+        };
+
+        let payload = if kind == "choice.single" {
+            Some(serde_json::json!({ "options": clean_options }))
+        } else if kind == "cloze" {
+            Some(serde_json::json!({
+                "template": prompt,
+                "blanks": blanks.max(1),
+            }))
+        } else {
+            None
+        };
+        let answer = if clean_correct.is_empty() {
+            None
+        } else {
+            Some(serde_json::json!({ "correct": clean_correct }))
+        };
+
+        let hash = sha256_hex(format!("{prefix}|{}", prompt.to_lowercase()).as_bytes());
+        let ex_id = format!("{prefix}:tier3:{}", &hash[..10.min(hash.len())]);
+        let ex = Exercise {
+            id: ex_id,
+            kind,
+            version: 1,
+            stimulus: None,
+            prompt: Some(prompt),
+            payload,
+            answer,
+            grading: Grading::Assistant,
+            grader: Some(Grader {
+                source: Grading::Assistant,
+                role: None,
+                actor_id: None,
+                feedback: if quote.is_empty() {
+                    None
+                } else {
+                    Some(quote.chars().take(180).collect())
+                },
+                version: Some(format!("tier3-worksheet-v1:{model_id}")),
+            }),
+            concepts: concepts.to_vec(),
+            level: level.map(String::from),
+            media: Vec::new(),
+            source: source.clone(),
+            origin: "tier3".to_string(),
+        };
+        if ex.validate().is_ok() {
+            out.push(ex);
+        }
+    }
+
+    out
+}
+
+/// Directory holding non-destructive Tier 3 rescued worksheet caches (`<archive_root>/state/worksheet-rescue/`).
+pub fn worksheet_rescue_dir(archive_root: &Path) -> PathBuf {
+    archive_root.join("state").join("worksheet-rescue")
+}
+
+/// Canonical cache file path for one PDF's rescued worksheet exercises.
+pub fn rescued_worksheet_path(archive_root: &Path, pdf_sha256: &str) -> PathBuf {
+    worksheet_rescue_dir(archive_root).join(format!("{}.json", safe_rescue_key(pdf_sha256)))
+}
+
+/// Load cached rescued worksheet exercises for `pdf_sha256`, if present and valid.
+pub fn load_rescued_worksheet_cache(
+    archive_root: &Path,
+    pdf_sha256: &str,
+) -> Option<RescuedWorksheetCache> {
+    let raw = fs::read_to_string(rescued_worksheet_path(archive_root, pdf_sha256)).ok()?;
+    serde_json::from_str::<RescuedWorksheetCache>(&raw).ok()
+}
+
+fn save_rescued_worksheet_cache(
+    archive_root: &Path,
+    cache: &RescuedWorksheetCache,
+) -> Result<(), String> {
+    let dir = worksheet_rescue_dir(archive_root);
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create {}: {}", dir.display(), e))?;
+    let path = rescued_worksheet_path(archive_root, &cache.pdf_sha256);
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_string_pretty(cache)
+        .map_err(|e| format!("Failed to serialize rescued worksheet cache: {}", e))?;
+    fs::write(&tmp, json).map_err(|e| format!("Failed to write {}: {}", tmp.display(), e))?;
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to replace {}: {}", path.display(), e)
+    })
+}
+
+/// Merge fresh Tier 3 rescued exercises into `state/worksheet-rescue/<sha>.json`, strictly
+/// honoring `origin_rank` (`user`/`native` > `tier3`) and skipping dismissed exercise IDs.
+pub fn merge_and_save_rescued_worksheet(
+    archive_root: &Path,
+    course_id: &str,
+    relative_pdf_path: &str,
+    pdf_sha256: &str,
+    model_id: &str,
+    rescued_pages: &[usize],
+    fresh_tier3: &[Exercise],
+) -> Result<RescuedWorksheetCache, String> {
+    let existing = load_rescued_worksheet_cache(archive_root, pdf_sha256);
+    let dismissed_ids = existing
+        .as_ref()
+        .map(|c| c.dismissed_ids.clone())
+        .unwrap_or_default();
+    let dismissed_set: HashSet<&str> = dismissed_ids.iter().map(String::as_str).collect();
+    let tier3_rank = origin_rank("tier3");
+
+    let mut merged: Vec<Exercise> = Vec::new();
+    let mut protected_ids: HashSet<String> = HashSet::new();
+
+    if let Some(prev) = existing.as_ref() {
+        for e in &prev.exercises {
+            if dismissed_set.contains(e.id.as_str()) {
+                continue;
+            }
+            if origin_rank(&e.origin) > tier3_rank {
+                protected_ids.insert(e.id.clone());
+                merged.push(e.clone());
+            }
+        }
+    }
+    for e in fresh_tier3 {
+        if dismissed_set.contains(e.id.as_str()) || protected_ids.contains(&e.id) {
+            continue;
+        }
+        protected_ids.insert(e.id.clone());
+        merged.push(e.clone());
+    }
+
+    let mut pages_set: Vec<usize> = existing
+        .as_ref()
+        .map(|c| c.rescued_pages.clone())
+        .unwrap_or_default();
+    for &p in rescued_pages {
+        if p > 0 && !pages_set.contains(&p) {
+            pages_set.push(p);
+        }
+    }
+    pages_set.sort_unstable();
+
+    let cache = RescuedWorksheetCache {
+        schema_version: WORKSHEET_RESCUE_SCHEMA_VERSION,
+        course_id: course_id.to_string(),
+        relative_pdf_path: relative_pdf_path.to_string(),
+        pdf_sha256: pdf_sha256.to_string(),
+        generated_at: crate::events::now_iso(),
+        model_id: model_id.to_string(),
+        rescued_pages: pages_set,
+        dismissed_ids,
+        exercises: merged,
+    };
+    save_rescued_worksheet_cache(archive_root, &cache)?;
+    Ok(cache)
+}
+
+/// Promote a Tier 3 rescued exercise to `origin: "user"` (`"verify"`) or hide it permanently
+/// (`"dismiss"`).
+pub fn review_rescued_worksheet_exercise(
+    archive_root: &Path,
+    pdf_sha256: &str,
+    exercise_id: &str,
+    action: &str,
+    updated_answer: Option<&str>,
+) -> Result<RescuedWorksheetCache, String> {
+    let mut cache = load_rescued_worksheet_cache(archive_root, pdf_sha256)
+        .ok_or_else(|| "No rescued worksheet cache found for this PDF yet.".to_string())?;
+    match action.trim().to_ascii_lowercase().as_str() {
+        "verify" => {
+            let Some(ex) = cache.exercises.iter_mut().find(|e| e.id == exercise_id) else {
+                return Err(format!("Rescued exercise `{exercise_id}` was not found."));
+            };
+            if let Some(ans) = updated_answer.map(str::trim).filter(|s| !s.is_empty()) {
+                ex.answer = Some(serde_json::json!({ "correct": [ans] }));
+            }
+            ex.origin = "user".to_string();
+            ex.grading = Grading::Key;
+            cache.dismissed_ids.retain(|id| id != exercise_id);
+        }
+        "dismiss" => {
+            cache.exercises.retain(|e| e.id != exercise_id);
+            if !cache.dismissed_ids.iter().any(|id| id == exercise_id) {
+                cache.dismissed_ids.push(exercise_id.to_string());
+            }
+        }
+        other => {
+            return Err(format!(
+                "Unknown review action `{other}` — expected `verify` or `dismiss`."
+            ));
+        }
+    }
+    cache.generated_at = crate::events::now_iso();
+    save_rescued_worksheet_cache(archive_root, &cache)?;
+    Ok(cache)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -656,5 +1237,161 @@ mod tests {
             converted[2].answer.as_ref().unwrap()["correct"],
             serde_json::json!(["Im Schlafzimmer"])
         );
+    }
+
+    #[test]
+    fn finds_unresolved_table_and_misaligned_candidates_and_rejects_hallucinated_tier3_items() {
+        let p1 = "Exercise 1: Complete: 1. Ich schlafe in dem __________. (bed)\nExercise 1 (solution): 1. Ich schlafe in dem Bett.".to_string();
+        let p2 = "Übung Tabelle — Artikel ergänzen\nMaskulin | Feminin | Neutrum\nder Tisch | ___ Lampe | ___ Buch\n___ Apfel | die Tür | ___ Wasser".to_string();
+        let p3 = "Exercise 2: Translate these sentences:\n1. Good morning!\n2. Thank you very much.".to_string();
+        let p4 = "Solutions\nExercise 2: Guten Morgen! Vielen Dank!".to_string();
+        let pages = vec![p1, p2, p3, p4];
+        let ws = parse_worksheet_pages(&pages);
+        let cands = find_unresolved_worksheet_candidates(&pages, &ws, 6);
+        assert!(cands.iter().any(|c| c.page == 3 && c.heading.contains("Exercise 2")));
+        assert!(cands.iter().any(|c| c.page == 2));
+        assert!(cands.iter().all(|c| c.page != 4));
+
+        let src = ContentSource {
+            platform: "pdf-worksheet".into(),
+            url: None,
+            content_hash: None,
+        };
+        let tier1 = worksheet_to_exercises(&ws, "c1:ws", &src, &["de:vocab:house".into()], Some("A1"));
+        let drafts = vec![
+            Tier3RescuedItemDraft {
+                kind: "cloze".into(),
+                page: 2,
+                prompt: "der Tisch | ___ Lampe | ___ Buch".into(),
+                options: Vec::new(),
+                correct: vec!["die".into()],
+                source_quote: "der Tisch | ___ Lampe | ___ Buch".into(),
+            },
+            // Hallucination: none of these words appear in the PDF.
+            Tier3RescuedItemDraft {
+                kind: "text.short".into(),
+                page: 2,
+                prompt: "Explain quantum entanglement superconductors".into(),
+                options: Vec::new(),
+                correct: vec!["qubits".into()],
+                source_quote: "quantum entanglement superconductors".into(),
+            },
+            // Duplicate of Tier 1 item -> skipped.
+            Tier3RescuedItemDraft {
+                kind: "cloze".into(),
+                page: 1,
+                prompt: "Complete:\nIch schlafe in dem __________. (bed)".into(),
+                options: Vec::new(),
+                correct: vec!["Bett".into()],
+                source_quote: "Ich schlafe in dem".into(),
+            },
+        ];
+        let rescued = validate_and_convert_rescued_items(
+            &drafts,
+            &pages,
+            &tier1,
+            "c1:ws",
+            &src,
+            &["de:grammar:noun-gender".into()],
+            Some("A1"),
+            "qwen-test",
+        );
+        assert_eq!(rescued.len(), 1);
+        rescued[0].validate().unwrap();
+        assert_eq!(rescued[0].origin, "tier3");
+        assert_eq!(rescued[0].grading, Grading::Assistant);
+    }
+
+    #[test]
+    fn rescued_worksheet_cache_persists_in_state_preserves_user_edits_and_remembers_dismissals() {
+        let dir = std::env::temp_dir().join(format!(
+            "anamnesis_ws_rescue_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let src = ContentSource {
+            platform: "pdf-worksheet".into(),
+            url: None,
+            content_hash: None,
+        };
+        let mk = |id: &str, prompt: &str, origin: &str| Exercise {
+            id: id.into(),
+            kind: "text.short".into(),
+            version: 1,
+            stimulus: None,
+            prompt: Some(prompt.into()),
+            payload: None,
+            answer: Some(serde_json::json!({ "correct": ["old"] })),
+            grading: Grading::Assistant,
+            grader: None,
+            concepts: Vec::new(),
+            level: Some("A1".into()),
+            media: Vec::new(),
+            source: src.clone(),
+            origin: origin.into(),
+        };
+
+        let ex1 = mk("ex-1", "Translate: Good morning", "tier3");
+        let ex2 = mk("ex-2", "Translate: Good evening", "tier3");
+        let saved = merge_and_save_rescued_worksheet(
+            &dir,
+            "de-a1",
+            "01_M/01_L/ws.pdf",
+            "deadbeef",
+            "qwen-test",
+            &[2],
+            &[ex1.clone(), ex2.clone()],
+        )
+        .unwrap();
+        assert!(rescued_worksheet_path(&dir, "deadbeef").is_file());
+        assert_eq!(saved.exercises.len(), 2);
+
+        // Verify ex-1 with an updated answer -> promotes to user / Grading::Key.
+        let verified = review_rescued_worksheet_exercise(
+            &dir,
+            "deadbeef",
+            "ex-1",
+            "verify",
+            Some("Guten Morgen"),
+        )
+        .unwrap();
+        let v1 = verified.exercises.iter().find(|e| e.id == "ex-1").unwrap();
+        assert_eq!(v1.origin, "user");
+        assert_eq!(v1.grading, Grading::Key);
+        assert_eq!(v1.answer.as_ref().unwrap()["correct"], serde_json::json!(["Guten Morgen"]));
+
+        // Dismiss ex-2.
+        let after_dismiss = review_rescued_worksheet_exercise(
+            &dir,
+            "deadbeef",
+            "ex-2",
+            "dismiss",
+            None,
+        )
+        .unwrap();
+        assert!(after_dismiss.exercises.iter().all(|e| e.id != "ex-2"));
+        assert!(after_dismiss.dismissed_ids.contains(&"ex-2".to_string()));
+
+        // Re-running Tier 3 must NOT overwrite user-verified ex-1 or resurrect dismissed ex-2.
+        let remerged = merge_and_save_rescued_worksheet(
+            &dir,
+            "de-a1",
+            "01_M/01_L/ws.pdf",
+            "deadbeef",
+            "qwen-test-v2",
+            &[2, 3],
+            &[ex1, ex2],
+        )
+        .unwrap();
+        assert_eq!(remerged.exercises.len(), 1);
+        assert_eq!(remerged.exercises[0].id, "ex-1");
+        assert_eq!(remerged.exercises[0].origin, "user");
+        assert_eq!(
+            remerged.exercises[0].answer.as_ref().unwrap()["correct"],
+            serde_json::json!(["Guten Morgen"])
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -431,6 +431,7 @@ pub async fn fetch_and_install_freenet_binary(archive_root: &Path) -> Result<Pat
     }
 
     let (os_tok, arch_tok) = freenet_release_platform_tokens();
+    crate::ensure_rustls_crypto_provider();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent(format!("Anamnesis/{}", env!("CARGO_PKG_VERSION")))

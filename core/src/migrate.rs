@@ -169,7 +169,7 @@ pub fn archive_uses_downloads_relay(archive_root: &Path, staging_root: &Path) ->
 }
 
 fn should_skip_transfer_entry(name: &str) -> bool {
-    name == ".DS_Store" || name == MOVED_POINTER_FILE || name == "Thumbs.db"
+    name.starts_with("._") || name == ".DS_Store" || name == MOVED_POINTER_FILE || name == "Thumbs.db"
 }
 
 fn collect_files_recursive(dir: &Path, base: &Path, out: &mut Vec<(PathBuf, u64)>) -> Result<(), String> {

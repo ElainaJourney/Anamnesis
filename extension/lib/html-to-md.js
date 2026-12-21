@@ -146,6 +146,17 @@
       return '![' + alt + '](' + mappedSrc + ')';
     }
 
+    if (tag === 'audio') {
+      const sourceEl = node.querySelector ? node.querySelector('source[src]') : null;
+      const rawSrc = node.getAttribute('src') || (sourceEl ? sourceEl.getAttribute('src') : '');
+      if (!rawSrc) return '';
+      const resolvedSrc = resolveUrl(rawSrc, ctx.baseUrl);
+      const mappedSrc = (ctx.linkMap && (ctx.linkMap[resolvedSrc] || ctx.linkMap[rawSrc])) || resolvedSrc;
+      if (!mappedSrc || /^javascript:/i.test(mappedSrc)) return '';
+      const label = (node.getAttribute('title') || node.getAttribute('aria-label') || 'Lesson Audio').trim();
+      return NL + NL + '[🔊 ' + escapeMarkdownInline(label) + '](' + mappedSrc + ')' + NL + NL;
+    }
+
     // Ordered & unordered lists (with nesting indentation)
     if (tag === 'ul' || tag === 'ol') {
       const isOrdered = tag === 'ol';
@@ -240,8 +251,16 @@
       const doc = parser.parseFromString(str, 'text/html');
       return elementToMarkdown(doc.body, options);
     }
+    const linkMap = (options && options.linkMap) || null;
+    const baseUrl = (options && options.baseUrl) || '';
+    const mapAudioHref = (rawSrc) => {
+      const resolved = resolveUrl(rawSrc, baseUrl);
+      return (linkMap && (linkMap[resolved] || linkMap[rawSrc])) || resolved || rawSrc;
+    };
     return cleanMarkdown(
       str
+        .replace(/<audio[^>]*\bsrc=["']([^"']+)["'][^>]*>[\s\S]*?<\/audio>/gi, (_, src) => NL + NL + '[🔊 Lesson Audio](' + mapAudioHref(src) + ')' + NL + NL)
+        .replace(/<audio[^>]*>[\s\S]*?<source[^>]*\bsrc=["']([^"']+)["'][^>]*>[\s\S]*?<\/audio>/gi, (_, src) => NL + NL + '[🔊 Lesson Audio](' + mapAudioHref(src) + ')' + NL + NL)
         .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl, inner) => NL + NL + '#'.repeat(Number(lvl)) + ' ' + inner.replace(/<[^>]+>/g, '').trim() + NL + NL)
         .replace(/<(strong|b)[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
         .replace(/<(em|i)[^>]*>([\s\S]*?)<\/\1>/gi, '*$2*')

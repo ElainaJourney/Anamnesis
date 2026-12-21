@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="generator" content="Thinkific" />
+  <meta name="anamnesis-static-demo" content="true" />
+  <title>Open Cartography 101 — Lesson 2: Archive Standard Quiz</title>
+  <style>
+    :root { color-scheme: dark; --bg:#0c0a16; --panel:#161229; --border:rgba(154,134,224,0.28); --text:#f3f1fa; --muted:#b0a8cc; --cyan:#17e8e2; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
+    .course-player { display:grid; grid-template-columns:280px 1fr; min-height:100vh; }
+    aside { background:var(--panel); border-right:1px solid var(--border); padding:1.25rem; }
+    .course-player__course-title { font-size:1.05rem; margin:0 0 1rem; color:var(--cyan); }
+    .course-player__chapters-menu { list-style:none; padding:0; margin:0; }
+    .chapter-item > h2 { font-size:0.85rem; text-transform:uppercase; letter-spacing:0.04em; color:var(--muted); margin:0 0 0.5rem; }
+    .chapter-item ul { list-style:none; padding:0; margin:0; display:grid; gap:0.4rem; }
+    .content-item a { display:block; padding:0.55rem 0.7rem; border-radius:8px; color:var(--text); text-decoration:none; font-size:0.9rem; border:1px solid transparent; }
+    .content-item.active a, .content-item a:hover { background:rgba(23,232,226,0.12); border-color:rgba(23,232,226,0.35); }
+    .course-player__content { padding:2rem 2.25rem; max-width:900px; }
+    .reviewer-note { font-size:0.84rem; padding:0.65rem 0.9rem; border-radius:10px; background:rgba(23,232,226,0.09); border:1px solid rgba(23,232,226,0.3); margin-bottom:1.25rem; color:var(--cyan); }
+    .q-card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:1rem 1.2rem; margin-bottom:1rem; }
+    .q-card h3 { margin:0 0 0.5rem; font-size:1rem; }
+    .q-card ul { margin:0; padding-left:1.2rem; color:var(--muted); }
+    @media (max-width: 780px) { .course-player { grid-template-columns:1fr; } aside { border-right:none; border-bottom:1px solid var(--border); } }
+  </style>
+</head>
+<body>
+  <div id="course-player" class="course-player">
+    <aside>
+      <h1 class="course-player__course-title">Open Cartography 101</h1>
+      <ul class="course-player__chapters-menu">
+        <li class="chapter-item" data-qa="chapter-item">
+          <h2>01 Foundations of Personal Archiving</h2>
+          <ul>
+            <li class="content-item"><a href="../../lessons/101/index.html">1. Video, Captions, PDF &amp; Study Notes</a></li>
+            <li class="content-item active"><a href="../../quizzes/102/index.html">2. Knowledge Check: Archive Standard Quiz</a></li>
+            <li class="content-item"><a href="../../lessons/103/index.html">3. DRM Compliance Boundary Example</a></li>
+          </ul>
+        </li>
+      </ul>
+      <p style="margin-top:1.5rem;font-size:0.82rem;"><a href="../../../../../index.html" style="color:var(--muted);">← Reviewer Demo Home</a></p>
+    </aside>
+
+    <main class="course-player__content">
+      <div class="reviewer-note">
+        <strong>Reviewer Step 3:</strong> Archiving this page or scanning the full course pulls the 3-question JSON payload from <code>/api/course_player/v2/quizzes/102.json</code> and builds a standalone offline <code>quiz.html</code>.
+      </div>
+      <h1>Knowledge Check: Archive Standard Quiz</h1>
+      <div class="q-card">
+        <h3>1. Which open taxonomy does Anamnesis use to organize courses and knowledge branches?</h3>
+        <ul>
+          <li>Universal Decimal Classification (UDC)</li>
+          <li>Proprietary numbered store categories</li>
+          <li>Alphabetical flat folders only</li>
+        </ul>
+      </div>
+      <div class="q-card">
+        <h3>2. Where does Anamnesis record learner progress, quiz scores, and spaced-repetition reviews?</h3>
+        <ul>
+          <li>Inside each course's lesson.md file</li>
+          <li>In the separate append-only state/events.jsonl log</li>
+          <li>On a mandatory central cloud server</li>
+        </ul>
+      </div>
+      <div class="q-card">
+        <h3>3. What does the extension do when it encounters a DRM-protected stream?</h3>
+        <ul>
+          <li>Attempts to decrypt the media stream</li>
+          <li>Flags it as drm-protected and archives surrounding notes &amp; quizzes</li>
+          <li>Deletes the entire course syllabus</li>
+        </ul>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
