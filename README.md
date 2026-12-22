@@ -2,7 +2,7 @@
 
 ***Learning as remembering. Knowledge as cartography.***
 
-An open-source, offline-first **"Jellyfin for Learning"** paired with a cozy, human-first 3D learning and creation world.
+An open-source, offline-first universal learning platform paired with a cozy, human-first 3D learning and creation world.
 
 > **Early Development Preview:** Anamnesis is actively being built in the open. Core archiving, the Desktop player, FSRS spaced repetition, and the early *World of Loci* 3D client already run today—and artists, learners, educators, and developers are warmly invited to help shape what comes next.
 
